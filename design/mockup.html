@@ -1,0 +1,1133 @@
+<title>adtwrap</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;700&display=swap">
+<style>
+/* Layout: desktop tool — title bar, numbered step rail, form panel, live script pane, status bar.
+   Script pane borrows the PowerShell console navy; MARK highlights use a signal amber. */
+:root {
+  --bg: #eef1f5;
+  --surface: #ffffff;
+  --surface-2: #f5f7fa;
+  --line: #d6dce5;
+  --fg: #172031;
+  --muted: #5a6577;
+  --faint: #8b95a5;
+  --accent: #1f5fd1;
+  --accent-soft: #e3ecfb;
+  --accent-fg: #ffffff;
+  --ok: #1d8a4f;
+  --warn: #b7791f;
+  --danger: #c43d3d;
+  --from: #6b46c1;
+  --from-soft: #efe9fb;
+  --ps-bg: #0f1f45;
+  --ps-fg: #dbe4f5;
+  --ps-dim: #7d8db3;
+  --ps-kw: #8fb8ff;
+  --ps-str: #ffd38a;
+  --ps-var: #7fe0c8;
+  --ps-cmt: #6f80a8;
+  --ps-mark: rgba(255, 196, 61, .16);
+  --ps-mark-edge: #ffc43d;
+  --font-ui: "Instrument Sans", "Segoe UI", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
+  --r: 6px;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #11151d; --surface: #181e29; --surface-2: #1d2431; --line: #2c3545;
+    --fg: #e4e9f2; --muted: #9aa5b8; --faint: #6c778a;
+    --accent: #6f9cff; --accent-soft: #1d2b47; --accent-fg: #0c1220;
+    --ok: #4cc488; --warn: #e3ad4f; --danger: #ef7171;
+    --from: #b59cf5; --from-soft: #2a2342;
+    --ps-bg: #0a1430; color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #11151d; --surface: #181e29; --surface-2: #1d2431; --line: #2c3545;
+  --fg: #e4e9f2; --muted: #9aa5b8; --faint: #6c778a;
+  --accent: #6f9cff; --accent-soft: #1d2b47; --accent-fg: #0c1220;
+  --ok: #4cc488; --warn: #e3ad4f; --danger: #ef7171;
+  --from: #b59cf5; --from-soft: #2a2342;
+  --ps-bg: #0a1430; color-scheme: dark;
+}
+[hidden] { display: none !important; }
+.no-intune [data-feature="intune"], .no-sccm [data-feature="sccm"], .no-intune.no-sccm [data-feature="publish"] { display: none !important; }
+.only-no-publish { display: none; }
+.no-intune.no-sccm .only-no-publish { display: inline; }
+html, body { height: 100%; }
+body { background: var(--bg); color: var(--fg); font: 14px/1.45 var(--font-ui); }
+* { box-sizing: border-box; }
+button, input, select, textarea { font: inherit; color: inherit; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.mono { font-family: var(--font-mono); font-size: 12.5px; }
+
+.app { display: grid; grid-template-rows: auto 1fr auto; height: 100%; }
+
+/* title bar */
+.titlebar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding-block: 8px;
+  padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px));
+  background: var(--surface); border-bottom: 1px solid var(--line); }
+.brand { font-weight: 700; letter-spacing: .02em; display: flex; align-items: center; gap: 8px; }
+.brand .glyph { width: 22px; height: 22px; border-radius: 5px; background: var(--ps-bg); color: var(--ps-mark-edge);
+  display: grid; place-items: center; font: 700 12px var(--font-mono); }
+.company { display: flex; align-items: center; gap: 6px; padding: 4px 8px; border: 1px solid var(--line); border-radius: var(--r); background: var(--surface-2); }
+.company label { font-size: 11px; text-transform: uppercase; letter-spacing: .08em; color: var(--faint); }
+.company select { border: 0; background: transparent; font-weight: 600; }
+.chip { display: flex; gap: 8px; align-items: baseline; padding: 4px 10px; border-radius: 999px; background: var(--accent-soft); min-width: 0; }
+.chip b { white-space: nowrap; }
+.chip span { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.spacer { flex: 1; }
+.btn { border: 1px solid var(--line); background: var(--surface); padding: 6px 12px; border-radius: var(--r); cursor: pointer; white-space: nowrap; }
+.btn:hover { background: var(--surface-2); }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); font-weight: 600; }
+.btn.ghost { border-color: transparent; background: transparent; }
+.btn.small { padding: 3px 8px; font-size: 12.5px; }
+
+/* main area */
+.main { min-height: 0; overflow: hidden; }
+.view { height: 100%; }
+.editor { display: grid; grid-template-columns: 200px minmax(0, 1fr) minmax(0, 0.9fr); height: 100%; }
+.rail { border-right: 1px solid var(--line); background: var(--surface); padding: 10px 8px; display: flex; flex-direction: column; gap: 2px; overflow-y: auto; }
+.rail h4 { margin: 12px 8px 4px; font-size: 11px; text-transform: uppercase; letter-spacing: .08em; color: var(--faint); font-weight: 600; }
+.step { display: grid; grid-template-columns: 26px 1fr auto; align-items: center; gap: 6px; padding: 7px 8px; border: 0; background: transparent; border-radius: var(--r); cursor: pointer; text-align: left; }
+.step .idx { font: 500 11px var(--font-mono); color: var(--faint); }
+.step:hover { background: var(--surface-2); }
+.step[aria-selected="true"] { background: var(--accent-soft); font-weight: 600; }
+.step[aria-selected="true"] .idx { color: var(--accent); }
+.step.later { color: var(--faint); cursor: default; }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--line); }
+.dot.ok { background: var(--ok); } .dot.warn { background: var(--warn); } .dot.err { background: var(--danger); }
+
+.panel { overflow-y: auto; padding: 18px 22px 40px; min-width: 0; }
+.panel-head { display: flex; align-items: baseline; gap: 12px; margin-bottom: 4px; flex-wrap: wrap; }
+.panel-head h2 { margin: 0; font-size: 20px; text-wrap: balance; }
+.panel-head p { margin: 0; color: var(--muted); }
+.panel > .lede { color: var(--muted); margin: 0 0 16px; max-width: 65ch; }
+section.group { border: 1px solid var(--line); background: var(--surface); border-radius: var(--r); padding: 14px 16px; margin-bottom: 14px; }
+section.group > h3 { margin: 0 0 12px; font-size: 12px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); font-weight: 600; display: flex; gap: 8px; align-items: center; }
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 12px 16px; }
+.field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.field.wide { grid-column: 1 / -1; }
+.field > label { font-size: 12.5px; color: var(--muted); font-weight: 500; }
+.field input[type=text], .field select, .field textarea { width: 100%; padding: 6px 9px; border: 1px solid var(--line); border-radius: var(--r); background: var(--surface-2); }
+.field textarea { min-height: 60px; resize: vertical; }
+.field input.from { border-color: var(--from); background: var(--from-soft); }
+.from-note { font-size: 11.5px; color: var(--from); }
+.inherit { font-size: 11px; color: var(--faint); text-transform: none; letter-spacing: 0; font-weight: 400; }
+.badge { display: inline-flex; align-items: center; gap: 4px; padding: 1px 7px; border-radius: 999px; font-size: 11.5px; font-weight: 600; background: var(--surface-2); border: 1px solid var(--line); color: var(--muted); white-space: nowrap; }
+.badge.ok { color: var(--ok); } .badge.warn { color: var(--warn); } .badge.from { color: var(--from); border-color: var(--from); background: var(--from-soft); }
+.badge.kind { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
+.toggles { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 8px 16px; }
+.toggle { display: flex; gap: 8px; align-items: flex-start; }
+.toggle input { margin-top: 3px; accent-color: var(--accent); }
+.toggle small { display: block; color: var(--faint); font-size: 12px; }
+.seg { display: inline-flex; border: 1px solid var(--line); border-radius: var(--r); overflow: hidden; flex-wrap: wrap; }
+.seg button { border: 0; background: var(--surface); padding: 5px 12px; cursor: pointer; border-right: 1px solid var(--line); }
+.seg button:last-child { border-right: 0; }
+.seg button[aria-pressed="true"] { background: var(--accent); color: var(--accent-fg); font-weight: 600; }
+.seg .count { display: inline-grid; place-items: center; min-width: 18px; height: 18px; padding: 0 5px; margin-left: 7px; border-radius: 999px;
+  font: 600 11px/1 var(--font-ui); font-variant-numeric: tabular-nums; background: var(--surface-2); color: var(--muted); border: 1px solid var(--line); vertical-align: 1px; }
+.seg .count.zero { opacity: .55; }
+.seg button[aria-pressed="true"] .count { background: var(--accent-fg); color: var(--accent); border-color: transparent; }
+table.list { width: 100%; border-collapse: collapse; font-size: 13px; }
+table.list th { text-align: left; font-weight: 500; color: var(--faint); font-size: 11.5px; text-transform: uppercase; letter-spacing: .06em; padding: 4px 8px; border-bottom: 1px solid var(--line); }
+table.list td { padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+.tablewrap { overflow-x: auto; }
+.kv { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; font-size: 13px; }
+.kv dt { color: var(--muted); } .kv dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+
+/* actions */
+.lanes { display: grid; gap: 12px; }
+.lane { border: 1px dashed var(--line); border-radius: var(--r); padding: 10px; }
+.lane > header { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+.lane > header b { font-size: 12px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); }
+.card { border: 1px solid var(--line); background: var(--surface); border-radius: var(--r); padding: 10px 12px; margin-bottom: 8px; cursor: pointer; }
+.card[aria-current="true"] { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.card .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.card .cmd { font: 600 13px var(--font-mono); }
+.card .desc { color: var(--muted); font-size: 12.5px; margin-top: 2px; }
+.params { display: grid; grid-template-columns: minmax(110px, max-content) 1fr auto; gap: 6px 10px; align-items: center; margin-top: 10px; font-size: 13px; }
+.params .pn { font-family: var(--font-mono); font-size: 12.5px; color: var(--muted); }
+.params input[type=text], .params select { padding: 4px 8px; border: 1px solid var(--line); border-radius: var(--r); background: var(--surface-2); min-width: 0; width: 100%; }
+.x { border: 0; background: transparent; color: var(--faint); cursor: pointer; }
+
+/* code editor mock (Monaco stand-in) */
+.code-ed { position: relative; background: var(--ps-bg); color: var(--ps-fg); border-radius: var(--r); font: 12.5px/1.6 var(--font-mono); padding: 8px 0; margin-top: 10px; overflow: visible; }
+.code-ed .ln { display: grid; grid-template-columns: 34px 1fr; }
+.code-ed .ln i { font-style: normal; color: var(--ps-dim); text-align: right; padding-right: 10px; user-select: none; }
+.code-ed .ln span { white-space: pre; overflow: hidden; }
+.caret { display: inline-block; width: 1.5px; height: 1.1em; background: var(--ps-fg); vertical-align: text-bottom; animation: blink 1s steps(1) infinite; }
+@keyframes blink { 50% { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .caret { animation: none; } }
+.suggest { position: absolute; left: 150px; top: 58px; width: min(440px, calc(100% - 160px)); background: var(--surface); color: var(--fg); border: 1px solid var(--line); border-radius: var(--r); box-shadow: 0 8px 24px rgba(0,0,0,.25); font: 12.5px var(--font-mono); z-index: 2; }
+.suggest ul { list-style: none; margin: 0; padding: 4px 0; }
+.suggest li { display: grid; grid-template-columns: 18px 1fr auto; gap: 6px; padding: 3px 10px; align-items: center; }
+.suggest li[aria-selected="true"] { background: var(--accent-soft); }
+.suggest li .k { color: var(--from); font-weight: 700; }
+.suggest li small { color: var(--faint); font-family: var(--font-ui); }
+.suggest .doc { border-top: 1px solid var(--line); padding: 8px 10px; font: 12px/1.45 var(--font-ui); color: var(--muted); }
+.suggest .doc code { font-family: var(--font-mono); color: var(--fg); }
+.ps-kw { color: var(--ps-kw); } .ps-str { color: var(--ps-str); } .ps-var { color: var(--ps-var); } .ps-cmt { color: var(--ps-cmt); font-style: italic; }
+
+/* script pane */
+.script { background: var(--ps-bg); color: var(--ps-fg); display: grid; grid-template-rows: auto 1fr; min-width: 0; min-height: 0; }
+.script header { display: flex; gap: 10px; align-items: center; padding: 8px 14px; border-bottom: 1px solid rgba(255,255,255,.08); font-size: 12.5px; color: var(--ps-dim); }
+.script header b { color: var(--ps-fg); font-family: var(--font-mono); font-weight: 500; }
+.script pre { margin: 0; overflow: auto; font: 12px/1.6 var(--font-mono); padding: 8px 0 30px; }
+.script .l { display: grid; grid-template-columns: 42px 1fr; padding-right: 14px; border-left: 3px solid transparent; }
+.script .l i { font-style: normal; color: var(--ps-dim); text-align: right; padding-right: 12px; user-select: none; }
+.script .l span { white-space: pre; }
+.script .l.hl { background: var(--ps-mark); border-left-color: var(--ps-mark-edge); }
+.script .mark { color: var(--ps-mark-edge); }
+
+/* start view */
+.start { display: grid; grid-template-columns: minmax(0, 340px) minmax(0, 1fr); height: 100%; }
+.tree { border-right: 1px solid var(--line); background: var(--surface); overflow-y: auto; padding: 14px 10px; }
+.tree h3 { margin: 4px 8px 10px; font-size: 12px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); }
+.tree .root { font: 12px var(--font-mono); color: var(--faint); margin: 0 8px 12px; overflow-wrap: anywhere; }
+.tree ul { list-style: none; margin: 0; padding-left: 14px; }
+.tree > ul { padding-left: 0; }
+.tree li > div { padding: 4px 8px; border-radius: var(--r); display: flex; gap: 8px; align-items: center; cursor: pointer; }
+.tree li > div:hover { background: var(--surface-2); }
+.tree li > div.sel { background: var(--accent-soft); font-weight: 600; }
+.tree .tw { color: var(--faint); width: 10px; font-size: 10px; }
+.tree .ver { font-family: var(--font-mono); font-size: 12.5px; }
+.appicon { display: inline-grid; place-items: center; width: 18px; height: 18px; border-radius: 4px; flex: none;
+  font: 700 9px/1 var(--font-ui); color: #fff; letter-spacing: -.02em; }
+.appicon.lg { width: 64px; height: 64px; border-radius: 14px; font-size: 22px; box-shadow: inset 0 0 0 1px rgba(255,255,255,.15); }
+.appicon.md { width: 28px; height: 28px; border-radius: 6px; font-size: 12px; }
+.app-block { display: grid; grid-template-columns: 120px minmax(0, 1fr); gap: 16px; align-items: start; }
+.icon-col { display: grid; justify-items: start; gap: 6px; }
+.field-label { font-size: 12.5px; color: var(--muted); font-weight: 500; }
+@media (max-width: 720px) { .app-block { grid-template-columns: minmax(0, 1fr); } }
+.icon-sizes { display: flex; gap: 8px; align-items: flex-end; }
+.tree .vs { margin-left: auto; display: flex; gap: 6px; align-items: center; font-size: 11px; color: var(--faint); }
+.tree .lock { color: var(--warn); font-size: 11px; }
+.tree .n { margin-left: auto; font-size: 11px; color: var(--faint); font-variant-numeric: tabular-nums; }
+.tree mark { background: var(--from-soft); color: inherit; border-radius: 2px; }
+.tree-tools { display: grid; gap: 8px; margin: 0 8px 12px; }
+.tree-tools input[type=search] { width: 100%; padding: 6px 9px; border: 1px solid var(--line); border-radius: var(--r); background: var(--surface-2); }
+.filters { display: flex; flex-wrap: wrap; gap: 6px; }
+.fchip { border: 1px solid var(--line); background: var(--surface); border-radius: 999px; padding: 2px 10px; font-size: 12px; cursor: pointer; }
+.fchip[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); font-weight: 600; }
+.tree-count { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.tree-count span { flex: 1; }
+.tree-index { font-size: 11.5px; color: var(--faint); }
+.tree .empty { padding: 8px; color: var(--muted); font-size: 13px; }
+.locked { margin-top: 16px; border: 1px solid var(--warn); border-radius: var(--r); padding: 10px 14px; background: var(--surface); display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+.locked p { margin: 0; flex: 1; min-width: 0; }
+.detail { overflow-y: auto; padding: 22px; }
+.detail h2 { margin: 0; font-size: 22px; }
+.folders { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; margin-top: 16px; }
+.folder { border: 1px solid var(--line); background: var(--surface); border-radius: var(--r); padding: 12px 14px; }
+.folder h4 { margin: 0 0 6px; font-family: var(--font-mono); font-size: 13px; }
+.folder ul { margin: 0; padding-left: 16px; color: var(--muted); font-size: 12.5px; }
+.handover { margin-top: 16px; border: 1px solid var(--warn); border-radius: var(--r); padding: 12px 14px; background: var(--surface); }
+.handover h4 { margin: 0 0 6px; color: var(--warn); font-size: 12px; text-transform: uppercase; letter-spacing: .08em; }
+.handover p { margin: 0; max-width: 65ch; }
+
+/* docs */
+.split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; }
+.md-src { font: 12.5px/1.6 var(--font-mono); width: 100%; min-height: 360px; padding: 10px; border: 1px solid var(--line); border-radius: var(--r); background: var(--surface-2); resize: vertical; }
+.md-out { border: 1px solid var(--line); border-radius: var(--r); padding: 4px 16px; background: var(--surface); max-height: 420px; overflow-y: auto; }
+.md-out h1 { font-size: 18px; } .md-out h2 { font-size: 14px; margin: 14px 0 4px; } .md-out p, .md-out li { font-size: 13px; }
+
+.linkbtn { border: 0; background: none; padding: 0; color: var(--accent); cursor: pointer; text-align: left; text-decoration: underline; text-underline-offset: 2px; text-decoration-color: color-mix(in srgb, var(--accent) 40%, transparent); }
+.linkbtn:hover { text-decoration-color: var(--accent); }
+.folder .linkbtn { font-size: 12.5px; }
+.dialog.wide { width: min(900px, 100%); }
+.md-out.doc { max-height: none; border: 0; padding: 0; }
+.md-out h3 { font-size: 13px; }
+.md-out code, .md-out .md-code { font-family: var(--font-mono); font-size: 12px; background: var(--surface-2); border-radius: 3px; padding: 0 4px; }
+.md-out .md-code { display: block; padding: 8px 10px; overflow-x: auto; }
+.md-out .tablewrap { margin: 8px 0 12px; }
+.shot { margin: 0; display: grid; gap: 10px; justify-items: center; }
+.shot figcaption { color: var(--muted); font-size: 12.5px; max-width: 60ch; text-align: center; }
+.ctx { position: relative; width: 200px; margin-right: 180px; background: #f9f9f9; color: #1b1b1b; border: 1px solid #d0d0d0; border-radius: 8px; padding: 4px; font: 12.5px "Segoe UI", system-ui, sans-serif; box-shadow: 0 8px 20px rgba(0,0,0,.18); }
+.ctx > div, .ctx .sub > div { padding: 5px 12px; border-radius: 4px; }
+.ctx .on { background: #e5ecf7; }
+.ctx hr { border: 0; border-top: 1px solid #e0e0e0; margin: 3px 0; }
+.ctx .sub { position: absolute; left: 196px; top: 58px; width: 180px; background: #f9f9f9; border: 1px solid #d0d0d0; border-radius: 8px; padding: 4px; box-shadow: 0 8px 20px rgba(0,0,0,.18); }
+@media (max-width: 520px) { .ctx { margin-right: 0; } .ctx .sub { position: static; width: auto; margin-top: 6px; box-shadow: none; } }
+
+/* build */
+.out-tree { font: 12.5px/1.7 var(--font-mono); white-space: pre; overflow-x: auto; background: var(--surface-2); border: 1px solid var(--line); border-radius: var(--r); padding: 10px 12px; }
+.log { font: 12px/1.55 var(--font-mono); background: var(--ps-bg); color: var(--ps-fg); border-radius: var(--r); padding: 10px 12px; max-height: 240px; overflow: auto; white-space: pre; }
+.log .ok { color: #7fe0a8; } .log .warn { color: var(--ps-str); } .log .dim { color: var(--ps-dim); }
+
+/* settings */
+.settings { overflow-y: auto; height: 100%; padding: 22px; padding-left: max(22px, env(safe-area-inset-left, 0px)); padding-right: max(22px, env(safe-area-inset-right, 0px)); }
+.settings .wrap { max-width: 960px; margin: 0 auto; }
+
+/* status bar */
+.status { display: flex; flex-wrap: wrap; gap: 6px 18px; align-items: center; padding-block: 5px;
+  padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px));
+  background: var(--surface); border-top: 1px solid var(--line); font-size: 12px; color: var(--muted); }
+.status .path { font-family: var(--font-mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; max-width: 46ch; }
+.status .diag { display: flex; gap: 12px; margin-left: auto; }
+.status .e { color: var(--danger); } .status .w { color: var(--warn); }
+
+/* modal */
+.modal { position: fixed; inset: 0; background: rgba(10, 16, 28, .5); display: grid; place-items: center; z-index: 10; padding: 16px; }
+.dialog { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; width: min(760px, 100%); max-height: 100%; display: grid; grid-template-rows: auto 1fr auto; box-shadow: 0 20px 50px rgba(0,0,0,.3); }
+.dialog > header, .dialog > footer { display: flex; align-items: center; gap: 10px; padding: 12px 18px; }
+.dialog > header { border-bottom: 1px solid var(--line); } .dialog > footer { border-top: 1px solid var(--line); }
+.dialog > header h2 { margin: 0; font-size: 17px; flex: 1; }
+.dialog .body { overflow-y: auto; padding: 16px 18px; }
+.drop { border: 2px dashed var(--accent); border-radius: var(--r); padding: 14px; display: flex; gap: 14px; align-items: center; background: var(--accent-soft); flex-wrap: wrap; }
+.drop .file { font: 600 13px var(--font-mono); }
+.dest { margin-top: 14px; font: 12.5px/1.6 var(--font-mono); background: var(--surface-2); border: 1px solid var(--line); border-radius: var(--r); padding: 8px 12px; overflow-x: auto; white-space: pre; }
+.hint { color: var(--muted); font-size: 12.5px; flex: 1; }
+
+/* toast */
+.toast { position: fixed; right: max(16px, env(safe-area-inset-right, 0px)); bottom: calc(44px + env(safe-area-inset-bottom, 0px)); background: var(--fg); color: var(--bg); padding: 8px 14px; border-radius: var(--r); font-size: 13px; z-index: 20; }
+
+@media (max-width: 1100px) {
+  .editor { grid-template-columns: 180px minmax(0, 1fr); }
+  .script { grid-column: 1 / -1; max-height: 50vh; }
+  .main { overflow-y: auto; } .editor { height: auto; }
+}
+@media (max-width: 720px) {
+  .editor, .start, .split { grid-template-columns: minmax(0, 1fr); }
+  .rail { flex-direction: row; overflow-x: auto; border-right: 0; border-bottom: 1px solid var(--line); }
+  .rail h4 { display: none; }
+  .step { grid-template-columns: auto auto; white-space: nowrap; }
+  .step .dot { display: none; }
+  .tree { border-right: 0; border-bottom: 1px solid var(--line); }
+  .panel { padding: 14px 16px 30px; }
+  .start { height: auto; } .main { overflow-y: auto; }
+  .suggest { left: 40px; width: calc(100% - 50px); }
+  .params { grid-template-columns: minmax(0, 1fr) auto; }
+  .params .pn { grid-column: 1 / -1; }
+}
+</style>
+
+<div class="app">
+  <header class="titlebar">
+    <div class="brand"><span class="glyph">&gt;_</span>adtwrap</div>
+    <div class="company">
+      <label for="company">Company</label>
+      <select id="company">
+        <option value="contoso">Contoso</option>
+        <option value="fabrikam">Fabrikam</option>
+      </select>
+    </div>
+    <div class="chip" id="chip" style="align-items:center"><span id="chip-icon"></span><b>7-Zip 24.09</b><span>Igor Pavlov · x64 · rev 01</span></div>
+    <span class="spacer"></span>
+    <button class="btn" id="btn-home" type="button">Packages</button>
+    <button class="btn" id="btn-new" type="button">New package…</button>
+    <button class="btn" id="btn-validate" type="button">Validate</button>
+    <button class="btn primary" id="btn-build" type="button">Build</button>
+    <button class="btn ghost" id="btn-settings" type="button" aria-label="Settings">⚙ Settings</button>
+  </header>
+
+  <main class="main">
+    <!-- START VIEW -->
+    <div class="view start" id="view-start" hidden>
+      <aside class="tree">
+        <h3>Packages</h3>
+        <div class="root" id="tree-root">\\fs01\Packaging\Contoso</div>
+        <div class="tree-tools">
+          <input type="search" id="tree-q" placeholder="Search vendor, app or version" aria-label="Search packages">
+          <div class="filters" role="group" aria-label="Filters">
+            <button type="button" class="fchip" data-f="notbuilt" aria-pressed="false">Not built</button>
+            <button type="button" class="fchip" data-f="warn" aria-pressed="false">Has warnings</button>
+            <button type="button" class="fchip" data-f="recent" aria-pressed="false">Changed 7 days</button>
+            <button type="button" class="fchip" data-f="mine" aria-pressed="false">Mine</button>
+          </div>
+          <div class="tree-count"><span id="tree-count"></span><button type="button" class="btn ghost small" id="tree-rescan">Rescan</button></div>
+          <div class="tree-index" id="tree-index">Index loaded in 84 ms · checked against disk 2 min ago</div>
+        </div>
+        <ul id="tree"></ul>
+      </aside>
+      <div class="detail">
+        <div class="panel-head" style="align-items:center"><span id="d-icon"></span><h2 id="d-title">7-Zip 24.09</h2><span class="badge ok">Built 2026-10-14</span><span class="badge">rev 01</span></div>
+        <p class="lede" style="color:var(--muted);margin:6px 0 0" id="d-path">\\fs01\Packaging\Contoso\Igor Pavlov\7-Zip\24.09</p>
+        <div style="display:flex;gap:8px;margin-top:14px;flex-wrap:wrap">
+          <button class="btn primary" id="d-open" type="button">Open package</button>
+          <button class="btn" id="d-newver" type="button">New version from this…</button>
+          <button class="btn" type="button">Show in Explorer</button>
+        </div>
+        <div class="locked" id="d-lock" hidden>
+          <span class="badge warn">Open elsewhere</span>
+          <p id="d-lock-text"></p>
+          <button class="btn small" type="button">Open read-only</button>
+          <button class="btn small" type="button">Take over lock</button>
+        </div>
+        <div class="handover">
+          <h4>Handover from the last packager</h4>
+          <p>The MSI leaves a per-user context menu entry behind; the post-uninstall step removes <span class="mono">HKCU\Software\7-Zip</span> for every loaded profile. Check that the file associations still apply after the next version, since 7-Zip changed them in 24.x.</p>
+        </div>
+        <div class="folders">
+          <div class="folder"><h4>Documentation\</h4><ul>
+            <li><button type="button" class="linkbtn" data-doc="NOTES.md">NOTES.md</button></li>
+            <li><button type="button" class="linkbtn" data-doc="PACKAGING-REPORT.md">PACKAGING-REPORT.md</button></li>
+            <li><button type="button" class="linkbtn" data-doc="CHANGELOG.md">CHANGELOG.md</button></li>
+            <li><button type="button" class="linkbtn" data-doc="README-DEPLOY.md">README-DEPLOY.md</button></li>
+            <li><button type="button" class="linkbtn" data-doc="context-menu.png">context-menu.png</button></li></ul></div>
+          <div class="folder"><h4>Project\</h4><ul><li>adtwrap.toml</li><li>Files\7z2409-x64.msi</li><li>SupportFiles\</li><li>Assets\</li></ul></div>
+          <div class="folder"><h4>Release\</h4><ul><li>PSADT\ (package folder)</li><li data-feature="intune">Intune\Igor_Pavlov_7-Zip_24.09_x64_EN_01.intunewin</li><li>Detection\Detect-7-Zip.ps1</li><li>Detection\adtwrap-manifest.json</li></ul></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- EDITOR VIEW -->
+    <div class="view editor" id="view-editor">
+      <nav class="rail" role="tablist" aria-label="Steps" id="rail">
+        <h4>Package</h4>
+      </nav>
+      <div class="panel" id="panel"></div>
+      <aside class="script" aria-label="Generated script">
+        <header><b>Invoke-AppDeployToolkit.ps1</b><span id="script-meta">live preview</span><span class="spacer"></span><span>PSADT 4.1.8</span></header>
+        <pre id="script"></pre>
+      </aside>
+    </div>
+
+    <!-- SETTINGS VIEW -->
+    <div class="view settings" id="view-settings" hidden>
+      <div class="wrap">
+        <div class="panel-head" style="margin-bottom:14px"><h2>Settings</h2><p>Stored in <span class="mono">%APPDATA%\adtwrap\settings.toml</span></p></div>
+
+        <section class="group">
+          <h3>Companies</h3>
+          <div class="tablewrap"><table class="list">
+            <thead><tr><th>Name</th><th>Root folder</th><th>Default template</th><th>Packages</th><th></th></tr></thead>
+            <tbody>
+              <tr><td><b>Contoso</b></td><td class="mono">\\fs01\Packaging\Contoso</td><td>contoso-standard</td><td>42</td><td><button class="btn small" type="button" data-company="contoso">Edit…</button></td></tr>
+              <tr><td><b>Fabrikam</b></td><td class="mono">D:\Packaging\Fabrikam</td><td>builtin</td><td>9</td><td><button class="btn small" type="button" data-company="fabrikam">Edit…</button></td></tr>
+            </tbody>
+          </table></div>
+          <div style="margin-top:10px"><button class="btn" type="button" id="btn-add-company">+ Add company…</button></div>
+        </section>
+
+        <section class="group">
+          <h3>Deployment tools</h3>
+          <div class="toggles">
+            <label class="toggle"><input type="checkbox" id="s-intune" data-feat="intune" checked><span>Microsoft Intune<small>Off hides the .intunewin output, Company Portal fields, tenant settings and publishing.</small></span></label>
+            <label class="toggle"><input type="checkbox" id="s-sccm" data-feat="sccm" checked><span>Configuration Manager (SCCM)<small>Off hides site settings, content share, DP groups and publishing.</small></span></label>
+          </div>
+          <p class="hint" style="margin:10px 0 0">The PSADT package and the detection script are built either way. With both off, the Publish step is hidden.</p>
+        </section>
+
+        <section class="group">
+          <h3>Paths</h3>
+          <div class="grid">
+            <div class="field"><label for="s-cache">PSADT cache</label><input type="text" id="s-cache" class="mono" value="%LOCALAPPDATA%\adtwrap-cache"></div>
+            <div class="field" data-feature="intune"><label for="s-iwau">IntuneWinAppUtil.exe</label><input type="text" id="s-iwau" class="mono" value="C:\Tools\IntuneWinAppUtil.exe"></div>
+          </div>
+        </section>
+
+        <section class="group">
+          <h3>PSAppDeployToolkit</h3>
+          <div class="grid">
+            <div class="field"><label for="s-src">Source</label><select id="s-src"><option>Auto — local module, then cache, then download</option><option>Local module only (offline)</option><option>Verified download</option></select></div>
+            <div class="field"><label for="s-ver">Default version</label><select id="s-ver"><option>4.1.8 (local module, cached)</option><option>4.1.7 (cached)</option></select></div>
+          </div>
+          <div class="toggles" style="margin-top:12px">
+            <label class="toggle"><input type="checkbox" id="s-check" checked><span>Check for new releases<small>Only when the network is available; never blocks a build.</small></span></label>
+          </div>
+        </section>
+
+        <section class="group">
+          <h3>Appearance</h3>
+          <div class="grid">
+            <div class="field"><label for="s-theme">Theme</label><select id="s-theme"><option>System</option><option>Light</option><option>Dark</option></select></div>
+            <div class="field"><label for="s-font">Editor font</label><select id="s-font"><option>Cascadia Mono</option><option>Consolas</option></select></div>
+            <div class="field"><label for="s-size">Editor font size</label><select id="s-size"><option>12</option><option selected>13</option><option>14</option></select></div>
+          </div>
+        </section>
+
+        <section class="group">
+          <h3>Package naming</h3>
+          <div class="grid">
+            <div class="field wide"><label for="s-pat">Pattern</label><input type="text" id="s-pat" class="mono" value="{vendor}_{name}_{version}_{arch}_{lang}_{rev}"></div>
+          </div>
+          <p class="from-note" style="color:var(--muted);margin:8px 0 0">Example: <span class="mono">Igor_Pavlov_7-Zip_24.09_x64_EN_01</span></p>
+        </section>
+      </div>
+    </div>
+  </main>
+
+  <footer class="status">
+    <span class="path" id="status-path">\\fs01\Packaging\Contoso\Igor Pavlov\7-Zip\24.09\Project</span>
+    <span>PSADT 4.1.8 · local module</span>
+    <span>template contoso-standard</span>
+    <span class="diag"><span class="e">0 errors</span><span class="w">1 warning</span></span>
+  </footer>
+</div>
+
+<!-- NEW PACKAGE MODAL -->
+<div class="modal" id="modal-new" hidden>
+  <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="new-title">
+    <header><h2 id="new-title">New package</h2><button class="btn ghost" type="button" data-close>✕</button></header>
+    <div class="body">
+      <div class="drop">
+        <div><div class="file">7z2409-x64.msi</div><div class="hint">Windows Installer · 1.9 MB · signed by Igor Pavlov</div></div>
+        <span class="spacer"></span>
+        <button class="btn" type="button">Choose another…</button>
+      </div>
+      <div class="grid" style="margin-top:16px">
+        <div class="field"><label for="n-vendor">Vendor</label><input type="text" id="n-vendor" class="from" value="Igor Pavlov"><span class="from-note">from MSI Property Manufacturer</span></div>
+        <div class="field"><label for="n-name">Application</label><input type="text" id="n-name" class="from" value="7-Zip"><span class="from-note">from MSI ProductName (version removed)</span></div>
+        <div class="field"><label for="n-ver">Version</label><input type="text" id="n-ver" class="from" value="24.09"><span class="from-note">from MSI ProductVersion 24.09.00.0</span></div>
+        <div class="field"><label for="n-arch">Architecture</label><select id="n-arch"><option>x64</option><option>x86</option><option>arm64</option></select><span class="from-note">from Summary Information Template x64;1033</span></div>
+        <div class="field"><label for="n-lang">Language</label><input type="text" id="n-lang" value="EN"></div>
+        <div class="field"><label for="n-tpl">Template</label><select id="n-tpl"><option>contoso-standard (company default)</option><option>builtin</option></select></div>
+      </div>
+      <div class="dest" id="n-dest">\\fs01\Packaging\Contoso\
+└── Igor Pavlov\
+    └── 7-Zip\
+        └── 24.09\
+            ├── Documentation\
+            ├── Project\
+            └── Release\</div>
+    </div>
+    <footer><span class="hint">Install and uninstall steps, processes to close and an MSI detection rule are filled in from the installer.</span><button class="btn" type="button" data-close>Cancel</button><button class="btn primary" type="button" id="n-create">Create package</button></footer>
+  </div>
+</div>
+
+<!-- DOCUMENT VIEWER -->
+<div class="modal" id="modal-doc" hidden>
+  <div class="dialog wide" role="dialog" aria-modal="true" aria-labelledby="doc-title">
+    <header><h2 id="doc-title" class="mono">README-DEPLOY.md</h2><span class="hint" id="doc-meta" style="flex:0 1 auto"></span><button class="btn ghost" type="button" data-close>✕</button></header>
+    <div class="body" id="doc-body"></div>
+    <footer><span class="hint">Generated files are rewritten at every build; edit NOTES.md in the Documentation step.</span><button class="btn" type="button" data-close data-toast="Opened in the default app">Open in default app</button><button class="btn" type="button" data-close data-toast="Shown in Explorer">Show in Explorer</button></footer>
+  </div>
+</div>
+
+<!-- COMPANY MODAL -->
+<div class="modal" id="modal-company" hidden>
+  <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="co-title">
+    <header><h2 id="co-title">Company: Contoso</h2><button class="btn ghost" type="button" data-close>✕</button></header>
+    <div class="body">
+      <p class="hint" style="margin:0 0 12px">Saved in <span class="mono">&lt;root&gt;\.adtwrap\company.toml</span>, so the settings travel with the folder. Passwords and tokens go to Windows Credential Manager.</p>
+      <section class="group"><h3>General</h3><div class="grid">
+        <div class="field"><label for="co-name">Name</label><input type="text" id="co-name" value="Contoso"></div>
+        <div class="field"><label for="co-root">Root folder</label><input type="text" id="co-root" class="mono" value="\\fs01\Packaging\Contoso"></div>
+        <div class="field"><label for="co-cn">CompanyName in dialogs</label><input type="text" id="co-cn" value="Contoso Ltd IT"></div>
+        <div class="field"><label for="co-tpl">Default template</label><select id="co-tpl"><option>contoso-standard</option><option>builtin</option></select></div>
+      </div></section>
+      <section class="group"><h3>Branding</h3><div class="grid">
+        <div class="field"><label for="co-icon">Icon</label><input type="text" id="co-icon" class="mono" value=".adtwrap\assets\AppIcon.png"></div>
+        <div class="field"><label for="co-dicon">Dark mode icon</label><input type="text" id="co-dicon" class="mono" value=".adtwrap\assets\AppIconDark.png"></div>
+        <div class="field"><label for="co-banner">Banner (Classic, 900×125)</label><input type="text" id="co-banner" class="mono" value=".adtwrap\assets\Banner.Classic.png"></div>
+        <div class="field"><label for="co-accent">Fluent accent colour</label><input type="text" id="co-accent" class="mono" value="#0B5CAD"></div>
+      </div></section>
+      <section class="group" data-feature="intune"><h3>Intune</h3><div class="grid">
+        <div class="field"><label for="co-tenant">Tenant ID</label><input type="text" id="co-tenant" class="mono" value="0b7f0e1c-58a4-4f1d-9d3e-1c2a4b5d6e7f"></div>
+        <div class="field"><label for="co-appid">App registration (client ID)</label><input type="text" id="co-appid" class="mono" value="3c9d2a10-7e4b-4a21-8f60-91b2c3d4e5f6"></div>
+      </div></section>
+      <section class="group" data-feature="sccm"><h3>Configuration Manager</h3><div class="grid">
+        <div class="field"><label for="co-site">Site server</label><input type="text" id="co-site" class="mono" value="cm01.contoso.local"></div>
+        <div class="field"><label for="co-code">Site code</label><input type="text" id="co-code" class="mono" value="CON"></div>
+        <div class="field"><label for="co-unc">Content source share</label><input type="text" id="co-unc" class="mono" value="\\cm01\Sources\Applications"></div>
+        <div class="field"><label for="co-dp">DP groups</label><input type="text" id="co-dp" value="All DPs, Branch DPs"></div>
+      </div></section>
+      <section class="group"><h3>Code signing</h3><div class="grid">
+        <div class="field"><label for="co-sig">Method</label><select id="co-sig"><option>Certificate thumbprint</option><option>PFX file</option><option>Azure Trusted Signing</option></select></div>
+        <div class="field"><label for="co-thumb">Thumbprint</label><input type="text" id="co-thumb" class="mono" value="8A1F…E42C"></div>
+        <div class="field"><label for="co-ts">Timestamp server</label><input type="text" id="co-ts" class="mono" value="http://timestamp.digicert.com"></div>
+      </div></section>
+    </div>
+    <footer><span class="hint"><span data-feature="publish">Publishing and signing settings are</span><span class="only-no-publish">Signing settings are</span> used by later releases; they can be filled in now.</span><button class="btn" type="button" data-close>Cancel</button><button class="btn primary" type="button" data-close data-toast="Company saved">Save</button></footer>
+  </div>
+</div>
+
+<div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+
+<script>
+(() => {
+  const $ = (s, r = document) => r.querySelector(s);
+  const esc = s => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+
+  /* ---------- script preview ---------- */
+  const SCRIPT = [
+    ["", "<#"], ["", ".SYNOPSIS"], ["", "    Igor Pavlov 7-Zip 24.09 x64 — generated by adtwrap 0.1.0"], ["", "#>"], ["", ""],
+    ["", "[CmdletBinding()]"], ["", "param ("],
+    ["", "    [ValidateSet('Install', 'Uninstall', 'Repair')]"], ["", "    [System.String]$DeploymentType,"],
+    ["", "    [ValidateSet('Auto', 'Interactive', 'NonInteractive', 'Silent')]"], ["", "    [System.String]$DeployMode = 'Auto',"],
+    ["", "    [System.Management.Automation.SwitchParameter]$SuppressRebootPassThru = $true"], ["", ")"], ["", ""],
+    ["general", "$adtSession = @{"], ["general", "    AppVendor = 'Igor Pavlov'"], ["general", "    AppName = '7-Zip'"], ["general", "    AppVersion = '24.09'"],
+    ["general", "    AppArch = 'x64'"], ["general", "    AppLang = 'EN'"], ["general", "    AppRevision = '01'"],
+    ["general", "    AppSuccessExitCodes = @(0)"], ["general", "    AppRebootExitCodes = @(1641, 3010)"],
+    ["behaviour", "    AppProcessesToClose = @('7zFM', '7zG')"],
+    ["general", "    AppScriptAuthor = 'A. Selle'"], ["general", "    RequireAdmin = $true"], ["general", "}"], ["", ""],
+    ["", "function Install-ADTDeployment"], ["", "{"],
+    ["", "    ## MARK: Pre-Install"], ["", "    $adtSession.InstallPhase = \"Pre-$($adtSession.DeploymentType)\""], ["", ""],
+    ["behaviour", "    Show-ADTInstallationWelcome -CloseProcesses $adtSession.AppProcessesToClose -AllowDefer -DeferTimes 3 -CloseProcessesCountdown 60 -CheckDiskSpace -PersistPrompt"],
+    ["behaviour", "    Show-ADTInstallationProgress"], ["", ""],
+    ["a-pre", "    ## Remove 7-Zip versions older than 24.09 installed from the EXE"],
+    ["a-pre", "    Uninstall-ADTApplication -Name '7-Zip' -NameMatch 'Contains' -ApplicationType 'EXE' -ArgumentList '/S'"], ["", ""],
+    ["", "    ## MARK: Install"], ["", "    $adtSession.InstallPhase = $adtSession.DeploymentType"], ["", ""],
+    ["a-main", "    ## Install the MSI"], ["a-main", "    Start-ADTMsiProcess -Action 'Install' -FilePath '7z2409-x64.msi'"], ["", ""],
+    ["", "    ## MARK: Post-Install"], ["", "    $adtSession.InstallPhase = \"Post-$($adtSession.DeploymentType)\""], ["", ""],
+    ["a-post", "    ## Associate archive types for every user"],
+    ["a-post", "    $assoc = Join-Path -Path $adtSession.DirSupportFiles -ChildPath 'assoc.reg'"],
+    ["a-post", "    Start-ADTProcess -FilePath 'reg.exe' -ArgumentList \"import `\"$assoc`\"\""], ["", ""],
+    ["", "}"], ["", ""],
+    ["", "function Uninstall-ADTDeployment"], ["", "{"], ["", "    ## MARK: Uninstall"],
+    ["", "    Start-ADTMsiProcess -Action 'Uninstall' -ProductCode '{23170F69-40C1-2702-2409-000001000000}'"],
+    ["", "    ## MARK: Post-Uninstall"],
+    ["", "    Invoke-ADTAllUsersRegistryAction -ScriptBlock { Remove-ADTRegistryKey -Key 'HKCU\\Software\\7-Zip' -SID $_.SID -Recurse }"],
+    ["", "}"],
+  ];
+  function hiPs(line) {
+    let h = esc(line);
+    if (/^\s*##?\s?MARK:/.test(line)) return `<span class="mark">${h}</span>`;
+    if (/^\s*#/.test(line) || /^<#|^#>|^\.SYNOPSIS/.test(line.trim())) return `<span class="ps-cmt">${h}</span>`;
+    h = h.replace(/'[^']*'/g, m => `<span class="ps-str">${m}</span>`);
+    h = h.replace(/\$[A-Za-z_][\w.]*/g, m => `<span class="ps-var">${m}</span>`);
+    h = h.replace(/\b(function|param|if|else|foreach|return)\b/g, `<span class="ps-kw">$1</span>`);
+    h = h.replace(/\b([A-Z][a-z]+-ADT[A-Za-z]+)\b/g, `<span class="ps-kw">$1</span>`);
+    return h;
+  }
+  function renderScript(hl) {
+    const pre = $("#script");
+    pre.innerHTML = SCRIPT.map(([tag, l], i) =>
+      `<div class="l${tag && tag === hl ? " hl" : ""}" data-tag="${tag}"><i>${i + 1}</i><span>${hiPs(l) || " "}</span></div>`).join("");
+    const first = pre.querySelector(".hl");
+    if (first) first.scrollIntoView({ block: "center", behavior: "smooth" });
+    $("#script-meta").textContent = hl ? "highlighting the selected step" : "live preview";
+  }
+
+  /* ---------- steps ---------- */
+  const feat = { intune: true, sccm: true };
+  try { Object.assign(feat, JSON.parse(localStorage.getItem("adtwrap-mock-features")) || {}); } catch (e) {}
+
+  const STEPS = [
+    ["general", "General", "ok"], ["source", "Source", "ok"], ["actions", "Actions", "ok"], ["detection", "Detection", "warn"],
+    ["behaviour", "Behaviour", "ok"], ["config", "Configuration", "ok"], ["docs", "Documentation", "ok"], ["build", "Build & Test", ""],
+  ];
+  const LATER = ["Upgrade", "Signing", "Publish"];
+  const rail = $("#rail");
+  STEPS.forEach(([id, name, st], i) => {
+    const b = document.createElement("button");
+    b.className = "step"; b.type = "button"; b.setAttribute("role", "tab"); b.dataset.step = id;
+    b.innerHTML = `<span class="idx">${String(i + 1).padStart(2, "0")}</span>${name}<span class="dot ${st}"></span>`;
+    b.onclick = () => show(id);
+    rail.appendChild(b);
+  });
+  const h4 = document.createElement("h4"); h4.textContent = "Later releases"; rail.appendChild(h4);
+  LATER.forEach(n => { const b = document.createElement("button"); b.className = "step later"; b.type = "button"; b.disabled = true;
+    if (n === "Publish") b.dataset.feature = "publish";
+    b.innerHTML = `<span class="idx">··</span>${n}<span></span>`; rail.appendChild(b); });
+
+  const field = (id, label, value, opts = {}) => `<div class="field${opts.wide ? " wide" : ""}"><label for="${id}">${label}</label>` +
+    (opts.select ? `<select id="${id}">${opts.select.map(o => `<option${o === value ? " selected" : ""}>${o}</option>`).join("")}</select>`
+      : opts.area ? `<textarea id="${id}">${esc(value)}</textarea>`
+      : `<input type="text" id="${id}"${opts.mono ? ' class="mono' + (opts.from ? ' from' : '') + '"' : opts.from ? ' class="from"' : ""} value="${esc(value)}">`) +
+    (opts.from ? `<span class="from-note">${opts.from}</span>` : "") + `</div>`;
+  const toggle = (id, label, hint, on) => `<label class="toggle"><input type="checkbox" id="${id}"${on ? " checked" : ""}><span>${label}${hint ? `<small>${hint}</small>` : ""}</span></label>`;
+
+  const PANELS = {
+    general: () => `
+      <div class="panel-head"><h2>General</h2><p>What the package is and how it runs.</p></div>
+      <p class="lede">Purple fields came from the installer. Type over one and it becomes yours.</p>
+      <section class="group"><h3>Application</h3>
+        <div class="app-block">
+          <div class="icon-col">
+            <span class="field-label">Icon</span>
+            ${appIcon("7-Zip", "lg")}
+            <div class="icon-sizes" aria-label="Previews">${appIcon("7-Zip", "md")}${appIcon("7-Zip")}</div>
+            <span class="from-note">MSI Icon table (ARPPRODUCTICON)</span>
+            <button class="btn small" type="button">Change…</button>
+          </div>
+        <div class="grid">
+        ${field("g-name", "Name", "7-Zip", { from: "MSI ProductName" })}
+        ${field("g-ver", "Version", "24.09", { from: "MSI ProductVersion" })}
+        ${field("g-vendor", "Publisher", "Igor Pavlov", { from: "MSI Manufacturer" })}
+        ${field("g-arch", "Architecture", "x64", { select: ["x86", "x64", "arm64"] })}
+        ${field("g-lang", "Language", "EN")}
+        ${field("g-rev", "Revision", "01")}
+        ${field("g-author", "Author", "A. Selle")}
+        ${field("g-desc", "Description", "File archiver with a high compression ratio.", { wide: true })}
+      </div></div>
+      <p class="hint" style="margin:12px 0 0">The icon is read from the installer (MSI Icon table or EXE icon resource) and saved as <span class="mono">Project\\Assets\\AppIcon.png</span> at 256×256. It is the PSADT dialog icon when the company has none<span data-feature="intune">, and the Intune and Company Portal logo</span>. <b>Change…</b> takes a PNG, ICO, or another EXE/MSI to extract from.</p></section>
+      <section class="group"><h3>Deployment</h3>
+        <div class="field" style="margin-bottom:12px"><label>Default deploy mode</label>
+          <div class="seg" role="group" aria-label="Deploy mode"><button type="button" aria-pressed="true">Auto</button><button type="button" aria-pressed="false">Interactive</button><button type="button" aria-pressed="false">NonInteractive</button><button type="button" aria-pressed="false">Silent</button></div></div>
+        <div class="toggles">
+          ${toggle("g-admin", "Require admin rights", "Without it, deferral, block execution and machine-wide logging may not work.", true)}
+          ${toggle("g-3010", "Suppress reboot exit code 3010", "Report success (0) instead of a soft reboot.", false)}
+          ${toggle("g-oobe", "Silent during OOBE", "Switch DeployMode to Silent while Windows setup is running.", true)}
+          ${toggle("g-noui", "NonInteractive when no UI can be shown", "In Auto mode, skip session detection under an interactive SYSTEM process.", true)}
+          ${toggle("g-ts", "Terminal Server mode", "Switch RDS/Citrix hosts to install mode and back.", false)}
+          ${toggle("g-wim", "Mount the first WIM in Files", "Its drive becomes $adtSession.DirFiles.", false)}
+        </div></section>
+      <section class="group" data-feature="intune"><h3>Company Portal <span class="inherit">used when publishing to Intune</span></h3><div class="grid">
+        ${field("g-url", "Information URL", "https://www.7-zip.org/", { mono: true })}
+        ${field("g-cat", "Categories", "Productivity, Computer Management")}
+        ${field("g-notes", "Notes", "Ticket CHG-20431. Replaces the EXE-based 7-Zip 19.00 install.", { wide: true, area: true })}
+      </div></section>`,
+
+    source: () => `
+      <div class="panel-head"><h2>Source</h2><p>Installation media and what adtwrap read from it.</p></div>
+      <section class="group"><h3>Files\\ <span class="spacer"></span><button class="btn small" type="button">Add files…</button><button class="btn small" type="button">Import installer…</button></h3>
+        <div class="tablewrap"><table class="list"><thead><tr><th>File</th><th>Size</th><th>Type</th><th>Used by</th></tr></thead><tbody>
+          <tr><td class="mono">7z2409-x64.msi</td><td>1.9 MB</td><td>Windows Installer</td><td>Install · Main</td></tr>
+        </tbody></table></div>
+        <h3 style="margin-top:16px">SupportFiles\\</h3>
+        <div class="tablewrap"><table class="list"><tbody><tr><td class="mono">assoc.reg</td><td>2 KB</td><td>Registry file</td><td>Install · Post</td></tr></tbody></table></div>
+      </section>
+      <section class="group"><h3>Installer analysis <span class="badge ok">Windows Installer</span></h3>
+        <dl class="kv">
+          <dt>ProductName</dt><dd>7-Zip 24.09 (x64 edition)</dd>
+          <dt>ProductVersion</dt><dd class="mono">24.09.00.0</dd>
+          <dt>Manufacturer</dt><dd>Igor Pavlov</dd>
+          <dt>ProductCode</dt><dd class="mono">{23170F69-40C1-2702-2409-000001000000}</dd>
+          <dt>UpgradeCode</dt><dd class="mono">{23170F69-40C1-2702-0000-000004000000}</dd>
+          <dt>Template</dt><dd class="mono">x64;1033</dd>
+          <dt>Signer</dt><dd>Igor Pavlov · valid · SHA256</dd>
+          <dt>Executables</dt><dd class="mono">7zFM.exe, 7zG.exe, 7z.exe → proposed processes to close: 7zFM, 7zG</dd>
+        </dl>
+      </section>`,
+
+    actions: () => `
+      <div class="panel-head"><h2>Actions</h2><p>What runs in each phase.</p></div>
+      <div class="seg" role="group" aria-label="Deployment type" style="margin-bottom:12px"><button type="button" aria-pressed="true">Install<span class="count" aria-label="3 steps">3</span></button><button type="button" aria-pressed="false">Uninstall<span class="count" aria-label="2 steps">2</span></button><button type="button" aria-pressed="false">Repair<span class="count zero" aria-label="no steps">0</span></button></div>
+      <div class="lanes">
+        <div class="lane"><header><b>Pre-Install</b><span class="spacer"></span><button class="btn small" type="button">+ Add</button></header>
+          <div class="card" data-tag="a-pre"><div class="row"><span class="cmd">Uninstall-ADTApplication</span><span class="badge">continue on error</span></div>
+            <div class="desc">Remove 7-Zip versions older than 24.09 installed from the EXE</div></div></div>
+        <div class="lane"><header><b>Install</b><span class="spacer"></span><button class="btn small" type="button">+ Add</button></header>
+          <div class="card" data-tag="a-main" aria-current="true"><div class="row"><span class="cmd">Start-ADTMsiProcess</span><span class="badge from">from MSI</span><span class="spacer"></span><button class="btn small" type="button">Remove</button></div>
+            <div class="desc">Install the MSI</div>
+            <div class="params">
+              <span class="pn">-Action</span><select aria-label="Action"><option selected>Install</option><option>Uninstall</option><option>Patch</option><option>Repair</option><option>ActiveSetup</option></select><span></span>
+              <span class="pn">-FilePath</span><input type="text" aria-label="FilePath" class="mono" value="7z2409-x64.msi"><button class="x" type="button" aria-label="Remove parameter">×</button>
+              <span class="pn">-Transforms</span><input type="text" aria-label="Transforms" class="mono" placeholder="comma-separated"><button class="x" type="button" aria-label="Remove parameter">×</button>
+              <span class="pn">-AdditionalArgumentList</span><input type="text" aria-label="AdditionalArgumentList" class="mono" value="ALLUSERS=1"><button class="x" type="button" aria-label="Remove parameter">×</button>
+            </div>
+            <div style="margin-top:8px"><button class="btn small" type="button">+ Add parameter</button></div></div></div>
+        <div class="lane"><header><b>Post-Install</b><span class="spacer"></span><button class="btn small" type="button">+ Add</button></header>
+          <div class="card" data-tag="a-post"><div class="row"><span class="cmd">Inline script</span><span class="badge">PowerShell</span></div>
+            <div class="desc">Associate archive types for every user</div>
+            <div class="code-ed" aria-label="Script editor with IntelliSense">
+              <div class="ln"><i>1</i><span><span class="ps-var">$assoc</span> = Join-Path -Path <span class="ps-var">$adtSession.DirSupportFiles</span> -ChildPath <span class="ps-str">'assoc.reg'</span></span></div>
+              <div class="ln"><i>2</i><span><span class="ps-kw">Start-ADTProcess</span> -FilePath <span class="ps-str">'reg.exe'</span> -ArgumentList <span class="ps-str">"import \`"$assoc\`""</span></span></div>
+              <div class="ln"><i>3</i><span>Start-ADTMsi<span class="caret"></span></span></div>
+              <div class="suggest" role="listbox" aria-label="Suggestions">
+                <ul>
+                  <li aria-selected="true"><span class="k">ƒ</span><span><b>Start-ADTMsi</b>Process</span><small>PSADT</small></li>
+                  <li><span class="k">ƒ</span><span><b>Start-ADTMsi</b>ProcessAsUser</span><small>PSADT</small></li>
+                  <li><span class="k">ƒ</span><span>Get-ADTMsiTableProperty</span><small>PSADT</small></li>
+                  <li><span class="k">ƒ</span><span>Get-ADTMsiExitCodeMessage</span><small>PSADT</small></li>
+                </ul>
+                <div class="doc"><code>Start-ADTMsiProcess -Action &lt;Install|Uninstall|Patch|Repair|ActiveSetup&gt; -FilePath &lt;string&gt;</code><br>Executes msiexec.exe to perform MSI actions such as install, uninstall, patch, repair or active setup.</div>
+              </div>
+              <div class="ln"><i>4</i><span> </span></div><div class="ln"><i>5</i><span> </span></div><div class="ln"><i>6</i><span> </span></div>
+            </div>
+          </div></div>
+      </div>`,
+
+    detection: () => `
+      <div class="panel-head"><h2>Detection</h2><p>How your deployment tool decides the app is installed.</p></div>
+      <section class="group"><h3><span class="badge kind">MSI</span> Product code and version</h3><div class="grid">
+        ${field("d-pc", "Product code", "{23170F69-40C1-2702-2409-000001000000}", { mono: true, from: "MSI ProductCode" })}
+        ${field("d-op", "Version operator", "Greater than or equal to", { select: ["Equals", "Not equal to", "Greater than", "Greater than or equal to", "Less than", "Less than or equal to"] })}
+        ${field("d-v", "Version", "24.09.00.0", { mono: true })}
+      </div></section>
+      <section class="group"><h3><span class="badge kind">File</span> Version of 7zFM.exe <span class="badge warn">path is empty</span></h3><div class="grid">
+        ${field("d-path", "Folder", "%ProgramFiles%\\7-Zip", { mono: true })}
+        ${field("d-file", "File", "", { mono: true })}
+        ${field("d-m", "Method", "Version comparison", { select: ["Exists", "Date modified", "Date created", "Version comparison", "Size in MB"] })}
+      </div>
+      <div class="toggles" style="margin-top:10px">${toggle("d-32", "Search the 32-bit path on 64-bit clients", "", false)}</div></section>
+      <button class="btn" type="button">+ Add rule</button>
+      <p class="lede" style="margin-top:12px">Written to <span class="mono">Release\\Detection\\Detect-7-Zip.ps1</span> and the manifest.</p>`,
+
+    behaviour: () => `
+      <div class="panel-head"><h2>Behaviour</h2><p>What the user sees while the package runs.</p></div>
+      <section class="group"><h3>Close applications</h3>
+        <div class="tablewrap"><table class="list"><thead><tr><th>Process</th><th>Shown as</th><th></th></tr></thead><tbody>
+          <tr><td class="mono">7zFM</td><td>7-Zip File Manager</td><td><button class="x" type="button" aria-label="Remove">×</button></td></tr>
+          <tr><td class="mono">7zG</td><td>7-Zip</td><td><button class="x" type="button" aria-label="Remove">×</button></td></tr>
+        </tbody></table></div>
+        <div class="grid" style="margin-top:12px">${field("b-cd", "Force-close countdown (s)", "60")}</div></section>
+      <section class="group"><h3>Welcome and deferral</h3>
+        <div class="toggles">
+          ${toggle("b-w", "Show welcome dialog", "", true)}${toggle("b-d", "Allow defer", "", true)}
+          ${toggle("b-p", "Persist prompt", "Move the prompt back to the centre periodically.", true)}${toggle("b-disk", "Check disk space first", "", true)}
+          ${toggle("b-min", "Minimise other windows", "", false)}${toggle("b-block", "Block execution of closed apps", "", false)}
+        </div>
+        <div class="grid" style="margin-top:12px">${field("b-dt", "Defer times", "3")}${field("b-dd", "Defer days", "")}${field("b-msg", "Custom message", "7-Zip will be updated. Save your archives first.", { wide: true })}</div></section>
+      <section class="group"><h3>Progress and restart</h3><div class="toggles">
+        ${toggle("b-prog", "Show progress", "", true)}${toggle("b-done", "Show completion prompt", "", false)}${toggle("b-rs", "Prompt for restart", "", false)}
+      </div></section>`,
+
+    config: () => `
+      <div class="panel-head"><h2>Configuration</h2><p>Values written to <span class="mono">Config\\config.psd1</span>.</p></div>
+      <p class="lede">Grey labels show the company default. Change a value to override it for this package only.</p>
+      <section class="group"><h3>Branding <span class="inherit">from Contoso</span></h3><div class="grid">
+        ${field("c-icon", "Icon", ".adtwrap\\assets\\AppIcon.png", { mono: true })}${field("c-dicon", "Dark mode icon", ".adtwrap\\assets\\AppIconDark.png", { mono: true })}
+        ${field("c-ban", "Banner (Classic)", ".adtwrap\\assets\\Banner.Classic.png", { mono: true })}</div></section>
+      <section class="group"><h3>Toolkit</h3><div class="grid">
+        ${field("c-cn", "Company name", "Contoso Ltd IT")}${field("c-temp", "Temp path", "$envTemp", { mono: true })}
+        ${field("c-reg", "Registry path", "HKLM:\\SOFTWARE\\Contoso\\PSADT", { mono: true })}${field("c-cache", "Cache path", "$envProgramData\\Contoso\\Cache", { mono: true })}</div></section>
+      <section class="group"><h3>Logging</h3><div class="grid">
+        ${field("c-log", "Log path", "$envWinDir\\Logs\\Software", { mono: true })}${field("c-style", "Log style", "CMTrace", { select: ["CMTrace", "Legacy"] })}
+        ${field("c-max", "Max size (MB)", "10")}${field("c-hist", "Max history", "10")}</div>
+        <div class="toggles" style="margin-top:10px">${toggle("c-zip", "Compress logs", "", false)}${toggle("c-dbg", "Log debug messages", "", false)}</div></section>
+      <section class="group"><h3>Windows Installer</h3><div class="grid">
+        ${field("c-ll", "Logging level", "/L*v", { mono: true })}${field("c-ip", "Install parameters", "REBOOT=ReallySuppress /QB-!", { mono: true })}
+        ${field("c-sp", "Silent parameters", "REBOOT=ReallySuppress /QN", { mono: true })}${field("c-up", "Uninstall parameters", "REBOOT=ReallySuppress /QN", { mono: true })}
+        ${field("c-mx", "Mutex wait (s)", "600")}</div></section>
+      <section class="group"><h3>Dialogs</h3><div class="grid">
+        ${field("c-ds", "Dialog style", "Fluent", { select: ["Fluent", "Classic"] })}${field("c-acc", "Fluent accent colour", "#0B5CAD", { mono: true })}
+        ${field("c-to", "UI timeout (s)", "6900")}${field("c-toe", "Timeout exit code", "1618")}${field("c-de", "Defer exit code", "60012")}</div></section>`,
+
+    docs: () => `
+      <div class="panel-head"><h2>Documentation</h2><p>Notes for whoever packages the next version.</p></div>
+      <div class="split">
+        <textarea class="md-src" id="md" aria-label="NOTES.md">## Overview
+MSI-based 7-Zip, machine-wide. Replaces the EXE install (19.00) on older clients.
+
+## Prerequisites
+None.
+
+## Installer quirks
+- The MSI does not remove an EXE-installed 7-Zip; the pre-install step does.
+- File associations are not set by the MSI; assoc.reg sets them.
+
+## Known issues
+The context menu entry stays for users who were logged on during uninstall.
+
+## Test results
+Sandbox 2026-10-14: install, uninstall and repair passed (Silent and Interactive).
+
+## Handover to next version
+Check the file associations after updating; 7-Zip changed them in 24.x.</textarea>
+        <div class="md-out" id="md-out"></div>
+      </div>
+      <section class="group" style="margin-top:14px"><h3>Files in Documentation\\ <span class="spacer"></span><button class="btn small" type="button">Add file…</button></h3>
+        <div class="tablewrap"><table class="list"><tbody>
+          ${["PACKAGING-REPORT.md", "README-DEPLOY.md", "CHANGELOG.md", "context-menu.png"].map(n =>
+            `<tr><td><button type="button" class="linkbtn mono" data-doc="${n}">${n}</button></td><td>${esc(DOCS[n].by)}</td></tr>`).join("")}
+        </tbody></table></div></section>
+      <section class="group"><h3>Changelog</h3>
+        <div class="tablewrap"><table class="list"><thead><tr><th>Date</th><th>Rev</th><th>Packager</th><th>Change</th></tr></thead><tbody>
+          <tr><td class="mono">2026-10-14</td><td>01</td><td>A. Selle</td><td>First build of 24.09; added assoc.reg and the EXE cleanup step.</td></tr>
+        </tbody></table></div></section>`,
+
+    build: () => `
+      <div class="panel-head"><h2>Build &amp; Test</h2><p>Write the release and try it.</p></div>
+      <section class="group"><h3>Release</h3>
+        <div class="out-tree">Release\\
+├── PSADT\\           Invoke-AppDeployToolkit.exe, .ps1, PSAppDeployToolkit\\, Config\\, Files\\, SupportFiles\\
+<span data-feature="intune">├── Intune\\          Igor_Pavlov_7-Zip_24.09_x64_EN_01.intunewin   <span style="color:var(--faint)">(later release)</span>
+</span>└── Detection\\       Detect-7-Zip.ps1, adtwrap-manifest.json</div>
+        <div style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap"><button class="btn primary" type="button" id="b-build">Build release</button><label class="toggle"><input type="checkbox" id="b-clean" checked><span>Clean Release\\ first</span></label></div></section>
+      <section class="group"><h3>Build log</h3><div class="log" id="b-log"><span class="dim">PSAppDeployToolkit 4.1.8 from the local module (signature valid)</span>
+template contoso-standard (company)
+  - wrote Invoke-AppDeployToolkit.ps1
+  - config.psd1: 14 values set
+  - copied 1 file into Files\\, 1 into SupportFiles\\
+  - wrote Detection\\Detect-7-Zip.ps1
+  - appended CHANGELOG.md, wrote PACKAGING-REPORT.md
+<span class="warn">warning: detection rule 2 (File) has no file name</span>
+<span class="ok">Release ready: \\\\fs01\\Packaging\\Contoso\\Igor Pavlov\\7-Zip\\24.09\\Release</span></div></section>
+      <section class="group"><h3>Test run</h3>
+        <div style="display:flex;gap:12px;flex-wrap:wrap;align-items:center">
+          <div class="seg" role="group" aria-label="Where"><button type="button" aria-pressed="true">Windows Sandbox</button><button type="button" aria-pressed="false">This computer</button></div>
+          <div class="seg" role="group" aria-label="Type"><button type="button" aria-pressed="true">Install</button><button type="button" aria-pressed="false">Uninstall</button><button type="button" aria-pressed="false">Repair</button></div>
+          <div class="seg" role="group" aria-label="Mode"><button type="button" aria-pressed="false">Interactive</button><button type="button" aria-pressed="true">Silent</button></div>
+          <button class="btn primary" type="button">Start test</button>
+        </div>
+        <div class="log" style="margin-top:12px"><span class="dim">[Sandbox] mapped Release\\PSADT read-only, logs → %TEMP%\\adtwrap-test\\logs</span>
+[Initialization] Igor Pavlov 7-Zip 24.09 x64 EN 01 · DeploymentType Install · DeployMode Silent
+[Pre-Install] Uninstall-ADTApplication: no matching applications
+[Install] Executing [msiexec.exe /i "7z2409-x64.msi" REBOOT=ReallySuppress /QN ALLUSERS=1]
+[Install] Execution completed with exit code [0]
+[Post-Install] Executing [reg.exe import "C:\\Sandbox\\SupportFiles\\assoc.reg"]
+<span class="ok">[Finalization] Installation completed with exit code [0]</span>
+<span class="ok">Detection: installed (MSI rule)</span></div>
+      </section>`,
+  };
+
+  const inl = s => esc(s).replace(/`([^`]+)`/g, "<code>$1</code>").replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>");
+  function md(src) {
+    const out = []; let list = false, code = false, table = null;
+    const flushTable = () => {
+      if (!table) return;
+      const rows = table.filter(r => !/^\|\s*-/.test(r)).map(r => r.replace(/^\||\|$/g, "").split("|").map(c => c.trim()));
+      out.push(`<div class="tablewrap"><table class="list"><thead><tr>${rows[0].map(c => `<th>${inl(c)}</th>`).join("")}</tr></thead><tbody>` +
+        rows.slice(1).map(r => `<tr>${r.map(c => `<td>${inl(c)}</td>`).join("")}</tr>`).join("") + `</tbody></table></div>`);
+      table = null;
+    };
+    for (const l of src.split("\n")) {
+      if (l.startsWith("```")) { if (code) { out.push("</pre>"); code = false; } else { flushTable(); out.push('<pre class="md-code">'); code = true; } continue; }
+      if (code) { out.push(esc(l) + "\n"); continue; }
+      if (!l.startsWith("- ") && list) { out.push("</ul>"); list = false; }
+      if (l.startsWith("|")) { (table = table || []).push(l); continue; }
+      flushTable();
+      if (l.startsWith("### ")) out.push(`<h3>${inl(l.slice(4))}</h3>`);
+      else if (l.startsWith("## ")) out.push(`<h2>${inl(l.slice(3))}</h2>`);
+      else if (l.startsWith("# ")) out.push(`<h1>${inl(l.slice(2))}</h1>`);
+      else if (l.startsWith("- ")) { if (!list) { out.push("<ul>"); list = true; } out.push(`<li>${inl(l.slice(2))}</li>`); }
+      else if (l.trim()) out.push(`<p>${inl(l)}</p>`);
+    }
+    if (list) out.push("</ul>");
+    if (code) out.push("</pre>");
+    flushTable();
+    return out.join("");
+  }
+
+  /* ---------- documentation files ---------- */
+  const DOCS = {
+    "NOTES.md": { by: "A. Selle", text: () => ($("#md") ? $("#md").value : NOTES_DEFAULT) },
+    "PACKAGING-REPORT.md": { by: "generated at build 2026-10-14 15:02", text: () => `# Packaging report — Igor Pavlov 7-Zip 24.09 x64
+
+Built by **A. Selle** on PKG-01 with adtwrap 0.1.0 and PSAppDeployToolkit 4.1.8 (local module, signature valid). Template: \`contoso-standard\`.
+
+## Installer
+| Property | Value | Source |
+|---|---|---|
+| File | \`7z2409-x64.msi\` (1.9 MB) | Files\\ |
+| SHA256 | \`4f1c…9a2e\` | computed |
+| Framework | Windows Installer | file header |
+| ProductCode | \`{23170F69-40C1-2702-2409-000001000000}\` | MSI Property |
+| ProductVersion | 24.09.00.0 | MSI Property |
+| Architecture | x64 | Summary Information |
+| Signer | Igor Pavlov (valid) | Authenticode |
+
+## Decisions
+- Install with \`Start-ADTMsiProcess -Action Install\` and \`ALLUSERS=1\`.
+- Pre-install removes EXE-installed 7-Zip (\`/S\`), continue on error.
+- Post-install imports \`assoc.reg\` for file associations.
+- Processes to close: \`7zFM\`, \`7zG\` (from the MSI File table).
+
+## Detection
+| # | Type | Rule |
+|---|---|---|
+| 1 | MSI | ProductCode, version ≥ 24.09.00.0 |
+| 2 | File | %ProgramFiles%\\7-Zip — **file name missing** |
+
+## Test runs
+| When | Where | Type | Mode | Exit | Detection |
+|---|---|---|---|---|---|
+| 2026-10-14 14:41 | Sandbox | Install | Silent | 0 | installed |
+| 2026-10-14 14:44 | Sandbox | Uninstall | Silent | 0 | not installed |
+| 2026-10-14 14:47 | Sandbox | Install | Interactive | 0 | installed |
+| 2026-10-14 14:50 | Sandbox | Repair | Silent | 0 | installed |
+
+## Warnings at build
+- Detection rule 2 (File) has no file name.` },
+    "README-DEPLOY.md": { by: "generated at build 2026-10-14 15:02", text: () => `# Deploying Igor Pavlov 7-Zip 24.09 x64
+
+## Command lines
+| Action | Command |
+|---|---|
+| Install | \`Invoke-AppDeployToolkit.exe -DeploymentType Install\` |
+| Uninstall | \`Invoke-AppDeployToolkit.exe -DeploymentType Uninstall\` |
+| Repair | \`Invoke-AppDeployToolkit.exe -DeploymentType Repair\` |
+
+Add \`-DeployMode Silent\` for a deployment without any dialogs.
+
+## Return codes
+| Code | Meaning | Action |
+|---|---|---|
+| 0 | Success | Success |
+| 1641 | Hard reboot initiated | Success, restart |
+| 3010 | Soft reboot required | Success, restart |
+| 1618 | Another installation in progress | Retry |
+| 60012 | User deferred | Fail |
+
+## Logs
+- Toolkit: \`C:\\Windows\\Logs\\Software\\Igor_Pavlov_7-Zip_24.09_x64_EN_01_PSAppDeployToolkit_Install.log\`
+- MSI: \`C:\\Windows\\Logs\\Software\\7z2409-x64_Install.log\`
+
+${feat.sccm ? `## Configuration Manager
+1. Content location: \`\\\\cm01\\Sources\\Applications\\Igor Pavlov\\7-Zip\\24.09\` (copy of Release\\PSADT).
+2. Deployment type: Script installer, run as SYSTEM, whether or not a user is logged on.
+3. Detection: use \`Release\\Detection\\Detect-7-Zip.ps1\`.
+
+` : ""}${feat.intune ? `## Intune
+1. Upload \`Release\\Intune\\Igor_Pavlov_7-Zip_24.09_x64_EN_01.intunewin\`.
+2. Install behaviour: System. Detection: custom script \`Detect-7-Zip.ps1\`.` : ""}` },
+    "CHANGELOG.md": { by: "appended at every build", text: () => `# Changelog — 7-Zip
+
+## 24.09 rev 01 — 2026-10-14 — A. Selle
+- First build of 24.09.
+- Added assoc.reg and the EXE cleanup step.
+
+## 23.01 rev 02 — 2024-02-03 — J. Berg
+- Fixed uninstall for users with the context menu pinned.
+
+## 23.01 rev 01 — 2024-01-22 — J. Berg
+- First MSI-based package.` },
+    "context-menu.png": { by: "added by A. Selle · 412 × 236 · 38 KB", image: true },
+  };
+  const NOTES_DEFAULT = "## Overview\nMSI-based 7-Zip, machine-wide.\n\n## Handover to next version\nCheck the file associations after updating; 7-Zip changed them in 24.x.";
+  function openDoc(name) {
+    const d = DOCS[name]; if (!d) return;
+    $("#doc-title").textContent = name;
+    $("#doc-meta").textContent = d.by;
+    $("#doc-body").innerHTML = d.image
+      ? `<figure class="shot"><div class="ctx" aria-label="Screenshot of the Explorer context menu with the 7-Zip submenu">
+          <div>Open</div><div>Open with…</div><hr><div class="on">7-Zip ▸</div><div>CRC SHA ▸</div><hr><div>Copy as path</div><div>Properties</div>
+          <div class="sub"><div>Open archive</div><div>Extract files…</div><div class="on">Extract Here</div><div>Add to archive…</div><div>Add to "setup.zip"</div></div></div>
+          <figcaption>Context menu after install on Windows 11 24H2. The entry stays for users logged on during uninstall (see Known issues).</figcaption></figure>`
+      : `<div class="md-out doc">${md(d.text())}</div>`;
+    $("#modal-doc").hidden = false;
+  }
+
+  let current = "general";
+  function show(id) {
+    current = id;
+    rail.querySelectorAll(".step[data-step]").forEach(b => b.setAttribute("aria-selected", String(b.dataset.step === id)));
+    const panel = $("#panel");
+    panel.innerHTML = PANELS[id]();
+    panel.scrollTop = 0;
+    const map = { general: "general", behaviour: "behaviour", actions: "a-main" };
+    renderScript(map[id] || "");
+    panel.querySelectorAll(".card[data-tag]").forEach(c => c.addEventListener("click", e => {
+      if (e.target.closest("input,select,button")) return;
+      panel.querySelectorAll(".card").forEach(x => x.removeAttribute("aria-current"));
+      c.setAttribute("aria-current", "true");
+      renderScript(c.dataset.tag);
+    }));
+    panel.querySelectorAll(".seg").forEach(seg => seg.addEventListener("click", e => {
+      const b = e.target.closest("button"); if (!b) return;
+      seg.querySelectorAll("button").forEach(x => x.setAttribute("aria-pressed", String(x === b)));
+    }));
+    panel.querySelectorAll("input.from").forEach(i => i.addEventListener("input", () => {
+      i.classList.remove("from"); const n = i.parentElement.querySelector(".from-note"); if (n) n.textContent = "set by you";
+    }));
+    const mdEl = $("#md");
+    if (mdEl) { const r = () => $("#md-out").innerHTML = md(mdEl.value); mdEl.addEventListener("input", r); r(); }
+    panel.querySelectorAll("[data-doc]").forEach(b => b.onclick = () => openDoc(b.dataset.doc));
+    const bb = $("#b-build"); if (bb) bb.onclick = () => toast("Release built · 0 errors, 1 warning");
+  }
+
+  /* ---------- views ---------- */
+  function view(name) {
+    ["start", "editor", "settings"].forEach(v => $("#view-" + v).hidden = v !== name);
+    $("#chip").hidden = name !== "editor";
+    $("#btn-validate").hidden = $("#btn-build").hidden = name !== "editor";
+  }
+
+  /* ---------- tree ---------- */
+  /* version: [version, status (ok|warn|none), days since change, packager, locked by] */
+  const ME = "A. Selle";
+  const TREE = {
+    contoso: { root: "\\\\fs01\\Packaging\\Contoso", apps: 1000, versions: 2412, vendors: [
+      ["Adobe", [["Acrobat Reader", [["25.001.20756", "ok", 12, "J. Berg"], ["25.001.20813", "none", 1, "J. Berg", "J. Berg on PKG-02"]]], ["Creative Cloud", [["6.7.0.278", "warn", 30, "M. Lind"]]]]],
+      ["Citrix", [["Workspace", [["2409", "ok", 60, "M. Lind"], ["2507", "ok", 9, "M. Lind"]]]]],
+      ["Cisco", [["Secure Client", [["5.1.10.233", "ok", 21, ME]]], ["Webex", [["45.6.0", "warn", 4, "J. Berg"]]]]],
+      ["Google", [["Chrome Enterprise", [["141.0.7390.66", "ok", 2, ME]]]]],
+      ["Igor Pavlov", [["7-Zip", [["23.01", "ok", 240, "J. Berg"], ["24.09", "warn", 3, ME]]]]],
+      ["Microsoft", [["PowerToys", [["0.94.1", "ok", 15, ME]]], ["Teams", [["25255.703", "ok", 6, "M. Lind"]]], ["Visual Studio Code", [["1.105.0", "none", 0, ME]]]]],
+      ["Mozilla", [["Firefox ESR", [["128.4.0", "ok", 180, "J. Berg"], ["140.3.0", "ok", 5, ME]]], ["Thunderbird", [["140.3.1", "warn", 8, "M. Lind"]]]]],
+      ["Notepad++ Team", [["Notepad++", [["8.8.5", "ok", 40, ME], ["8.8.6", "none", 1, ME]]]]],
+      ["Oracle", [["Java Runtime 8", [["8u471", "ok", 25, "J. Berg"]]]]],
+      ["Python Software Foundation", [["Python", [["3.13.8", "ok", 11, "M. Lind"], ["3.14.0", "warn", 2, "M. Lind"]]]]],
+      ["VideoLAN", [["VLC media player", [["3.0.21", "ok", 90, ME]]]]],
+      ["Zoom", [["Zoom Workplace", [["6.6.1", "ok", 7, "J. Berg"]]]]],
+    ] },
+    fabrikam: { root: "D:\\Packaging\\Fabrikam", apps: 64, versions: 131, vendors: [
+      ["Adobe", [["Acrobat Reader", [["25.001.20756", "ok", 20, ME]]]]],
+      ["Microsoft", [["PowerToys", [["0.94.1", "warn", 3, ME]]]]],
+    ] },
+  };
+  let co = "contoso";
+  const expanded = new Set(["contoso/Igor Pavlov", "contoso/Igor Pavlov/7-Zip"]);
+  const filters = new Set();
+  const hit = (s, q) => q && s.toLowerCase().includes(q);
+  const hl = (s, q) => { const e = esc(s); if (!q) return e; const i = s.toLowerCase().indexOf(q); return i < 0 ? e : esc(s.slice(0, i)) + "<mark>" + esc(s.slice(i, i + q.length)) + "</mark>" + esc(s.slice(i + q.length)); };
+  const keep = ([, st, days, by]) => (!filters.has("notbuilt") || st === "none") && (!filters.has("warn") || st === "warn") && (!filters.has("recent") || days <= 7) && (!filters.has("mine") || by === ME);
+  const DOT = { ok: "ok", warn: "warn", none: "" };
+  const ICON_BG = ["#2f6f4f", "#1f5fd1", "#b5482a", "#6b46c1", "#0f7c8c", "#8a5a12", "#4a5568", "#a12d6b"];
+  function appIcon(name, size = "") {
+    let h = 0; for (const c of name) h = (h * 31 + c.charCodeAt(0)) >>> 0;
+    const ini = (name.match(/[A-Za-z0-9]+/g) || ["?"]).slice(0, 2).map(w => w[0]).join("").toUpperCase();
+    return `<span class="appicon ${size}" style="background:${ICON_BG[h % ICON_BG.length]}" aria-hidden="true">${esc(ini)}</span>`;
+  }
+  const fmt = n => n.toLocaleString("en-US").replace(/,/g, " ");
+
+  function renderTree() {
+    const t = TREE[co];
+    const q = $("#tree-q").value.trim().toLowerCase();
+    const searching = q || filters.size;
+    let shown = 0;
+    $("#tree-root").textContent = t.root;
+    const html = t.vendors.map(([v, apps]) => {
+      const vHit = hit(v, q);
+      const appsHtml = apps.map(([a, vers]) => {
+        const aHit = vHit || hit(a, q);
+        const vs = vers.filter(x => keep(x) && (!q || aHit || hit(x[0], q)));
+        if (searching && !vs.length) return "";
+        shown += vs.length;
+        const key = `${co}/${v}/${a}`, isOpen = searching || expanded.has(key);
+        return `<li><div data-key="${esc(key)}"><span class="tw">${isOpen ? "▾" : "▸"}</span>${appIcon(a)}${hl(a, q)}<span class="n">${vers.length}</span></div>` +
+          (isOpen ? `<ul>${vs.map(([ver, st, days, by, lock]) =>
+            `<li><div class="${a === "7-Zip" && ver === "24.09" ? "sel" : ""}" data-v="${esc(v)}" data-a="${esc(a)}" data-ver="${esc(ver)}" data-lock="${esc(lock || "")}" data-st="${st}" data-by="${esc(by)}" data-days="${days}">` +
+            `<span class="dot ${DOT[st]}" title="${st === "ok" ? "Built" : st === "warn" ? "Built with warnings" : "Not built"}"></span><span class="ver">${hl(ver, q)}</span>` +
+            `<span class="vs">${lock ? '<span class="lock" title="Open by ' + esc(lock) + '">🔒</span>' : ""}${days === 0 ? "today" : days + "d"}</span></div></li>`).join("")}</ul>` : "") + `</li>`;
+      }).join("");
+      if (searching && !appsHtml) return "";
+      const key = `${co}/${v}`, isOpen = searching || expanded.has(key);
+      return `<li><div data-key="${esc(key)}"><span class="tw">${isOpen ? "▾" : "▸"}</span><b>${hl(v, q)}</b><span class="n">${apps.length}</span></div>${isOpen ? `<ul>${appsHtml}</ul>` : ""}</li>`;
+    }).join("");
+    $("#tree").innerHTML = html || `<li class="empty">No packages match. Clear the search or a filter.</li>`;
+    $("#tree-count").textContent = searching
+      ? `${shown} matching version${shown === 1 ? "" : "s"} in sample data`
+      : `${fmt(t.apps)} apps · ${fmt(t.versions)} versions`;
+    $("#tree").querySelectorAll("[data-key]").forEach(d => d.onclick = () => {
+      if (searching) return;
+      expanded.has(d.dataset.key) ? expanded.delete(d.dataset.key) : expanded.add(d.dataset.key); renderTree();
+    });
+    $("#tree").querySelectorAll("[data-ver]").forEach(d => d.onclick = () => {
+      $("#tree").querySelectorAll(".sel").forEach(x => x.classList.remove("sel")); d.classList.add("sel");
+      $("#d-title").textContent = `${d.dataset.a} ${d.dataset.ver}`;
+      $("#d-icon").innerHTML = appIcon(d.dataset.a, "md");
+      $("#d-path").textContent = `${t.root}\\${d.dataset.v}\\${d.dataset.a}\\${d.dataset.ver}`;
+      const lock = d.dataset.lock;
+      $("#d-lock").hidden = !lock;
+      if (lock) $("#d-lock-text").textContent = `${lock} has had this package open since 08:42. Edits here could overwrite theirs.`;
+    });
+  }
+  let qt; $("#tree-q").addEventListener("input", () => { clearTimeout(qt); qt = setTimeout(renderTree, 120); });
+  document.querySelectorAll(".fchip").forEach(b => b.onclick = () => {
+    const on = b.getAttribute("aria-pressed") !== "true";
+    b.setAttribute("aria-pressed", String(on)); on ? filters.add(b.dataset.f) : filters.delete(b.dataset.f); renderTree();
+  });
+  $("#tree-rescan").onclick = () => { $("#tree-index").textContent = "Rescanned 2 412 version folders in 1.6 s · index updated"; toast("Index rebuilt"); };
+
+  /* ---------- modals, toast ---------- */
+  function open(id) { $(id).hidden = false; }
+  document.querySelectorAll(".modal").forEach(m => m.addEventListener("click", e => {
+    if (e.target === m || e.target.closest("[data-close]")) { m.hidden = true; const t = e.target.closest("[data-toast]"); if (t) toast(t.dataset.toast); }
+  }));
+  document.addEventListener("keydown", e => { if (e.key === "Escape") document.querySelectorAll(".modal").forEach(m => m.hidden = true); });
+  let tt; function toast(msg) { const t = $("#toast"); t.textContent = msg; t.hidden = false; clearTimeout(tt); tt = setTimeout(() => t.hidden = true, 2600); }
+
+  $("#btn-home").onclick = () => view("start");
+  $("#btn-settings").onclick = () => view("settings");
+  $("#btn-new").onclick = () => open("#modal-new");
+  $("#btn-validate").onclick = () => toast("0 errors · 1 warning: detection rule 2 (File) has no file name");
+  $("#btn-build").onclick = () => { view("editor"); show("build"); toast("Release built · 0 errors, 1 warning"); };
+  $("#d-open").onclick = () => { view("editor"); show("general"); };
+  $("#d-newver").onclick = () => { open("#modal-new"); $("#new-title").textContent = "New version of 7-Zip"; };
+  $("#n-create").onclick = () => { $("#modal-new").hidden = true; view("editor"); show("general"); toast("Package created · 3 steps and 1 detection rule from the MSI"); };
+  document.querySelectorAll("[data-company]").forEach(b => b.onclick = () => { $("#co-title").textContent = "Company: " + b.closest("tr").querySelector("b").textContent; open("#modal-company"); });
+  $("#btn-add-company").onclick = () => { $("#co-title").textContent = "Add company"; open("#modal-company"); };
+  $("#company").onchange = e => { co = e.target.value; renderTree(); view("start"); toast(`Switched to ${e.target.selectedOptions[0].text}`); };
+
+  function applyFeatures() {
+    document.body.classList.toggle("no-intune", !feat.intune);
+    document.body.classList.toggle("no-sccm", !feat.sccm);
+    try { localStorage.setItem("adtwrap-mock-features", JSON.stringify(feat)); } catch (e) {}
+  }
+  document.querySelectorAll("[data-feat]").forEach(c => {
+    c.checked = feat[c.dataset.feat];
+    c.onchange = () => { feat[c.dataset.feat] = c.checked; applyFeatures(); toast(`${c.closest("label").querySelector("span").firstChild.textContent.trim()} ${c.checked ? "enabled" : "disabled"}`); };
+  });
+  applyFeatures();
+  document.querySelectorAll("#view-start [data-doc]").forEach(b => b.onclick = () => openDoc(b.dataset.doc));
+  $("#chip-icon").innerHTML = appIcon("7-Zip");
+  $("#d-icon").innerHTML = appIcon("7-Zip", "md");
+  renderTree();
+  view("editor"); show("general");
+})();
+</script>

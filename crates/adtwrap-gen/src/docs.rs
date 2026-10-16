@@ -1,0 +1,349 @@
+//! The documents in `Documentation\`: deployment notes, the packaging report and the
+//! changelog entry. NOTES.md is the packager's own and is only created, never rewritten.
+
+use adtwrap_types::{
+    Action, DeploymentKind, DetectionRule, FileCheck, Phase, Project, RegistryCheck,
+};
+use minijinja::{Environment, context};
+use serde::Serialize;
+
+use crate::Error;
+
+const README_DEPLOY: &str = include_str!("../templates/README-DEPLOY.md.j2");
+const REPORT: &str = include_str!("../templates/PACKAGING-REPORT.md.j2");
+
+pub const NOTES_TEMPLATE: &str = "\
+## Overview
+
+
+## Prerequisites
+
+
+## Installer quirks
+
+
+## Known issues
+
+
+## Test results
+
+
+## Handover to next version
+
+";
+
+/// Everything the documents need beyond the project itself.
+#[derive(Debug, Clone, Serialize)]
+pub struct DocsInfo {
+    pub package_name: String,
+    pub date: String,
+    pub packager: String,
+    pub machine: String,
+    pub generator: String,
+    pub psadt_version: String,
+    pub psadt_source: String,
+    pub template: String,
+    pub intune: bool,
+    pub sccm: bool,
+    pub content_share: Option<String>,
+    pub intunewin: String,
+    pub detect_script: String,
+    pub log_path: String,
+    pub warnings: Vec<String>,
+    pub tests: Vec<TestRun>,
+}
+
+#[derive(Debug, Clone, Serialize, serde::Deserialize, PartialEq)]
+pub struct TestRun {
+    pub when: String,
+    pub place: String,
+    pub kind: String,
+    pub mode: String,
+    pub exit_code: i64,
+    pub detection: String,
+}
+
+#[derive(Serialize)]
+struct Step {
+    phase: &'static str,
+    enabled: bool,
+    summary: String,
+}
+
+#[derive(Serialize)]
+struct StepGroup {
+    name: &'static str,
+    items: Vec<Step>,
+}
+
+fn env() -> Environment<'static> {
+    let mut env = Environment::new();
+    env.set_trim_blocks(true);
+    env.add_template("deploy", README_DEPLOY)
+        .expect("template parses");
+    env.add_template("report", REPORT).expect("template parses");
+    env
+}
+
+pub fn readme_deploy(project: &Project, info: &DocsInfo) -> Result<String, Error> {
+    render("deploy", project, info)
+}
+
+pub fn packaging_report(project: &Project, info: &DocsInfo) -> Result<String, Error> {
+    render("report", project, info)
+}
+
+fn render(name: &str, p: &Project, info: &DocsInfo) -> Result<String, Error> {
+    let steps: Vec<StepGroup> = DeploymentKind::ALL
+        .iter()
+        .map(|k| StepGroup {
+            name: k.psadt(),
+            items: p
+                .actions(*k)
+                .iter()
+                .map(|a| Step {
+                    phase: phase_name(a.phase),
+                    enabled: a.enabled,
+                    summary: summarise(a),
+                })
+                .collect(),
+        })
+        .collect();
+    let ctx = context! {
+        app => &p.app,
+        portal => &p.portal,
+        behaviour => &p.behaviour,
+        source => &p.source,
+        deploy_mode => p.deployment.deploy_mode.psadt(),
+        app_success => &p.deployment.success_exit_codes,
+        app_reboot => &p.deployment.reboot_exit_codes,
+        processes => p.behaviour.processes_to_close.iter().map(|x| x.name().to_string()).collect::<Vec<_>>(),
+        detection => p.detection.iter().map(describe_rule).collect::<Vec<_>>(),
+        steps,
+        ..minijinja::Value::from_serialize(info),
+    };
+    let text = env()
+        .get_template(name)
+        .expect("registered")
+        .render(ctx)
+        .map_err(|e| Error::Template(e.to_string()))?;
+    Ok(collapse_blank_lines(&text))
+}
+
+fn phase_name(p: Phase) -> &'static str {
+    match p {
+        Phase::Pre => "Pre",
+        Phase::Main => "Main",
+        Phase::Post => "Post",
+    }
+}
+
+fn summarise(a: &Action) -> String {
+    let what = match (&a.command, &a.script) {
+        (Some(c), _) => {
+            let params: Vec<String> = a
+                .params
+                .iter()
+                .map(|(k, v)| format!("-{k} {}", crate::ps::literal(v)))
+                .collect();
+            format!("`{c} {}`", params.join(" ")).replace(" `", "`")
+        }
+        (None, Some(s)) => format!("inline script ({} lines)", s.lines().count()),
+        _ => "nothing".into(),
+    };
+    match &a.description {
+        Some(d) if !d.is_empty() => format!("{d}: {what}"),
+        _ => what,
+    }
+}
+
+pub fn describe_rule(rule: &DetectionRule) -> String {
+    match rule {
+        DetectionRule::Msi {
+            product_code,
+            version: Some(v),
+            op,
+        } if !v.is_empty() => {
+            format!("MSI `{product_code}`, version {} {v}", op.label())
+        }
+        DetectionRule::Msi { product_code, .. } => format!("MSI `{product_code}` is installed"),
+        DetectionRule::Registry {
+            hive,
+            key,
+            value,
+            check,
+            data,
+            wow6432,
+        } => {
+            let target = match value {
+                Some(v) if !v.is_empty() => format!("`{hive}\\{key}` value `{v}`"),
+                _ => format!("`{hive}\\{key}`"),
+            };
+            let wow = if *wow6432 { " (32-bit view)" } else { "" };
+            let d = data.as_deref().unwrap_or("");
+            match check {
+                RegistryCheck::Exists => format!("Registry {target} exists{wow}"),
+                RegistryCheck::NotExists => format!("Registry {target} does not exist{wow}"),
+                RegistryCheck::StringEquals => format!("Registry {target} equals `{d}`{wow}"),
+                RegistryCheck::StringNotEquals => format!("Registry {target} is not `{d}`{wow}"),
+                RegistryCheck::Version(op) => {
+                    format!("Registry {target} version {} {d}{wow}", op.label())
+                }
+                RegistryCheck::Integer(op) => format!("Registry {target} {} {d}{wow}", op.label()),
+            }
+        }
+        DetectionRule::File {
+            path,
+            file,
+            check,
+            value,
+            ..
+        } => {
+            let target = if file.is_empty() {
+                format!("`{path}`")
+            } else {
+                format!("`{path}\\{file}`")
+            };
+            let v = value.as_deref().unwrap_or("");
+            match check {
+                FileCheck::Exists => format!("File {target} exists"),
+                FileCheck::Version(op) => format!("File {target} version {} {v}", op.label()),
+                FileCheck::SizeMb(op) => format!("File {target} size {} {v} MB", op.label()),
+                FileCheck::Modified(op) => format!("File {target} modified {} {v}", op.label()),
+                FileCheck::Created(op) => format!("File {target} created {} {v}", op.label()),
+            }
+        }
+        DetectionRule::Script { script } => {
+            format!("Custom script ({} lines)", script.lines().count())
+        }
+    }
+}
+
+/// `## 24.09 rev 01 — 2026-10-17 — A. Selle` and the lines under it.
+pub fn changelog_entry(project: &Project, date: &str, packager: &str, lines: &[String]) -> String {
+    let mut s = format!(
+        "## {} rev {} — {date} — {packager}\n",
+        project.app.version, project.app.revision
+    );
+    for l in lines {
+        s.push_str(&format!("- {l}\n"));
+    }
+    s
+}
+
+/// Puts `entry` at the top of the changelog, under its title, newest first.
+pub fn prepend_changelog(existing: Option<&str>, app_name: &str, entry: &str) -> String {
+    let title = format!("# Changelog — {app_name}\n");
+    let body = existing
+        .map(|e| {
+            e.strip_prefix(title.as_str())
+                .unwrap_or(e)
+                .trim_start_matches('\n')
+        })
+        .unwrap_or("");
+    format!("{title}\n{entry}\n{body}").trim_end().to_string() + "\n"
+}
+
+fn collapse_blank_lines(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut blank = 0;
+    for line in s.lines() {
+        if line.trim().is_empty() {
+            blank += 1;
+            if blank > 1 {
+                continue;
+            }
+        } else {
+            blank = 0;
+        }
+        out.push_str(line.trim_end());
+        out.push('\n');
+    }
+    out.trim_end().to_string() + "\n"
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use adtwrap_types::{App, VersionOp};
+
+    fn info(intune: bool, sccm: bool) -> DocsInfo {
+        DocsInfo {
+            package_name: "Igor_Pavlov_7-Zip_24.09_x64_EN_01".into(),
+            date: "2026-10-17".into(),
+            packager: "A. Selle".into(),
+            machine: "PKG-01".into(),
+            generator: "adtwrap 0.1.0".into(),
+            psadt_version: "4.1.8".into(),
+            psadt_source: "local module".into(),
+            template: "builtin".into(),
+            intune,
+            sccm,
+            content_share: Some(r"\\cm01\Sources".into()),
+            intunewin: "x.intunewin".into(),
+            detect_script: "Detect-7-Zip.ps1".into(),
+            log_path: r"C:\Windows\Logs\Software".into(),
+            warnings: vec![],
+            tests: vec![],
+        }
+    }
+
+    fn project() -> Project {
+        let mut p = Project::new(App::new("Igor Pavlov", "7-Zip", "24.09"));
+        p.install.push(
+            Action::command(Phase::Main, "Start-ADTMsiProcess", "Install the MSI")
+                .with("Action", "Install"),
+        );
+        p.detection.push(DetectionRule::Msi {
+            product_code: "{X}".into(),
+            version: Some("24.09".into()),
+            op: VersionOp::GreaterThanOrEqual,
+        });
+        p
+    }
+
+    #[test]
+    fn deploy_notes_follow_the_tool_switches() {
+        let both = readme_deploy(&project(), &info(true, true)).unwrap();
+        assert!(both.contains("## Configuration Manager") && both.contains("## Intune"));
+        assert!(both.contains("MSI `{X}`, version greater than or equal to 24.09"));
+        let none = readme_deploy(&project(), &info(false, false)).unwrap();
+        assert!(
+            !none.contains("Configuration Manager") && !none.contains("Intune"),
+            "{none}"
+        );
+        assert!(!none.contains("\n\n\n"));
+    }
+
+    #[test]
+    fn report_lists_steps() {
+        let r = packaging_report(&project(), &info(false, false)).unwrap();
+        assert!(
+            r.contains("- **Main**: Install the MSI: `Start-ADTMsiProcess -Action 'Install'`"),
+            "{r}"
+        );
+        assert!(r.contains("No test runs are recorded yet."));
+    }
+
+    #[test]
+    fn changelog_newest_first() {
+        let p = project();
+        let first = prepend_changelog(
+            None,
+            "7-Zip",
+            &changelog_entry(&p, "2026-10-01", "J. Berg", &["First build.".into()]),
+        );
+        let second = prepend_changelog(
+            Some(&first),
+            "7-Zip",
+            &changelog_entry(&p, "2026-10-17", "A. Selle", &["Rebuilt.".into()]),
+        );
+        let a = second.find("2026-10-17").unwrap();
+        let b = second.find("2026-10-01").unwrap();
+        assert!(
+            a < b && second.starts_with("# Changelog — 7-Zip\n\n## "),
+            "{second}"
+        );
+        assert_eq!(second.matches("# Changelog").count(), 1);
+    }
+}

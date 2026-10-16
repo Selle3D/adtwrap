@@ -1,0 +1,64 @@
+# Deploying {{ app.vendor }} {{ app.name }} {{ app.version }} {{ app.arch }}
+
+Package `{{ package_name }}`, revision {{ app.revision }}, built {{ date }} by {{ packager }} with PSAppDeployToolkit {{ psadt_version }}.
+
+## Command lines
+
+| Action | Command |
+|---|---|
+| Install | `Invoke-AppDeployToolkit.exe -DeploymentType Install` |
+| Uninstall | `Invoke-AppDeployToolkit.exe -DeploymentType Uninstall` |
+| Repair | `Invoke-AppDeployToolkit.exe -DeploymentType Repair` |
+
+Add `-DeployMode Silent` for a run without any dialogs.{% if deploy_mode != "Auto" %} This package defaults to `{{ deploy_mode }}`.{% endif %}
+
+## Return codes
+
+| Code | Meaning | Action |
+|---|---|---|
+{%- for c in app_success %}
+| {{ c }} | Success | Success |
+{%- endfor %}
+{%- for c in app_reboot %}
+| {{ c }} | Restart required | Success, restart |
+{%- endfor %}
+| 1618 | Another installation is in progress | Retry |
+| 1602 | The user deferred the installation | Retry later |
+| 60001 | Toolkit error; read the log | Fail |
+| 60008 | The toolkit could not start | Fail |
+
+Codes 60000–68999 are reserved by PSAppDeployToolkit for toolkit outcomes, not application failures.
+
+## Logs
+
+- Toolkit and MSI logs: `{{ log_path }}`
+
+## Detection
+
+{% for d in detection -%}
+- {{ d }}
+{% else -%}
+- No detection rules are defined.
+{% endfor %}
+The script `Release\Detection\{{ detect_script }}` implements all of them together.
+{% if sccm %}
+## Configuration Manager
+
+1. Copy `Release\PSADT` to the content source{% if content_share %} under `{{ content_share }}`{% endif %}.
+2. Create a deployment type of type Script installer with the command lines above.
+3. Run it as SYSTEM, whether or not a user is logged on. PSADT v4 shows its own dialogs; ServiceUI is not needed.
+4. Detection method: custom script, `Release\Detection\{{ detect_script }}` (PowerShell).
+5. Return codes: add the restart codes above as soft or hard reboot as listed.
+{% endif %}{% if intune %}
+## Intune
+
+1. Upload `Release\Intune\{{ intunewin }}` as a Windows app (Win32).
+2. Install and uninstall commands: the command lines above. Install behaviour: System.
+3. Detection rules: custom script `Release\Detection\{{ detect_script }}`.
+{%- if portal.information_url %}
+4. Information URL: {{ portal.information_url }}
+{%- endif %}
+{%- if portal.categories %}
+5. Categories: {{ portal.categories | join(", ") }}
+{%- endif %}
+{% endif %}

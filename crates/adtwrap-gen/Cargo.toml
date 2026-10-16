@@ -1,0 +1,22 @@
+[package]
+name = "adtwrap-gen"
+description = "Renders Invoke-AppDeployToolkit.ps1, config.psd1, detection scripts and documentation."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+adtwrap-types.workspace = true
+adtwrap-catalog.workspace = true
+minijinja.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,50 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+# The Tauri window is its own workspace: it pulls in a few hundred crates and a wasm
+# front end, and `cargo test --workspace` here should stay quick.
+exclude = ["apps"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+rust-version = "1.85"
+
+[workspace.dependencies]
+adtwrap-types = { path = "crates/adtwrap-types" }
+adtwrap-core = { path = "crates/adtwrap-core" }
+adtwrap-catalog = { path = "crates/adtwrap-catalog" }
+adtwrap-inspect = { path = "crates/adtwrap-inspect" }
+adtwrap-gen = { path = "crates/adtwrap-gen" }
+adtwrap-psadt = { path = "crates/adtwrap-psadt" }
+adtwrap-workspace = { path = "crates/adtwrap-workspace" }
+adtwrap-runner = { path = "crates/adtwrap-runner" }
+adtwrap-app = { path = "crates/adtwrap-app" }
+
+anyhow = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+clap = { version = "4", features = ["derive"] }
+ico = "0.6"
+indexmap = { version = "2", features = ["serde"] }
+minijinja = { version = "2", features = ["serde"] }
+msi = "0.10"
+object = { version = "0.40", default-features = false, features = ["read_core", "pe", "std"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+tempfile = "3"
+thiserror = "2"
+toml = "1"
+toml_edit = "0.25"
+ureq = "3"
+walkdir = "2"
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Security_Cryptography", "Win32_Security_Cryptography_Catalog", "Win32_Security_Cryptography_Sip", "Win32_Security_WinTrust", "Win32_UI_Shell"] }
+zip = { version = "9", default-features = false, features = ["deflate"] }
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[profile.release]
+lto = "thin"
+strip = true

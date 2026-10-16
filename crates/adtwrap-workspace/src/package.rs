@@ -1,0 +1,274 @@
+//! One package version: `<root>\<Vendor>\<App>\<Version>` and its three folders.
+
+use std::path::{Path, PathBuf};
+
+use adtwrap_core::edit::Editor;
+use adtwrap_core::{ASSETS_DIR, FILES_DIR, ProjectDir, SUPPORT_FILES_DIR};
+use adtwrap_types::{PROJECT_FILE, Project};
+
+use crate::{Error, Result, folder_name, io};
+
+pub const DOCUMENTATION: &str = "Documentation";
+pub const PROJECT: &str = "Project";
+pub const RELEASE: &str = "Release";
+pub const NOTES: &str = "NOTES.md";
+pub const CHANGELOG: &str = "CHANGELOG.md";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PackagePath {
+    pub root: PathBuf,
+    pub vendor: String,
+    pub app: String,
+    pub version: String,
+}
+
+impl PackagePath {
+    /// Folder names are cleaned for Windows; the project keeps the names as typed.
+    pub fn new(root: &Path, vendor: &str, app: &str, version: &str) -> Result<Self> {
+        Ok(Self {
+            root: root.into(),
+            vendor: folder_name(vendor)?,
+            app: folder_name(app)?,
+            version: folder_name(version)?,
+        })
+    }
+
+    /// The package a `Project` folder (or anything inside a version folder) belongs to.
+    pub fn from_project_dir(root: &Path, project_dir: &Path) -> Option<Self> {
+        let version_dir = if project_dir
+            .file_name()
+            .is_some_and(|n| n.eq_ignore_ascii_case(PROJECT))
+        {
+            project_dir.parent()?
+        } else {
+            project_dir
+        };
+        let rel = version_dir.strip_prefix(root).ok()?;
+        let parts: Vec<String> = rel
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy().into_owned())
+            .collect();
+        match parts.as_slice() {
+            [v, a, ver] => Some(Self {
+                root: root.into(),
+                vendor: v.clone(),
+                app: a.clone(),
+                version: ver.clone(),
+            }),
+            _ => None,
+        }
+    }
+
+    pub fn dir(&self) -> PathBuf {
+        self.root
+            .join(&self.vendor)
+            .join(&self.app)
+            .join(&self.version)
+    }
+    pub fn app_dir(&self) -> PathBuf {
+        self.root.join(&self.vendor).join(&self.app)
+    }
+    pub fn documentation(&self) -> PathBuf {
+        self.dir().join(DOCUMENTATION)
+    }
+    pub fn project(&self) -> PathBuf {
+        self.dir().join(PROJECT)
+    }
+    pub fn release(&self) -> PathBuf {
+        self.dir().join(RELEASE)
+    }
+    pub fn release_psadt(&self) -> PathBuf {
+        self.release().join("PSADT")
+    }
+    pub fn release_intune(&self) -> PathBuf {
+        self.release().join("Intune")
+    }
+    pub fn release_detection(&self) -> PathBuf {
+        self.release().join("Detection")
+    }
+
+    pub fn exists(&self) -> bool {
+        self.project().join(PROJECT_FILE).is_file()
+    }
+
+    /// Creates the folders and writes the project. Refuses to touch an existing package.
+    pub fn create(&self, project: Project, notes_template: &str) -> Result<ProjectDir> {
+        if self.dir().exists() {
+            return Err(Error::Exists(self.dir().display().to_string()));
+        }
+        for d in [self.documentation(), self.release()] {
+            std::fs::create_dir_all(&d).map_err(io(&d))?;
+        }
+        let pd = ProjectDir::create(&self.project(), project)?;
+        let notes = self.documentation().join(NOTES);
+        std::fs::write(&notes, notes_template).map_err(io(&notes))?;
+        Ok(pd)
+    }
+
+    /// Other versions of the same application, newest first.
+    pub fn siblings(&self) -> Vec<String> {
+        let mut out: Vec<String> = std::fs::read_dir(self.app_dir())
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| e.path().join(PROJECT).join(PROJECT_FILE).is_file())
+            .filter_map(|e| e.file_name().to_str().map(str::to_string))
+            .filter(|v| *v != self.version)
+            .collect();
+        sort_versions_desc(&mut out);
+        out
+    }
+}
+
+pub fn sort_versions_desc(v: &mut [String]) {
+    let key = |s: &String| {
+        s.split(['.', '-', '_'])
+            .map(|p| p.parse::<u64>().unwrap_or(0))
+            .collect::<Vec<_>>()
+    };
+    v.sort_by_key(|s| std::cmp::Reverse(key(s)));
+}
+
+/// Installer media is not carried forward: the new version brings its own.
+fn is_installer_media(path: &Path) -> bool {
+    matches!(
+        path.extension()
+            .and_then(|e| e.to_str())
+            .map(str::to_ascii_lowercase)
+            .as_deref(),
+        Some("msi" | "exe" | "msp" | "msix" | "appx" | "zip" | "7z" | "wim" | "iso")
+    )
+}
+
+fn copy_tree(from: &Path, to: &Path, skip: &dyn Fn(&Path) -> bool) -> Result<()> {
+    for entry in walkdir::WalkDir::new(from)
+        .into_iter()
+        .filter_map(std::result::Result::ok)
+    {
+        let rel = entry
+            .path()
+            .strip_prefix(from)
+            .expect("under the walk root");
+        let dest = to.join(rel);
+        if entry.file_type().is_dir() {
+            std::fs::create_dir_all(&dest).map_err(io(&dest))?;
+        } else if !skip(entry.path()) {
+            std::fs::copy(entry.path(), &dest).map_err(io(entry.path()))?;
+        }
+    }
+    Ok(())
+}
+
+/// Starts `version` of the same application from `previous`.
+///
+/// The project, support files, assets, NOTES.md and the changelog come along; installer
+/// media and the release do not. The version is set, the revision starts again at 01 and
+/// the record of the old installer is dropped. Comments in `adtwrap.toml` survive.
+pub fn new_version_from(previous: &PackagePath, version: &str) -> Result<PackagePath> {
+    let next = PackagePath::new(&previous.root, &previous.vendor, &previous.app, version)?;
+    if next.dir().exists() {
+        return Err(Error::Exists(next.dir().display().to_string()));
+    }
+    if !previous.exists() {
+        return Err(Error::Invalid(format!(
+            "{} is not a package",
+            previous.dir().display()
+        )));
+    }
+    std::fs::create_dir_all(next.documentation()).map_err(io(next.documentation()))?;
+    std::fs::create_dir_all(next.release()).map_err(io(next.release()))?;
+
+    let housekeeping = |p: &Path| adtwrap_core::is_housekeeping(p);
+    copy_tree(&previous.project(), &next.project(), &|p| {
+        housekeeping(p)
+            || (p.starts_with(previous.project().join(FILES_DIR)) && is_installer_media(p))
+    })?;
+    for dir in [FILES_DIR, SUPPORT_FILES_DIR, ASSETS_DIR] {
+        std::fs::create_dir_all(next.project().join(dir)).map_err(io(next.project()))?;
+    }
+    for doc in [NOTES, CHANGELOG] {
+        let src = previous.documentation().join(doc);
+        if src.is_file() {
+            std::fs::copy(&src, next.documentation().join(doc)).map_err(io(&src))?;
+        }
+    }
+
+    let file = next.project().join(PROJECT_FILE);
+    let mut ed = Editor::open(&file)?;
+    ed.set(&["app", "version"], Some(&version))?;
+    ed.set::<String>(&["app", "revision"], None)?;
+    ed.set::<String>(&["source"], None)?;
+    ed.save()?;
+    Ok(next)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use adtwrap_types::App;
+
+    #[test]
+    fn create_and_new_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = PackagePath::new(dir.path(), "Igor Pavlov", "7-Zip", "24.09").unwrap();
+        let mut project = Project::new(App::new("Igor Pavlov", "7-Zip", "24.09"));
+        project.app.revision = "03".into();
+        project.source = Some(adtwrap_types::SourceInfo {
+            file: "7z2409-x64.msi".into(),
+            ..Default::default()
+        });
+        p.create(
+            project,
+            "## Handover to next version\nCheck associations.\n",
+        )
+        .unwrap();
+        for d in [
+            "Documentation",
+            "Project/Files",
+            "Project/SupportFiles",
+            "Project/Assets",
+            "Release",
+        ] {
+            assert!(p.dir().join(d).is_dir(), "{d}");
+        }
+        assert!(
+            p.create(Project::new(App::new("a", "b", "c")), "").is_err(),
+            "an existing package is never overwritten"
+        );
+
+        std::fs::write(p.project().join("Files/7z2409-x64.msi"), "msi").unwrap();
+        std::fs::write(p.project().join("Files/settings.ini"), "ini").unwrap();
+        std::fs::write(p.project().join("SupportFiles/assoc.reg"), "reg").unwrap();
+        std::fs::write(p.documentation().join(CHANGELOG), "# Changelog — 7-Zip\n").unwrap();
+        std::fs::write(p.release().join("old.txt"), "x").unwrap();
+
+        let next = new_version_from(&p, "25.01").unwrap();
+        assert_eq!(
+            next.dir(),
+            dir.path().join("Igor Pavlov").join("7-Zip").join("25.01")
+        );
+        assert!(
+            !next.project().join("Files/7z2409-x64.msi").exists(),
+            "old installer stays behind"
+        );
+        assert!(next.project().join("Files/settings.ini").is_file());
+        assert!(next.project().join("SupportFiles/assoc.reg").is_file());
+        assert!(
+            std::fs::read_to_string(next.documentation().join(NOTES))
+                .unwrap()
+                .contains("Check associations.")
+        );
+        assert!(next.documentation().join(CHANGELOG).is_file());
+        assert!(!next.release().join("old.txt").exists());
+        let pd = ProjectDir::open(&next.project()).unwrap();
+        assert_eq!(pd.project.app.version, "25.01");
+        assert_eq!(pd.project.app.revision, "01");
+        assert!(pd.project.source.is_none());
+
+        assert_eq!(next.siblings(), ["24.09"]);
+        assert_eq!(
+            PackagePath::from_project_dir(dir.path(), &next.project()),
+            Some(next)
+        );
+    }
+}

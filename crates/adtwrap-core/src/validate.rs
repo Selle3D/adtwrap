@@ -1,0 +1,272 @@
+//! Whole-project validation: what `adtwrap validate` prints and the window's status bar
+//! counts. Errors stop a build; warnings do not.
+
+use std::path::Path;
+
+use adtwrap_catalog::validate_action;
+use adtwrap_types::{
+    Catalog, DeploymentKind, DetectionRule, Diagnostic, FileCheck, ParamValue, Project,
+};
+
+/// Parameters whose value names a file the package should carry.
+const FILE_PARAMS: &[&str] = &["FilePath", "Transforms", "Patches"];
+
+pub fn validate(
+    project: &Project,
+    catalog: &Catalog,
+    root: &Path,
+    package_files: &[String],
+) -> Vec<Diagnostic> {
+    let mut out = Vec::new();
+    let app = &project.app;
+    for (key, value) in [
+        ("vendor", &app.vendor),
+        ("name", &app.name),
+        ("version", &app.version),
+    ] {
+        if value.trim().is_empty() {
+            out.push(Diagnostic::error(format!("app.{key}"), "is required"));
+        }
+    }
+    if let Some(icon) = &app.icon
+        && !root.join(icon).is_file()
+    {
+        out.push(Diagnostic::warning(
+            "app.icon",
+            format!("`{icon}` does not exist in the project"),
+        ));
+    }
+
+    if project.install.iter().all(|a| !a.enabled) {
+        out.push(Diagnostic::error(
+            "install",
+            "there are no enabled install steps",
+        ));
+    }
+    if project.uninstall.iter().all(|a| !a.enabled) {
+        out.push(Diagnostic::warning(
+            "uninstall",
+            "there are no enabled uninstall steps",
+        ));
+    }
+
+    for kind in DeploymentKind::ALL {
+        for (i, action) in project.actions(kind).iter().enumerate() {
+            let at = format!("{}[{i}]", kind.key());
+            out.extend(validate_action(catalog, &at, action));
+            for (key, value) in &action.params {
+                if FILE_PARAMS.iter().any(|p| p.eq_ignore_ascii_case(key)) {
+                    for name in file_names(value) {
+                        if !package_files.iter().any(|f| f.eq_ignore_ascii_case(name)) {
+                            out.push(Diagnostic::warning(
+                                format!("{at}.params.{key}"),
+                                format!("`{name}` is not in Files or SupportFiles"),
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    for (i, p) in project.behaviour.processes_to_close.iter().enumerate() {
+        if p.name().to_ascii_lowercase().ends_with(".exe") {
+            out.push(Diagnostic::warning(
+                format!("behaviour.processes_to_close[{i}]"),
+                format!(
+                    "write `{}` without .exe",
+                    p.name().trim_end_matches(".exe").trim_end_matches(".EXE")
+                ),
+            ));
+        }
+    }
+
+    validate_detection(project, &mut out);
+    out
+}
+
+/// The plain relative file names in a parameter value. Paths with variables, drive
+/// letters or folders are left alone: they are not meant to be in the package.
+fn file_names(value: &ParamValue) -> Vec<&str> {
+    let plain =
+        |s: &str| !s.is_empty() && !s.contains(['$', ':', '\\', '/', '%']) && !s.starts_with('{');
+    match value {
+        ParamValue::String(s) if plain(s) => vec![s.as_str()],
+        ParamValue::Array(items) => items
+            .iter()
+            .filter_map(ParamValue::as_str)
+            .filter(|s| plain(s))
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn validate_detection(project: &Project, out: &mut Vec<Diagnostic>) {
+    if project.detection.is_empty() {
+        out.push(Diagnostic::warning(
+            "detection",
+            "there are no detection rules",
+        ));
+        return;
+    }
+    let scripts = project
+        .detection
+        .iter()
+        .filter(|r| matches!(r, DetectionRule::Script { .. }))
+        .count();
+    if scripts > 0 && project.detection.len() > 1 {
+        out.push(Diagnostic::warning(
+            "detection",
+            "a script rule cannot be combined with other rules in Intune; keep the script alone",
+        ));
+    }
+    for (i, rule) in project.detection.iter().enumerate() {
+        let at = format!("detection[{i}]");
+        match rule {
+            DetectionRule::Msi {
+                product_code,
+                version,
+                ..
+            } => {
+                if product_code.trim().is_empty() {
+                    out.push(Diagnostic::warning(&at, "the product code is empty"));
+                } else if !is_guid(product_code) {
+                    out.push(Diagnostic::warning(&at, format!("`{product_code}` is not a product code like {{XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX}}")));
+                }
+                if version.as_deref().is_some_and(|v| !is_version(v)) {
+                    out.push(Diagnostic::warning(
+                        &at,
+                        "the version is not dotted numbers",
+                    ));
+                }
+            }
+            DetectionRule::Registry { key, .. } => {
+                if key.trim().is_empty() {
+                    out.push(Diagnostic::warning(&at, "the registry key is empty"));
+                }
+            }
+            DetectionRule::File {
+                path,
+                file,
+                check,
+                value,
+                ..
+            } => {
+                if path.trim().is_empty() {
+                    out.push(Diagnostic::warning(&at, "the folder is empty"));
+                }
+                if file.trim().is_empty() && !matches!(check, FileCheck::Exists) {
+                    out.push(Diagnostic::warning(&at, "has no file name"));
+                }
+                if !matches!(check, FileCheck::Exists)
+                    && value.as_deref().is_none_or(|v| v.trim().is_empty())
+                {
+                    out.push(Diagnostic::warning(&at, "has nothing to compare with"));
+                }
+            }
+            DetectionRule::Script { script } => {
+                if script.trim().is_empty() {
+                    out.push(Diagnostic::warning(&at, "the script is empty"));
+                }
+            }
+        }
+    }
+}
+
+pub fn is_guid(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() == 38
+        && b[0] == b'{'
+        && b[37] == b'}'
+        && s[1..37].char_indices().all(|(i, c)| {
+            if [8, 13, 18, 23].contains(&i) {
+                c == '-'
+            } else {
+                c.is_ascii_hexdigit()
+            }
+        })
+}
+
+pub fn is_version(s: &str) -> bool {
+    !s.is_empty()
+        && s.split('.').count() <= 4
+        && s.split('.')
+            .all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use adtwrap_types::{Action, App, Phase, ProcessToClose, VersionOp};
+
+    fn project() -> Project {
+        let mut p = Project::new(App::new("Igor Pavlov", "7-Zip", "24.09"));
+        p.install.push(
+            Action::command(Phase::Main, "Start-ADTMsiProcess", "x")
+                .with("Action", "Install")
+                .with("FilePath", "7z.msi"),
+        );
+        p.uninstall.push(
+            Action::command(Phase::Main, "Start-ADTMsiProcess", "x")
+                .with("Action", "Uninstall")
+                .with("FilePath", "{23170F69-40C1-2702-2409-000001000000}"),
+        );
+        p.detection.push(DetectionRule::Msi {
+            product_code: "{23170F69-40C1-2702-2409-000001000000}".into(),
+            version: Some("24.09.00.0".into()),
+            op: VersionOp::GreaterThanOrEqual,
+        });
+        p
+    }
+
+    fn run(p: &Project, files: &[&str]) -> Vec<Diagnostic> {
+        let files: Vec<String> = files.iter().map(|s| s.to_string()).collect();
+        validate(
+            p,
+            adtwrap_catalog::get_or_latest("4.1.8"),
+            Path::new("."),
+            &files,
+        )
+    }
+
+    #[test]
+    fn clean_project_has_no_findings() {
+        assert_eq!(run(&project(), &["7z.msi"]), vec![]);
+    }
+
+    #[test]
+    fn missing_file_and_exe_suffix_warn() {
+        let mut p = project();
+        p.behaviour
+            .processes_to_close
+            .push(ProcessToClose::Name("7zFM.exe".into()));
+        let d = run(&p, &[]);
+        assert!(
+            d.iter()
+                .any(|d| d.message.contains("`7z.msi` is not in Files"))
+        );
+        assert!(
+            d.iter()
+                .any(|d| d.message.contains("write `7zFM` without .exe"))
+        );
+        assert!(d.iter().all(|d| !d.is_error()));
+    }
+
+    #[test]
+    fn no_install_steps_is_an_error() {
+        let mut p = project();
+        p.install.clear();
+        assert!(
+            run(&p, &["7z.msi"])
+                .iter()
+                .any(|d| d.is_error() && d.location == "install")
+        );
+    }
+
+    #[test]
+    fn guid_and_version_checks() {
+        assert!(is_guid("{23170F69-40C1-2702-2409-000001000000}"));
+        assert!(!is_guid("23170F69-40C1-2702-2409-000001000000"));
+        assert!(is_version("24.09.00.0") && !is_version("24.09b"));
+    }
+}

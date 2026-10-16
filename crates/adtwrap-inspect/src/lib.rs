@@ -1,0 +1,173 @@
+//! Reads MSI and EXE installers: metadata, framework and silent switches.
+//!
+//! [`inspect`] works out what a file is and returns everything adtwrap can learn from
+//! it without running it. [`suggest`] turns that into a starting project: session values,
+//! install and uninstall steps, processes to close and a detection rule, each with a note
+//! saying where it came from.
+
+use std::io::Read;
+use std::path::Path;
+
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+
+mod exe;
+mod framework;
+mod icon;
+mod msi_file;
+#[cfg(windows)]
+#[allow(unsafe_code)]
+mod sign;
+mod suggest;
+
+pub use framework::{FRAMEWORKS, Framework};
+pub use suggest::{Proposal, Provenance, suggest};
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("could not read {0}: {1}")]
+    Io(String, std::io::Error),
+    #[error("{0} is not an MSI or a Windows executable")]
+    Unknown(String),
+    #[error("{0} could not be read as an MSI: {1}")]
+    Msi(String, String),
+}
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum InstallerKind {
+    Msi,
+    Exe,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct Signature {
+    pub valid: bool,
+    pub signer: Option<String>,
+    /// Why the signature is not valid, in Windows' words.
+    pub status: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct InstallerInfo {
+    pub kind: InstallerKind,
+    pub file_name: String,
+    pub size: u64,
+    pub sha256: String,
+    /// `x86`, `x64` or `arm64`. For an EXE this is the stub's architecture.
+    pub arch: Option<String>,
+    pub product_name: Option<String>,
+    pub product_version: Option<String>,
+    pub manufacturer: Option<String>,
+    pub product_code: Option<String>,
+    pub upgrade_code: Option<String>,
+    /// MSI only: the `Template` summary property, e.g. `x64;1033`.
+    pub template: Option<String>,
+    /// Installer framework for an EXE; `Windows Installer` for an MSI.
+    pub framework: Option<&'static Framework>,
+    pub signature: Option<Signature>,
+    /// Executables the installer carries (MSI File table), for processes to close.
+    pub executables: Vec<String>,
+    /// The application icon as PNG, when one could be extracted.
+    #[serde(skip)]
+    pub icon_png: Option<Vec<u8>>,
+    /// Where the icon came from, e.g. `MSI Icon table (ARPPRODUCTICON)`.
+    pub icon_source: Option<String>,
+    /// Things adtwrap could not decide and the packager should check.
+    pub notes: Vec<String>,
+}
+
+impl InstallerInfo {
+    fn new(kind: InstallerKind, path: &Path, size: u64, sha256: String) -> Self {
+        Self {
+            kind,
+            file_name: path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            size,
+            sha256,
+            arch: None,
+            product_name: None,
+            product_version: None,
+            manufacturer: None,
+            product_code: None,
+            upgrade_code: None,
+            template: None,
+            framework: None,
+            signature: None,
+            executables: Vec::new(),
+            icon_png: None,
+            icon_source: None,
+            notes: Vec::new(),
+        }
+    }
+}
+
+const OLE_MAGIC: [u8; 8] = [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
+
+/// Inspects an installer without running it.
+pub fn inspect(path: &Path) -> Result<InstallerInfo> {
+    let display = path.display().to_string();
+    let io = |e| Error::Io(display.clone(), e);
+    let mut file = std::fs::File::open(path).map_err(io)?;
+    let size = file.metadata().map_err(io)?.len();
+    let mut head = [0u8; 8];
+    let n = file.read(&mut head).map_err(io)?;
+    let sha256 = sha256_file(path).map_err(io)?;
+
+    let mut info = if n == 8 && head == OLE_MAGIC {
+        let mut info = InstallerInfo::new(InstallerKind::Msi, path, size, sha256);
+        msi_file::read(path, &mut info).map_err(|e| Error::Msi(display.clone(), e))?;
+        info
+    } else if n >= 2 && &head[..2] == b"MZ" {
+        let mut info = InstallerInfo::new(InstallerKind::Exe, path, size, sha256);
+        exe::read(path, size, &mut info).map_err(io)?;
+        info
+    } else {
+        return Err(Error::Unknown(display));
+    };
+
+    #[cfg(windows)]
+    {
+        info.signature = sign::verify(path);
+    }
+    if info.signature.as_ref().is_some_and(|s| !s.valid) {
+        info.notes
+            .push("The installer's signature is not valid.".into());
+    }
+    Ok(info)
+}
+
+/// Authenticode status of any file. `None` when it is not signed (or on other systems).
+pub fn verify_signature(path: &Path) -> Option<Signature> {
+    #[cfg(windows)]
+    {
+        sign::verify(path)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        None
+    }
+}
+
+pub fn sha256_file(path: &Path) -> std::io::Result<String> {
+    let mut file = std::fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 1 << 20];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect())
+}

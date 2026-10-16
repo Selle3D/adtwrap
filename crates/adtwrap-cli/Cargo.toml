@@ -1,0 +1,31 @@
+[package]
+name = "adtwrap-cli"
+description = "adtwrap.exe, the command line over adtwrap-app."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[[bin]]
+name = "adtwrap"
+path = "src/main.rs"
+
+[dependencies]
+adtwrap-app.workspace = true
+adtwrap-catalog.workspace = true
+adtwrap-core.workspace = true
+adtwrap-inspect.workspace = true
+adtwrap-psadt.workspace = true
+adtwrap-types.workspace = true
+adtwrap-workspace.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

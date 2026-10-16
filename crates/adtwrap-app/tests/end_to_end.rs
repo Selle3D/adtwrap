@@ -1,0 +1,141 @@
+//! From an MSI to a release and on to the next version, through the application layer.
+//!
+//! The build needs PSAppDeployToolkit 4.1.8 installed as a PowerShell module; without it
+//! the test stops after creating the package.
+
+use std::path::Path;
+
+use adtwrap_app::{BuildOptions, Env, NewRequest, build, new_package, new_version, validate};
+use adtwrap_workspace::settings::PsadtSource;
+use adtwrap_workspace::{Company, Settings};
+
+fn msi() -> std::path::PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/7z2409-x64.msi")
+}
+
+#[test]
+fn msi_to_release_to_next_version() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut company = Company::init("Contoso", &tmp.path().join("Contoso")).unwrap();
+    company.config.company_name = Some("Contoso Ltd IT".into());
+    company.config.branding.accent_color = Some("#0B5CAD".into());
+    company.save().unwrap();
+    let mut settings = Settings::default();
+    settings.paths.psadt_cache = Some(tmp.path().join("cache"));
+    settings.features.intune = false;
+    let env = Env::fixed("A. Selle", "2026-10-17");
+
+    let made = new_package(
+        &company,
+        &NewRequest {
+            installer: Some(msi()),
+            ..Default::default()
+        },
+        &env,
+    )
+    .unwrap();
+    assert!(
+        made.project_dir.ends_with(
+            Path::new("Igor Pavlov")
+                .join("7-Zip")
+                .join("24.09")
+                .join("Project")
+        )
+    );
+    assert!(
+        made.project_dir
+            .join("Files")
+            .join("7z2409-x64.msi")
+            .is_file()
+    );
+    assert!(validate(&made.project_dir, "4.1.8").unwrap().is_empty());
+
+    if adtwrap_psadt::local_module_versions()
+        .iter()
+        .all(|v| v != "4.1.8")
+    {
+        eprintln!("PSAppDeployToolkit 4.1.8 is not installed; the build is skipped");
+        return;
+    }
+    let mut lines = Vec::new();
+    let opts = BuildOptions {
+        source: Some(PsadtSource::LocalModule),
+        ..Default::default()
+    };
+    let report = build(
+        &settings,
+        &company,
+        &made.project_dir,
+        &opts,
+        &env,
+        &mut |l| lines.push(l.to_string()),
+    )
+    .unwrap();
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    assert_eq!(report.package_name, "Igor_Pavlov_7-Zip_24.09_x64_EN_01");
+
+    let release = report.release;
+    let psadt = release.join("PSADT");
+    for f in [
+        "Invoke-AppDeployToolkit.exe",
+        "Invoke-AppDeployToolkit.ps1",
+        "PSAppDeployToolkit/PSAppDeployToolkit.psd1",
+        "Files/7z2409-x64.msi",
+    ] {
+        assert!(psadt.join(f).is_file(), "{f}");
+    }
+    assert!(
+        !psadt
+            .join("Files")
+            .join("Add Setup Files Here.txt")
+            .exists(),
+        "template placeholders are dropped"
+    );
+    let script = std::fs::read_to_string(psadt.join("Invoke-AppDeployToolkit.ps1")).unwrap();
+    assert!(
+        script.contains("AppScriptAuthor = 'A. Selle'")
+            && script.contains("Start-ADTMsiProcess -Action 'Install' -FilePath '7z2409-x64.msi'")
+    );
+    let config = std::fs::read_to_string(psadt.join("Config").join("config.psd1")).unwrap();
+    assert!(
+        config.contains("CompanyName = 'Contoso Ltd IT'")
+            && config.contains("FluentAccentColor = 0xFF0B5CAD"),
+        "company defaults reach config.psd1"
+    );
+    assert!(release.join("Detection").join("Detect-7-Zip.ps1").is_file());
+    let manifest: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(release.join("Detection").join("adtwrap-manifest.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(manifest["psadt"]["version"], "4.1.8");
+    assert_eq!(manifest["packager"], "A. Selle");
+
+    let docs = made.project_dir.parent().unwrap().join("Documentation");
+    let deploy = std::fs::read_to_string(docs.join("README-DEPLOY.md")).unwrap();
+    assert!(
+        deploy.contains("## Configuration Manager") && !deploy.contains("## Intune"),
+        "Intune is off"
+    );
+    assert!(
+        std::fs::read_to_string(docs.join("PACKAGING-REPORT.md"))
+            .unwrap()
+            .contains("{23170F69-40C1-2702-2409-000001000000}")
+    );
+
+    std::fs::write(
+        docs.join("NOTES.md"),
+        "## Handover to next version\nCheck the file associations.\n",
+    )
+    .unwrap();
+    let (next, _) = new_version(&company, &made.project_dir, "25.01", None).unwrap();
+    let notes = std::fs::read_to_string(
+        next.parent()
+            .unwrap()
+            .join("Documentation")
+            .join("NOTES.md"),
+    )
+    .unwrap();
+    assert!(notes.contains("Check the file associations."));
+    let index = adtwrap_workspace::index::Index::load(&company.root).unwrap();
+    assert_eq!(index.entries.len(), 2);
+}

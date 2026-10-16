@@ -1,0 +1,387 @@
+//! From an inspected installer to a starting project, with the source of every value.
+
+use std::collections::BTreeMap;
+
+use adtwrap_types::{
+    Action, App, Arch, DetectionRule, Phase, ProcessToClose, Project, SourceInfo, VersionOp,
+};
+use serde::Serialize;
+
+use crate::{InstallerInfo, InstallerKind};
+
+/// Where a proposed value came from, keyed by field path (`app.vendor`, `app.icon`, ...),
+/// so a window can mark it and say so.
+pub type Provenance = BTreeMap<String, String>;
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Proposal {
+    pub project: Project,
+    pub provenance: Provenance,
+    /// Fields the installer could not supply.
+    pub missing: Vec<String>,
+}
+
+/// Proposes a project for `info`, whose file sits in `Files` under `file_name`.
+pub fn suggest(info: &InstallerInfo) -> Proposal {
+    let mut prov = Provenance::new();
+    let mut missing = Vec::new();
+    let is_msi = info.kind == InstallerKind::Msi;
+    let src = |field: &str| {
+        if is_msi {
+            format!("MSI {field}")
+        } else {
+            format!("EXE version info {field}")
+        }
+    };
+
+    let vendor = info.manufacturer.clone().inspect(|_| {
+        prov.insert(
+            "app.vendor".into(),
+            src(if is_msi {
+                "Manufacturer"
+            } else {
+                "CompanyName"
+            }),
+        );
+    });
+    let version = info
+        .product_version
+        .clone()
+        .map(|v| short_version(&v))
+        .inspect(|_| {
+            prov.insert("app.version".into(), src("ProductVersion"));
+        });
+    let name = info
+        .product_name
+        .clone()
+        .map(|n| clean_name(&n, version.as_deref()))
+        .inspect(|_| {
+            prov.insert("app.name".into(), src("ProductName"));
+        });
+    // An EXE without version information still has a telling file name.
+    let from_file = (!is_msi).then(|| name_from_file(&info.file_name)).flatten();
+    let name = name.or_else(|| {
+        let n = from_file.as_ref().map(|(n, _)| n.clone())?;
+        prov.insert("app.name".into(), "file name".into());
+        Some(n)
+    });
+    let version = version.or_else(|| {
+        let v = from_file.as_ref().and_then(|(_, v)| v.clone())?;
+        prov.insert("app.version".into(), "file name".into());
+        Some(v)
+    });
+    for (field, value) in [
+        ("app.vendor", &vendor),
+        ("app.name", &name),
+        ("app.version", &version),
+    ] {
+        if value.is_none() {
+            missing.push(field.to_string());
+        }
+    }
+
+    let mut app = App::new(
+        vendor.unwrap_or_default(),
+        name.unwrap_or_default(),
+        version.unwrap_or_default(),
+    );
+    match info.arch.as_deref() {
+        Some("x86") => app.arch = Arch::X86,
+        Some("arm64") => app.arch = Arch::Arm64,
+        Some(_) => app.arch = Arch::X64,
+        None => missing.push("app.arch".into()),
+    }
+    if info.arch.is_some() {
+        prov.insert(
+            "app.arch".into(),
+            if is_msi {
+                format!(
+                    "MSI summary Template {}",
+                    info.template.as_deref().unwrap_or_default()
+                )
+            } else {
+                "EXE PE header (stub)".into()
+            },
+        );
+    }
+    // A 32-bit stub says little; a file name that says 64-bit says more.
+    if !is_msi && app.arch == Arch::X86 && says_64_bit(&info.file_name) {
+        app.arch = Arch::X64;
+        prov.insert(
+            "app.arch".into(),
+            "file name (the installer stub is 32-bit)".into(),
+        );
+    }
+    if info.icon_png.is_some() {
+        app.icon = Some("Assets/AppIcon.png".into());
+        prov.insert(
+            "app.icon".into(),
+            info.icon_source.clone().unwrap_or_default(),
+        );
+    }
+
+    let mut project = Project::new(app);
+    project.source = Some(SourceInfo {
+        file: info.file_name.clone(),
+        sha256: Some(info.sha256.clone()),
+        framework: info.framework.map(|f| f.name.to_string()),
+        product_code: info.product_code.clone(),
+        upgrade_code: info.upgrade_code.clone(),
+        product_version: info.product_version.clone(),
+        signer: info.signature.as_ref().and_then(|s| s.signer.clone()),
+    });
+
+    if is_msi {
+        msi_actions(info, &mut project, &mut prov);
+    } else {
+        exe_actions(info, &mut project, &mut prov);
+    }
+
+    // Processes to close: the executables an MSI installs, minus the obvious helpers.
+    let procs: Vec<ProcessToClose> = info
+        .executables
+        .iter()
+        .map(|e| {
+            e.trim_end_matches(".exe")
+                .trim_end_matches(".EXE")
+                .to_string()
+        })
+        .filter(|n| !is_helper(n))
+        .take(8)
+        .map(ProcessToClose::Name)
+        .collect();
+    if !procs.is_empty() {
+        prov.insert(
+            "behaviour.processes_to_close".into(),
+            "MSI File table".into(),
+        );
+        project.behaviour.processes_to_close = procs;
+    }
+
+    Proposal {
+        project,
+        provenance: prov,
+        missing,
+    }
+}
+
+fn msi_actions(info: &InstallerInfo, project: &mut Project, prov: &mut Provenance) {
+    project.install.push(
+        Action::command(Phase::Main, "Start-ADTMsiProcess", "Install the MSI")
+            .with("Action", "Install")
+            .with("FilePath", info.file_name.as_str()),
+    );
+    prov.insert("install[0]".into(), "MSI".into());
+    if let Some(code) = &info.product_code {
+        project.uninstall.push(
+            Action::command(
+                Phase::Main,
+                "Start-ADTMsiProcess",
+                "Uninstall by product code",
+            )
+            .with("Action", "Uninstall")
+            .with("FilePath", code.as_str()),
+        );
+        project.repair.push(
+            Action::command(Phase::Main, "Start-ADTMsiProcess", "Repair by product code")
+                .with("Action", "Repair")
+                .with("FilePath", code.as_str()),
+        );
+        project.detection.push(DetectionRule::Msi {
+            product_code: code.clone(),
+            version: info.product_version.clone(),
+            op: VersionOp::GreaterThanOrEqual,
+        });
+        prov.insert("uninstall[0]".into(), "MSI ProductCode".into());
+        prov.insert(
+            "detection[0]".into(),
+            "MSI ProductCode and ProductVersion".into(),
+        );
+    }
+}
+
+fn exe_actions(info: &InstallerInfo, project: &mut Project, prov: &mut Provenance) {
+    let mut install = Action::command(
+        Phase::Main,
+        "Start-ADTProcess",
+        "Run the installer silently",
+    )
+    .with("FilePath", info.file_name.as_str());
+    if let Some(f) = info.framework
+        && !f.install_args.is_empty()
+    {
+        install = install.with("ArgumentList", f.install_args);
+        prov.insert("install[0]".into(), format!("{} silent switches", f.name));
+    }
+    project.install.push(install);
+
+    // The uninstaller is found through Add/Remove Programs by name; the arguments are the
+    // framework's, when it has known ones.
+    let name = project.app.name.clone();
+    if !name.is_empty() {
+        let mut uninstall = Action::command(
+            Phase::Main,
+            "Uninstall-ADTApplication",
+            "Uninstall through the registered uninstaller",
+        )
+        .with("Name", name.as_str())
+        .with("ApplicationType", "EXE");
+        if let Some(args) = info.framework.and_then(|f| f.uninstall_args) {
+            uninstall = uninstall.with("ArgumentList", args);
+        }
+        project.uninstall.push(uninstall);
+        prov.insert(
+            "uninstall[0]".into(),
+            "proposal; verify the uninstall string after a test install".into(),
+        );
+        project.detection.push(DetectionRule::Registry {
+            hive: "HKLM".into(),
+            key: r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\<key written by the installer>".into(),
+            value: Some("DisplayVersion".into()),
+            check: adtwrap_types::RegistryCheck::Version(VersionOp::GreaterThanOrEqual),
+            data: Some(project.app.version.clone()),
+            wow6432: false,
+        });
+        prov.insert(
+            "detection[0]".into(),
+            "proposal; fill in the key after a test install".into(),
+        );
+    }
+}
+
+/// `24.09.00.0` → `24.09`; `3.0.21.0` → `3.0.21`. Trailing zero parts are noise in a
+/// package name; the full version stays in the source record and detection.
+fn short_version(v: &str) -> String {
+    let mut parts: Vec<&str> = v.trim().split('.').collect();
+    while parts.len() > 2 && parts.last().is_some_and(|p| p.chars().all(|c| c == '0')) {
+        parts.pop();
+    }
+    if parts.len() == 3 && parts[2].chars().all(|c| c == '0') {
+        parts.pop();
+    }
+    parts.join(".")
+}
+
+/// `7-Zip 24.09 (x64 edition)` → `7-Zip`: drop the version and arch noise vendors add.
+fn clean_name(name: &str, version: Option<&str>) -> String {
+    let mut n = name.to_string();
+    for noise in [
+        "(x64 edition)",
+        "(x86 edition)",
+        "(64-bit)",
+        "(32-bit)",
+        "(x64)",
+        "(x86)",
+        "x64",
+        "64-bit",
+    ] {
+        n = n.replace(noise, "");
+    }
+    if let Some(v) = version {
+        n = n.replace(v, "");
+    }
+    // A leftover version-looking word at the end goes too.
+    let words: Vec<&str> = n.split_whitespace().collect();
+    let keep = words
+        .iter()
+        .rposition(|w| !w.chars().all(|c| c.is_ascii_digit() || c == '.'))
+        .map_or(0, |i| i + 1);
+    let cleaned = words[..keep].join(" ");
+    if cleaned.is_empty() {
+        name.trim().to_string()
+    } else {
+        cleaned
+    }
+}
+
+fn says_64_bit(file_name: &str) -> bool {
+    let n = file_name.to_ascii_lowercase();
+    ["x64", "win64", "amd64", "64bit", "64-bit", "x86_64"]
+        .iter()
+        .any(|m| n.contains(m))
+}
+
+/// `Bambu_Studio_win-v02.08.02.61.exe` → (`Bambu Studio`, `02.08.02.61`).
+fn name_from_file(file_name: &str) -> Option<(String, Option<String>)> {
+    let stem = file_name.rsplit_once('.').map_or(file_name, |(s, _)| s);
+    let noise = [
+        "win",
+        "win32",
+        "win64",
+        "x64",
+        "x86",
+        "amd64",
+        "setup",
+        "installer",
+        "install",
+        "full",
+        "online",
+        "offline",
+        "public",
+    ];
+    let mut name = Vec::new();
+    let mut version = None;
+    for token in stem.split(['_', '-', ' ']).filter(|t| !t.is_empty()) {
+        let t = token.trim_start_matches(['v', 'V']);
+        if t.contains('.')
+            && t.split('.')
+                .all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
+        {
+            version = Some(t.to_string());
+            break;
+        }
+        if t.chars().all(|c| c.is_ascii_digit())
+            || noise.contains(&token.to_ascii_lowercase().as_str())
+        {
+            continue;
+        }
+        name.push(token);
+    }
+    (!name.is_empty()).then(|| (name.join(" "), version))
+}
+
+fn is_helper(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    n.starts_with("unins")
+        || n.contains("uninstall")
+        || n.contains("setup")
+        || n.contains("update")
+        || n.contains("crashpad")
+        || n.contains("helper")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn version_and_name_cleanup() {
+        assert_eq!(short_version("24.09.00.0"), "24.09");
+        assert_eq!(short_version("3.0.21.0"), "3.0.21");
+        assert_eq!(short_version("140.3.0"), "140.3");
+        assert_eq!(short_version("1.0"), "1.0");
+        assert_eq!(
+            clean_name("7-Zip 24.09 (x64 edition)", Some("24.09")),
+            "7-Zip"
+        );
+        assert_eq!(clean_name("VLC media player", None), "VLC media player");
+    }
+
+    #[test]
+    fn file_name_fallbacks() {
+        assert_eq!(
+            name_from_file("Bambu_Studio_win-v02.08.02.61.exe"),
+            Some(("Bambu Studio".into(), Some("02.08.02.61".into())))
+        );
+        assert_eq!(
+            name_from_file("AnythingLLMDesktop.exe"),
+            Some(("AnythingLLMDesktop".into(), None))
+        );
+        assert!(says_64_bit("Autodesk_Meshmixer_v3p5_Win64.exe") && !says_64_bit("setup.exe"));
+    }
+
+    #[test]
+    fn helpers_are_not_processes_to_close() {
+        assert!(is_helper("Uninstall") && is_helper("unins000") && !is_helper("7zFM"));
+    }
+}

@@ -1,0 +1,79 @@
+# adtwrap
+
+A Windows desktop app (and command line) that wraps MSI and EXE installers in
+[PSAppDeployToolkit](https://psappdeploytoolkit.com/) v4 packages.
+
+> Status: phase 2. The core and the command line work end to end: an MSI or EXE becomes a
+> verified PSAppDeployToolkit 4.1.8 release with detection, manifest and documentation. The
+> window (Tauri + Leptos) comes next; its approved design is `design\mockup.html`.
+
+## Quick start
+
+```powershell
+cargo build --release
+$a = ".\target\release\adtwrap.exe"
+
+& $a company add Contoso D:\Packaging\Contoso      # register a company folder
+& $a new --from .\7z2409-x64.msi                    # Vendor\App\Version from the MSI
+& $a validate "D:\Packaging\Contoso\Igor Pavlov\7-Zip\24.09\Project"
+& $a build    "D:\Packaging\Contoso\Igor Pavlov\7-Zip\24.09\Project"
+& $a new-version "D:\Packaging\Contoso\Igor Pavlov\7-Zip\24.09\Project" 25.01 --from .\7z2501-x64.msi
+& $a index                                          # every package of the company
+```
+
+Each package lives in `<company>\<Vendor>\<App>\<Version>\` with `Documentation\` (NOTES.md for
+the next packager, the packaging report, the changelog and deployment notes), `Project\`
+(`adtwrap.toml`, `Files`, `SupportFiles`, `Assets`) and `Release\` (`PSADT`, `Intune`, `Detection`).
+
+### How the script is made
+
+`Invoke-AppDeployToolkit.ps1` is the toolkit's own script with three parts replaced: the
+`$adtSession` block, the three `*-ADTDeployment` functions and a few `param()` defaults.
+Initialization and Invocation stay exactly as the PSADT version (or a company template) wrote
+them. Parameter values are written single-quoted, so nothing in them is expanded; validation
+warns when a value contains a `$variable`.
+
+### Where PSAppDeployToolkit comes from
+
+The first build of a version runs `New-ADTTemplate` from the installed module, or downloads
+`PSAppDeployToolkit_Template_v4.zip` from the GitHub release and checks it against the SHA256
+GitHub publishes. Either way the module and launcher must carry valid Authenticode signatures
+before the toolkit is cached in `%LOCALAPPDATA%\adtwrap-cache`. Later builds are offline.
+
+## Layout
+
+```text
+crates\adtwrap-types      serde types shared by backend and front end
+crates\adtwrap-core       domain model, project file, validation
+crates\adtwrap-catalog    PSADT command catalog
+crates\adtwrap-inspect    MSI/EXE inspection
+crates\adtwrap-gen        script, config and documentation generation
+crates\adtwrap-psadt      toolkit acquisition (local module or verified download)
+crates\adtwrap-workspace  companies and the Vendor\App\Version folder structure
+crates\adtwrap-runner     local and Windows Sandbox test runs
+crates\adtwrap-app        application layer
+crates\adtwrap-cli        adtwrap.exe
+apps\adtwrap-gui          Tauri 2 + Leptos window (own workspace)
+design\                   HTML mockup
+```
+
+## Development
+
+```powershell
+cargo fmt --all
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+cargo deny check
+```
+
+- `crates\adtwrap-gen\tests\golden\7zip.ps1` is the expected script; after an intentional change
+  re-bless with `$env:ADTWRAP_BLESS=1; cargo test -p adtwrap-gen --test golden`.
+- `catalog\psadt-4.1.8.json` is regenerated with
+  `.\tools\Export-PsadtCatalog.ps1 -Version 4.1.8 -OutputPath .\catalog\psadt-4.1.8.json`.
+- `ADTWRAP_TEST_INSTALLERS="a.exe;b.exe"` runs inspection over extra installers;
+  `ADTWRAP_TEST_DOWNLOAD=1` exercises the verified download.
+
+Licensed under the GNU General Public License v3.0 only; see LICENSE.
+
+PSAppDeployToolkit is licensed separately (LGPL-3.0) by its authors; adtwrap downloads or
+generates the official toolkit and ships none of it.

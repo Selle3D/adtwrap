@@ -1,0 +1,86 @@
+//! The application layer shared by the command line and the window.
+//!
+//! Every operation a user can trigger lives here: creating a package from an installer,
+//! importing an installer into a package, validating, building a release and starting a
+//! new version. Nothing here prints; progress goes to a [`Log`] callback and results come
+//! back as values, so the CLI and the window present the same behaviour.
+
+use std::path::{Path, PathBuf};
+
+pub use adtwrap_types::Diagnostic;
+
+mod build;
+mod env;
+mod new;
+
+pub use build::{BuildOptions, BuildReport, build};
+pub use env::Env;
+pub use new::{NewPackage, NewRequest, import_installer, new_package, new_version};
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error(transparent)]
+    Core(#[from] adtwrap_core::Error),
+    #[error(transparent)]
+    Workspace(#[from] adtwrap_workspace::Error),
+    #[error(transparent)]
+    Inspect(#[from] adtwrap_inspect::Error),
+    #[error(transparent)]
+    Gen(#[from] adtwrap_gen::Error),
+    #[error(transparent)]
+    Psadt(#[from] adtwrap_psadt::Error),
+    #[error("{0}: {1}")]
+    Io(String, std::io::Error),
+    #[error("the project has {0} error(s); fix them before building")]
+    Invalid(usize, Vec<Diagnostic>),
+    #[error("{0}")]
+    Other(String),
+}
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+pub(crate) fn io(what: impl AsRef<Path>) -> impl FnOnce(std::io::Error) -> Error {
+    let what = what.as_ref().display().to_string();
+    move |e| Error::Io(what, e)
+}
+
+/// Receives one line of progress at a time.
+pub type Log<'a> = &'a mut dyn FnMut(&str);
+
+/// Validates a project folder against the catalog of the PSADT version it builds with.
+pub fn validate(project_dir: &Path, psadt_version: &str) -> Result<Vec<Diagnostic>> {
+    let pd = adtwrap_core::ProjectDir::open(project_dir)?;
+    let catalog = adtwrap_catalog::get_or_latest(psadt_version);
+    Ok(adtwrap_core::validate::validate(
+        &pd.project,
+        catalog,
+        &pd.root,
+        &pd.package_files(),
+    ))
+}
+
+/// Finds the company whose root holds `path`, if any.
+pub fn company_for(
+    settings: &adtwrap_workspace::Settings,
+    path: &Path,
+) -> Option<adtwrap_workspace::settings::CompanyRef> {
+    let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    settings
+        .companies
+        .iter()
+        .filter(|c| {
+            let root = std::fs::canonicalize(&c.root).unwrap_or_else(|_| c.root.clone());
+            path.starts_with(&root)
+        })
+        .max_by_key(|c| c.root.components().count())
+        .cloned()
+}
+
+/// The PSADT cache in use: the setting, or `%LOCALAPPDATA%\adtwrap-cache`.
+pub fn cache_dir(settings: &adtwrap_workspace::Settings) -> PathBuf {
+    settings
+        .paths
+        .psadt_cache
+        .clone()
+        .unwrap_or_else(adtwrap_psadt::default_cache)
+}

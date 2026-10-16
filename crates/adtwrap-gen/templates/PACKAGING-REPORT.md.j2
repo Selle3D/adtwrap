@@ -1,0 +1,68 @@
+# Packaging report: {{ app.vendor }} {{ app.name }} {{ app.version }} {{ app.arch }}
+
+Built {{ date }} by **{{ packager }}** on {{ machine }} with {{ generator }}.
+PSAppDeployToolkit {{ psadt_version }} ({{ psadt_source }}). Template: `{{ template }}`.
+
+## Installer
+{% if source %}
+| Property | Value |
+|---|---|
+| File | `{{ source.file }}` |
+{%- if source.sha256 %}
+| SHA256 | `{{ source.sha256 }}` |
+{%- endif %}
+{%- if source.framework %}
+| Framework | {{ source.framework }} |
+{%- endif %}
+{%- if source.product_code %}
+| ProductCode | `{{ source.product_code }}` |
+{%- endif %}
+{%- if source.upgrade_code %}
+| UpgradeCode | `{{ source.upgrade_code }}` |
+{%- endif %}
+{%- if source.product_version %}
+| ProductVersion | {{ source.product_version }} |
+{%- endif %}
+| Signer | {{ source.signer or "not signed" }} |
+{% else %}
+No installer was read for this package.
+{% endif %}
+## Steps
+{% for kind in steps %}
+### {{ kind.name }}
+{% for s in kind.items -%}
+- **{{ s.phase }}**{% if not s.enabled %} (disabled){% endif %}: {{ s.summary }}
+{% else -%}
+- None.
+{% endfor %}{% endfor %}
+## Behaviour
+
+- Processes to close: {% if processes %}{{ processes | join(", ") }}{% else %}none{% endif %}
+- Welcome dialog: {{ "yes" if behaviour.show_welcome else "no" }}{% if behaviour.show_welcome and behaviour.allow_defer %}, defer {% if behaviour.defer_days %}up to {{ behaviour.defer_days }} days{% else %}{{ behaviour.defer_times }} times{% endif %}{% endif %}
+- Deploy mode default: {{ deploy_mode }}
+
+## Detection
+
+{% for d in detection -%}
+- {{ d }}
+{% else -%}
+- No detection rules are defined.
+{% endfor %}
+## Findings at build
+
+{% for w in warnings -%}
+- {{ w }}
+{% else -%}
+- None.
+{% endfor %}
+## Test runs
+
+{% if tests -%}
+| When | Where | Type | Mode | Exit code | Detection |
+|---|---|---|---|---|---|
+{% for t in tests -%}
+| {{ t.when }} | {{ t.place }} | {{ t.kind }} | {{ t.mode }} | {{ t.exit_code }} | {{ t.detection }} |
+{% endfor %}
+{%- else -%}
+No test runs are recorded yet.
+{%- endif %}

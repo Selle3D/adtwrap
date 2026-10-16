@@ -1,0 +1,26 @@
+[package]
+name = "adtwrap-inspect"
+description = "Reads MSI and EXE installers: metadata, framework and silent switches."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+adtwrap-types.workspace = true
+ico.workspace = true
+msi.workspace = true
+object.workspace = true
+serde.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+adtwrap-catalog.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows.workspace = true
+
+[lints]
+workspace = true

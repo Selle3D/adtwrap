@@ -1,0 +1,130 @@
+//! Line-based edits of PowerShell data files (`config.psd1`, `strings.psd1`).
+//!
+//! The files are hashtables of hashtables with one key per line. An edit replaces the
+//! value on one line and leaves every comment, blank line and the signature-free layout
+//! as PSAppDeployToolkit wrote it.
+
+use adtwrap_types::ParamValue;
+
+use crate::ps::quote;
+
+pub fn literal(value: &ParamValue) -> String {
+    match value {
+        ParamValue::Bool(true) => "$true".into(),
+        ParamValue::Bool(false) => "$false".into(),
+        ParamValue::Int(i) => i.to_string(),
+        ParamValue::Float(f) => f.to_string(),
+        // An empty string means "not set" in a config file.
+        ParamValue::String(s) if s.is_empty() => "$null".into(),
+        ParamValue::String(s) => quote(s),
+        ParamValue::Array(items) => format!(
+            "@({})",
+            items.iter().map(literal).collect::<Vec<_>>().join(", ")
+        ),
+    }
+}
+
+/// Sets `key` inside the top-level section `section` (`Toolkit`, `MSI`, ...). Returns
+/// `false` when the section or key does not exist, so the caller can report it.
+pub fn set(text: &mut String, section: &str, key: &str, value: &str) -> bool {
+    let mut out = String::with_capacity(text.len() + value.len());
+    let mut depth_in_section: Option<i32> = None;
+    let mut done = false;
+    for line in text.split_inclusive('\n') {
+        let trimmed = line.trim_start();
+        let indent = line.len() - trimmed.len();
+        match depth_in_section {
+            None => {
+                if indent == 4 && is_assignment_of(trimmed, section) && trimmed.contains("@{") {
+                    depth_in_section = Some(1);
+                }
+                out.push_str(line);
+            }
+            Some(depth) => {
+                // Only direct children of the section (depth 1) are candidates.
+                if !done && depth == 1 && is_assignment_of(trimmed, key) && !trimmed.contains("@{")
+                {
+                    let eol = if line.ends_with("\r\n") {
+                        "\r\n"
+                    } else if line.ends_with('\n') {
+                        "\n"
+                    } else {
+                        ""
+                    };
+                    out.push_str(&format!("{}{key} = {value}{eol}", &line[..indent]));
+                    done = true;
+                } else {
+                    out.push_str(line);
+                }
+                let opens = trimmed.matches("@{").count() as i32;
+                let closes = if trimmed.starts_with('}') { 1 } else { 0 };
+                let d = depth + opens - closes;
+                depth_in_section = if d <= 0 { None } else { Some(d) };
+                if d <= 0 {
+                    // Left the section.
+                    depth_in_section = None;
+                }
+            }
+        }
+    }
+    if done {
+        *text = out;
+    }
+    done
+}
+
+fn is_assignment_of(trimmed: &str, key: &str) -> bool {
+    trimmed
+        .strip_prefix(key)
+        .is_some_and(|rest| rest.trim_start().starts_with('='))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const CONFIG: &str = "@{\r\n    Assets = @{\r\n        Logo = '..\\Assets\\AppIcon.png'\r\n    }\r\n    Toolkit = @{\r\n        # The name shown in dialogs.\r\n        CompanyName = 'PSAppDeployToolkit'\r\n        LogPath = '$envWinDir\\Logs\\Software'\r\n    }\r\n    UI = @{\r\n        FluentAccentColor = $null\r\n    }\r\n}\r\n";
+
+    #[test]
+    fn sets_a_key_in_its_section_only() {
+        let mut t = CONFIG.to_string();
+        assert!(set(
+            &mut t,
+            "Toolkit",
+            "CompanyName",
+            &literal(&"Contoso IT".into())
+        ));
+        assert!(t.contains(
+            "        # The name shown in dialogs.\r\n        CompanyName = 'Contoso IT'\r\n"
+        ));
+        assert!(set(
+            &mut t,
+            "UI",
+            "FluentAccentColor",
+            &literal(&ParamValue::Int(0x0B5CAD))
+        ));
+        assert!(t.contains("FluentAccentColor = 744621\r\n"));
+        assert!(
+            !set(&mut t, "UI", "CompanyName", "'x'"),
+            "keys are looked up in the named section"
+        );
+        assert!(!set(&mut t, "Nope", "Logo", "'x'"));
+        assert!(t.ends_with("}\r\n"));
+    }
+
+    #[test]
+    fn nested_keys_are_not_matched_at_section_level() {
+        let src = "@{\n    CloseAppsPrompt = @{\n        Fluent = @{\n            CustomMessage = 'inner'\n        }\n        CustomMessage = ''\n    }\n}\n";
+        let mut t = src.to_string();
+        assert!(set(
+            &mut t,
+            "CloseAppsPrompt",
+            "CustomMessage",
+            "'Save your work'"
+        ));
+        assert!(
+            t.contains("CustomMessage = 'inner'")
+                && t.contains("        CustomMessage = 'Save your work'\n")
+        );
+    }
+}
