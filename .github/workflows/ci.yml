@@ -21,5 +21,12 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Test
         run: cargo test --workspace --locked
+
+  # The cargo-deny action runs in a container, which only Linux runners support.
+  # It reads Cargo.lock and the metadata, so the Windows-only dependencies are still judged.
+  deny:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
       - name: cargo-deny
         uses: EmbarkStudios/cargo-deny-action@v2
