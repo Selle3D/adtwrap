@@ -16,6 +16,9 @@ use serde::Serialize;
 use crate::{Env, Error, Log, Result, io};
 
 /// Files a template or the toolkit carries that never belong in a package.
+/// `Release.adtwrap-report.json`: the report's inputs from the last build.
+pub(crate) const REPORT_INFO: &str = ".adtwrap-report.json";
+
 const BOOKKEEPING: &[&str] = &[
     "template.toml",
     "README-TEMPLATE.md",
@@ -255,6 +258,12 @@ pub fn build(
     };
     let docs_dir = package.documentation();
     std::fs::create_dir_all(&docs_dir).map_err(io(&docs_dir))?;
+    // What the report needs, so a test run can refresh it without a new build.
+    let report_info = package.release().join(REPORT_INFO);
+    write_text(
+        &report_info,
+        &serde_json::to_string_pretty(&info).expect("report info serialises"),
+    )?;
     write_text(
         &docs_dir.join("README-DEPLOY.md"),
         &docs::readme_deploy(project, &info)?,
@@ -292,7 +301,7 @@ pub fn build(
     })
 }
 
-fn write_text(path: &Path, text: &str) -> Result<()> {
+pub(crate) fn write_text(path: &Path, text: &str) -> Result<()> {
     std::fs::write(path, text).map_err(io(path))
 }
 
@@ -333,7 +342,12 @@ fn list_files(root: &Path) -> Vec<ManifestFile> {
 }
 
 /// The value a key ends up with: project `[config]`, else the company's defaults.
-fn config_value(company: &Company, project: &Project, section: &str, key: &str) -> Option<String> {
+pub(crate) fn config_value(
+    company: &Company,
+    project: &Project,
+    section: &str,
+    key: &str,
+) -> Option<String> {
     project
         .config
         .get(section)
@@ -504,7 +518,7 @@ fn patch_strings(release: &Path, message: &str) -> Result<usize> {
 }
 
 /// Test runs recorded by the runner in `Documentation\test-runs.json`.
-fn read_tests(package: &PackagePath) -> Vec<docs::TestRun> {
+pub(crate) fn read_tests(package: &PackagePath) -> Vec<docs::TestRun> {
     std::fs::read_to_string(package.documentation().join("test-runs.json"))
         .ok()
         .and_then(|t| serde_json::from_str(&t).ok())

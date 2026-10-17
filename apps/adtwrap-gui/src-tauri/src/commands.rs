@@ -846,3 +846,34 @@ pub async fn acquire_toolkit(state: tauri::State<'_, State>) -> R<String> {
         t.signer.as_deref().unwrap_or("unknown")
     ))
 }
+
+// ---------------------------------------------------------------- test runs
+
+#[derive(Serialize)]
+pub struct TestInfo {
+    sandbox: bool,
+    runs: Vec<adtwrap_gen::docs::TestRun>,
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn test_info(state: tauri::State<'_, State>, project_dir: String) -> R<TestInfo> {
+    let (company, dir) = state.guard(&project_dir)?;
+    Ok(TestInfo {
+        sandbox: adtwrap_runner::sandbox_exe().is_some(),
+        runs: adtwrap_app::test_runs(&dir, &company),
+    })
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn run_test(
+    app: AppHandle,
+    state: tauri::State<'_, State>,
+    project_dir: String,
+    opts: adtwrap_app::TestOptions,
+) -> R<Vec<adtwrap_gen::docs::TestRun>> {
+    let (company, dir) = writable(&state, &project_dir)?;
+    let mut log = |line: &str| {
+        let _ = app.emit("test-log", line.to_string());
+    };
+    adtwrap_app::test(&company, &dir, &opts, &Env::current(), &mut log).map_err(e)
+}

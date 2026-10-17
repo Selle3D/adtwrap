@@ -41,6 +41,8 @@ fn main() {
             commands::show_in_explorer,
             commands::open_default,
             commands::acquire_toolkit,
+            commands::test_info,
+            commands::run_test,
         ])
         .on_window_event(|window, event| match event {
             tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) => {

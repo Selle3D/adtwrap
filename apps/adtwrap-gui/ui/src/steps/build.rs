@@ -1,4 +1,4 @@
-//! 8 Build & Test: build `Release\` and read the log. Test runs come with the runner.
+//! 8 Build & Test: build `Release`, then run it in Windows Sandbox or on this machine.
 
 use adtwrap_types::Severity;
 use leptos::prelude::*;
@@ -7,6 +7,7 @@ use serde_json::json;
 
 use super::head;
 use crate::api;
+use crate::dto::{TestInfo, TestRun};
 use crate::state::ctx;
 
 pub fn view() -> impl IntoView {
@@ -101,9 +102,134 @@ pub fn view() -> impl IntoView {
                 }
             }}
         </section>
+        {test_section()}
+    }
+}
+
+const SEQUENCES: &[(&str, &str)] = &[
+    ("Install,Uninstall", "Install, then uninstall"),
+    ("Install", "Install"),
+    ("Uninstall", "Uninstall"),
+    ("Repair", "Repair"),
+];
+
+/// Run the built package in Windows Sandbox or on this machine, with the toolkit's log
+/// followed live; every run is recorded in the packaging report.
+fn test_section() -> impl IntoView {
+    let c = ctx();
+    let info = RwSignal::new(None::<TestInfo>);
+    let place = RwSignal::new("sandbox".to_string());
+    let sequence = RwSignal::new("Install,Uninstall".to_string());
+    let mode = RwSignal::new("Silent".to_string());
+    let network = RwSignal::new(false);
+    let running = RwSignal::new(false);
+    let load = move || {
+        let Some(dir) = c.project_dir() else { return };
+        spawn_local(async move {
+            if let Ok(i) = api::call::<TestInfo>("test_info", json!({ "project_dir": dir })).await {
+                if !i.sandbox && place.get_untracked() == "sandbox" {
+                    place.set("local".into());
+                }
+                info.set(Some(i));
+            }
+        });
+    };
+    load();
+    let sandbox = move || info.with(|i| i.as_ref().is_some_and(|i| i.sandbox));
+    let run = move |_| {
+        let Some(dir) = c.project_dir() else { return };
+        let steps: Vec<_> = sequence
+            .get_untracked()
+            .split(',')
+            .map(|k| json!({ "kind": k, "mode": mode.get_untracked() }))
+            .collect();
+        let opts = json!({ "place": place.get_untracked(), "steps": steps, "networking": network.get_untracked() });
+        running.set(true);
+        c.test_log.set(Vec::new());
+        spawn_local(async move {
+            match api::call::<Vec<TestRun>>("run_test", json!({ "project_dir": dir, "opts": opts }))
+                .await
+            {
+                Ok(r) => {
+                    let ok = r
+                        .iter()
+                        .all(|t| t.exit_code == 0 || t.exit_code == 3010 || t.exit_code == 1641);
+                    c.say(if ok {
+                        "Test run finished"
+                    } else {
+                        "Test run finished with errors"
+                    });
+                }
+                Err(e) => c.say(e),
+            }
+            running.set(false);
+            load();
+        });
+    };
+    let runs = move || {
+        info.with(|i| {
+            let list = i.as_ref().map(|i| i.runs.clone()).unwrap_or_default();
+            if list.is_empty() {
+                return view! { <p class="note">"No test runs recorded yet."</p> }.into_any();
+            }
+            view! {
+                <div class="tablewrap"><table class="list">
+                    <thead><tr><th>"When"</th><th>"Where"</th><th>"Type"</th><th>"Mode"</th><th>"Exit code"</th><th>"Detection"</th></tr></thead>
+                    <tbody>{list.into_iter().rev().map(|t| {
+                        let good = matches!(t.exit_code, 0 | 1641 | 3010);
+                        view! { <tr>
+                            <td>{t.when}</td><td>{t.place}</td><td>{t.kind}</td><td>{t.mode}</td>
+                            <td><span class=if good { "badge ok" } else { "badge warn" }>{t.exit_code}</span></td>
+                            <td>{t.detection}</td>
+                        </tr> }
+                    }).collect_view()}</tbody>
+                </table></div>
+            }
+            .into_any()
+        })
+    };
+    let log = move || {
+        c.test_log.with(|l| {
+            l.iter()
+                .map(|line| view! { <div>{line.clone()}</div> })
+                .collect_view()
+        })
+    };
+    view! {
         <section class="group">
             <h3>"Test"</h3>
-            <p class="note">"Test runs on this machine and in Windows Sandbox, with the live log, are not in this version yet. Until then, run Release\\PSADT\\Invoke-AppDeployToolkit.exe -DeploymentType Install -DeployMode Silent in a test machine."</p>
+            <div class="grid">
+                <div class="field"><label>"Where"</label>
+                    <select aria-label="Where" on:change=move |ev| place.set(event_target_value(&ev))>
+                        <option value="sandbox" selected=move || place.get() == "sandbox" disabled=move || !sandbox()>
+                            {move || if sandbox() { "Windows Sandbox" } else { "Windows Sandbox (not installed)" }}</option>
+                        <option value="local" selected=move || place.get() == "local">"This machine"</option>
+                    </select></div>
+                <div class="field"><label>"Steps"</label>
+                    <select aria-label="Steps" on:change=move |ev| sequence.set(event_target_value(&ev))>
+                        {SEQUENCES.iter().map(|(v, l)| view! { <option value=*v selected=move || sequence.get() == *v>{*l}</option> }).collect_view()}
+                    </select></div>
+                <div class="field"><label>"Deploy mode"</label>
+                    <select aria-label="Deploy mode" on:change=move |ev| mode.set(event_target_value(&ev))>
+                        {["Silent", "Interactive", "NonInteractive"].into_iter().map(|m| view! { <option value=m selected=move || mode.get() == m>{m}</option> }).collect_view()}
+                    </select></div>
+            </div>
+            <Show when=move || place.get() == "sandbox">
+                <label class="toggle" style="margin-top:10px"><input type="checkbox" prop:checked=network on:change=move |ev| network.set(event_target_checked(&ev)) />
+                    <span>"Network access"<small>"Off by default, so the package proves it needs nothing from the network."</small></span></label>
+            </Show>
+            <Show when=move || place.get() == "local">
+                <p class="warn-text" style="margin:10px 0 0">"This installs on this computer, with administrator rights. Prefer Windows Sandbox or a test machine."</p>
+            </Show>
+            <div class="row-actions">
+                <button class="btn primary" type="button" prop:disabled=move || running.get() || c.read_only() on:click=run>
+                    {move || if running.get() { "Running…" } else { "Run test" }}</button>
+                <span class="hint">"Results go into PACKAGING-REPORT.md."</span>
+            </div>
+            <Show when=move || !c.test_log.with(Vec::is_empty)>
+                <div class="log" style="margin-top:12px">{log}</div>
+            </Show>
+            <div style="margin-top:12px">{runs}</div>
         </section>
     }
 }

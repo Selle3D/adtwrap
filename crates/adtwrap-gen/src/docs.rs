@@ -33,7 +33,7 @@ pub const NOTES_TEMPLATE: &str = "\
 ";
 
 /// Everything the documents need beyond the project itself.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, serde::Deserialize)]
 pub struct DocsInfo {
     pub package_name: String,
     pub date: String,

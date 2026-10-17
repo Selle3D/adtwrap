@@ -3,9 +3,9 @@
 A Windows desktop app (and command line) that wraps MSI and EXE installers in
 [PSAppDeployToolkit](https://psappdeploytoolkit.com/) v4 packages.
 
-> Status: phase 3. The core, the command line and the window work end to end: an MSI or EXE
+> Status: phase 4. The core, the command line and the window work end to end: an MSI or EXE
 > becomes a verified PSAppDeployToolkit 4.1.8 release with detection, manifest and
-> documentation. Test runs (local and Windows Sandbox) and the installer come next.
+> documentation, and can be test-run in Windows Sandbox or locally. The installer comes next.
 
 ## Quick start
 
@@ -18,6 +18,7 @@ $a = ".\target\release\adtwrap.exe"
 & $a validate "D:\Packaging\Contoso\Igor Pavlov\7-Zip\24.09\Project"
 & $a build    "D:\Packaging\Contoso\Igor Pavlov\7-Zip\24.09\Project"
 & $a new-version "D:\Packaging\Contoso\Igor Pavlov\7-Zip\24.09\Project" 25.01 --from .\7z2501-x64.msi
+& $a test "D:\Packaging\Contoso\Igor Pavlov\7-Zip\24.09\Project"   # install + uninstall in Windows Sandbox
 & $a index                                          # every package of the company
 ```
 

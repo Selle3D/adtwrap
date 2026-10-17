@@ -17,6 +17,7 @@ dependencies = [
  "adtwrap-gen",
  "adtwrap-inspect",
  "adtwrap-psadt",
+ "adtwrap-runner",
  "adtwrap-types",
  "adtwrap-workspace",
  "chrono",
@@ -112,6 +113,13 @@ dependencies = [
 [[package]]
 name = "adtwrap-runner"
 version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "walkdir",
+]
 
 [[package]]
 name = "adtwrap-types"

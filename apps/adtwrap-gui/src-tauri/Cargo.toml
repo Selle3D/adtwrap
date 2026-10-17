@@ -18,6 +18,7 @@ adtwrap-gen = { path = "../../../crates/adtwrap-gen" }
 adtwrap-psadt = { path = "../../../crates/adtwrap-psadt" }
 adtwrap-workspace = { path = "../../../crates/adtwrap-workspace" }
 adtwrap-app = { path = "../../../crates/adtwrap-app" }
+adtwrap-runner = { path = "../../../crates/adtwrap-runner" }
 base64 = "0.22"
 serde.workspace = true
 serde_json.workspace = true

@@ -13,11 +13,14 @@ mod build;
 mod env;
 mod new;
 pub mod project;
+pub mod test;
 
+pub use adtwrap_runner::Step;
 pub use build::{BuildOptions, BuildReport, build};
 pub use env::Env;
 pub use new::{NewPackage, NewRequest, import_installer, new_package, new_version};
 pub use project::{Preview, preview, save_project};
+pub use test::{Place, TestOptions, test, test_runs};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -31,6 +34,8 @@ pub enum Error {
     Gen(#[from] adtwrap_gen::Error),
     #[error(transparent)]
     Psadt(#[from] adtwrap_psadt::Error),
+    #[error(transparent)]
+    Runner(#[from] adtwrap_runner::Error),
     #[error("{0}: {1}")]
     Io(String, std::io::Error),
     #[error("the project has {0} error(s); fix them before building")]

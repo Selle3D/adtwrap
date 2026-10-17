@@ -230,3 +230,19 @@ pub struct NewReq {
     pub lang: String,
     pub template: Option<String>,
 }
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct TestRun {
+    pub when: String,
+    pub place: String,
+    pub kind: String,
+    pub mode: String,
+    pub exit_code: i64,
+    pub detection: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct TestInfo {
+    pub sandbox: bool,
+    pub runs: Vec<TestRun>,
+}

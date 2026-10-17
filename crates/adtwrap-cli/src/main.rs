@@ -78,6 +78,22 @@ enum Command {
         #[arg(long)]
         note: Option<String>,
     },
+    /// Run the built package and record the result: on this machine (it installs here)
+    /// or in a fresh Windows Sandbox.
+    Test {
+        #[arg(default_value = ".")]
+        project: PathBuf,
+        #[arg(long, value_enum, default_value = "sandbox")]
+        place: PlaceArg,
+        /// Deployment types in order, e.g. install,uninstall.
+        #[arg(long, value_delimiter = ',', default_value = "install,uninstall")]
+        steps: Vec<String>,
+        #[arg(long, default_value = "Silent")]
+        mode: String,
+        /// Sandbox only: allow network access.
+        #[arg(long)]
+        network: bool,
+    },
     /// Start a new version of a package from the previous one.
     NewVersion {
         project: PathBuf,
@@ -139,6 +155,12 @@ enum ArchArg {
     X86,
     X64,
     Arm64,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum PlaceArg {
+    Local,
+    Sandbox,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -223,6 +245,43 @@ fn run(cli: Cli) -> Result<ExitCode> {
             println!("{errors} error(s), {} warning(s)", diags.len() - errors);
             if errors > 0 || (strict && !diags.is_empty()) {
                 return Ok(ExitCode::FAILURE);
+            }
+        }
+        Command::Test {
+            project,
+            place,
+            steps,
+            mode,
+            network,
+        } => {
+            let company = pick_company(&settings, cli.company.as_deref(), Some(&project))?;
+            let steps = steps
+                .iter()
+                .map(|s| {
+                    let kind = match s.trim().to_ascii_lowercase().as_str() {
+                        "install" => "Install",
+                        "uninstall" => "Uninstall",
+                        "repair" => "Repair",
+                        other => bail!("unknown step `{other}`; use install, uninstall or repair"),
+                    };
+                    Ok(adtwrap_app::Step::new(kind, &mode))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            let opts = adtwrap_app::TestOptions {
+                place: match place {
+                    PlaceArg::Local => adtwrap_app::Place::Local,
+                    PlaceArg::Sandbox => adtwrap_app::Place::Sandbox,
+                },
+                steps,
+                networking: network,
+            };
+            let mut log = |line: &str| println!("  {line}");
+            let runs = adtwrap_app::test(&company, &project, &opts, &env, &mut log)?;
+            for r in &runs {
+                println!(
+                    "{} {}: exit code {}, detection {}",
+                    r.kind, r.mode, r.exit_code, r.detection
+                );
             }
         }
         Command::Build {

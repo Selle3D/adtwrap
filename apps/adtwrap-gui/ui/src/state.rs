@@ -111,6 +111,7 @@ pub struct Ctx {
     pub building: RwSignal<bool>,
     pub build_result: RwSignal<Option<Result<BuildReport, String>>>,
     pub build_note: RwSignal<String>,
+    pub test_log: RwSignal<Vec<String>>,
     generation: StoredValue<u64>,
     toast_gen: StoredValue<u64>,
 }
@@ -141,6 +142,7 @@ impl Ctx {
             building: RwSignal::new(false),
             build_result: RwSignal::new(None),
             build_note: RwSignal::new(String::new()),
+            test_log: RwSignal::new(Vec::new()),
             generation: StoredValue::new(0),
             toast_gen: StoredValue::new(0),
         }
