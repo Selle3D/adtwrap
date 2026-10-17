@@ -479,7 +479,7 @@ fn company(name: Option<String>) -> impl IntoView {
                             {(prefix == "signing").then(|| view! {
                                 <div class="field"><label>"Method"</label>
                                     <select aria-label="Method" on:change=move |ev| method.set(event_target_value(&ev))>
-                                        {[("none", "Not signed"), ("thumbprint", "Certificate thumbprint"), ("pfx", "PFX file"), ("trusted-signing", "Azure Trusted Signing")]
+                                        {[("none", "Not signed"), ("thumbprint", "Certificate thumbprint"), ("pfx", "PFX file"), ("trusted-signing", "Azure Trusted Signing (not yet)")]
                                             .into_iter().map(|(v, l)| view! { <option value=v selected=move || method.get() == v>{l}</option> }).collect_view()}
                                     </select></div>
                             })}
@@ -488,6 +488,7 @@ fn company(name: Option<String>) -> impl IntoView {
                 }
             };
             let n3 = name.clone();
+            let pfx_name = StoredValue::new(name.clone());
             let save = move |_| {
                 let mut patch = json!({});
                 values.with_value(|vals| {
@@ -557,6 +558,9 @@ fn company(name: Option<String>) -> impl IntoView {
                 {section("Intune", "intune.", Some("intune"))}
                 {section("Configuration Manager", "sccm.", Some("sccm"))}
                 {section("Code signing", "signing.", None)}
+                <Show when=move || method.get() == "pfx">
+                    {move || pfx_password(pfx_name.get_value(), loaded)}
+                </Show>
                 {move || error.get().map(|e| view! { <p class="err-text">{e}</p> })}
             };
             let footer = view! {
@@ -609,4 +613,56 @@ fn doc(path: String) -> impl IntoView {
         }>"Show in Explorer"</button>
     };
     dialog(title, true, body, footer)
+}
+
+/// The PFX password goes straight to Windows Credential Manager; it is never shown again.
+fn pfx_password(company: String, loaded: RwSignal<Option<CompanyView>>) -> impl IntoView {
+    let c = ctx();
+    let pw = RwSignal::new(String::new());
+    let company = StoredValue::new(company);
+    let store = move |password: Option<String>| {
+        let name = company.get_value();
+        spawn_local(async move {
+            let clearing = password.is_none();
+            match api::run(
+                "pfx_password",
+                json!({ "name": name, "password": password }),
+            )
+            .await
+            {
+                Ok(()) => {
+                    pw.set(String::new());
+                    loaded.update(|l| {
+                        if let Some(l) = l {
+                            l.pfx_password_set = !clearing
+                        }
+                    });
+                    c.say(if clearing {
+                        "PFX password removed"
+                    } else {
+                        "PFX password stored in Credential Manager"
+                    });
+                }
+                Err(e) => c.say(e),
+            }
+        });
+    };
+    let set = move || loaded.with(|l| l.as_ref().is_some_and(|l| l.pfx_password_set));
+    view! {
+        <section class="group"><h3>"PFX password"</h3>
+            <p class="hint" style="margin:0 0 8px">{move || if set() {
+                "A password is stored in Windows Credential Manager for this company."
+            } else {
+                "No password is stored yet. It is kept in Windows Credential Manager, never in company.toml."
+            }}</p>
+            <div style="display:flex;gap:8px;flex-wrap:wrap">
+                <input type="password" aria-label="PFX password" autocomplete="off" style="flex:1;min-width:200px"
+                    prop:value=pw on:input=move |ev| pw.set(event_target_value(&ev)) />
+                <button class="btn small" type="button" prop:disabled=move || pw.get().is_empty()
+                    on:click=move |_| store(Some(pw.get_untracked()))>"Store"</button>
+                <button class="btn small ghost" type="button" prop:disabled=move || !set()
+                    on:click=move |_| store(None)>"Remove"</button>
+            </div>
+        </section>
+    }
 }

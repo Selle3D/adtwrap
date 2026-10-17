@@ -74,6 +74,8 @@ pub struct CompanyView {
     pub root: String,
     pub config: serde_json::Value,
     pub templates: Vec<String>,
+    #[serde(default)]
+    pub pfx_password_set: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]

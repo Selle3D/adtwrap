@@ -43,6 +43,7 @@ fn main() {
             commands::acquire_toolkit,
             commands::test_info,
             commands::run_test,
+            commands::pfx_password,
         ])
         .on_window_event(|window, event| match event {
             tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) => {

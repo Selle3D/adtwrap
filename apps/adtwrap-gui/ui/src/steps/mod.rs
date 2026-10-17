@@ -51,7 +51,6 @@ pub fn Rail() -> impl IntoView {
                 }
             }).collect_view()}
             <h4>"Later"</h4>
-            <button class="step later" type="button" disabled>"Signing"</button>
             <button class="step later" type="button" disabled data-feature="publish">"Publish"</button>
         </nav>
     }

@@ -299,6 +299,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                     SourceArg::Download => PsadtSource::Download,
                 }),
                 change_note: note,
+                sign: None,
             };
             let mut log = |line: &str| println!("  {line}");
             match adtwrap_app::build(&settings, &company, &project, &opts, &env, &mut log) {

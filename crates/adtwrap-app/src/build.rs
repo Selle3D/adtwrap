@@ -35,6 +35,8 @@ pub struct BuildOptions {
     pub source: Option<PsadtSource>,
     /// One line for the changelog; a default line is written when empty.
     pub change_note: Option<String>,
+    /// Sign the generated scripts; `None` follows the company's code signing setting.
+    pub sign: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -196,6 +198,13 @@ pub fn build(
         &detection_dir.join(&detect_name),
         &adtwrap_gen::detect::render(project, &env.generator),
     )?;
+    if opts.sign.unwrap_or_else(|| crate::sign::enabled(company)) {
+        crate::sign::sign(
+            company,
+            &[script_path.clone(), detection_dir.join(&detect_name)],
+            log,
+        )?;
+    }
     let warnings: Vec<String> = diags.iter().map(ToString::to_string).collect();
     let manifest = Manifest {
         schema: 1,

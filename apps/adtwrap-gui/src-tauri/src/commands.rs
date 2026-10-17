@@ -227,6 +227,7 @@ pub struct CompanyView {
     root: String,
     config: CompanyConfig,
     templates: Vec<String>,
+    pfx_password_set: bool,
 }
 
 fn company_view(c: &Company) -> CompanyView {
@@ -235,6 +236,10 @@ fn company_view(c: &Company) -> CompanyView {
         root: c.root.display().to_string(),
         config: c.config.clone(),
         templates: c.templates(),
+        pfx_password_set: adtwrap_workspace::secret::get(&adtwrap_app::sign::pfx_secret(&c.name))
+            .ok()
+            .flatten()
+            .is_some(),
     }
 }
 
@@ -876,4 +881,21 @@ pub async fn run_test(
         let _ = app.emit("test-log", line.to_string());
     };
     adtwrap_app::test(&company, &dir, &opts, &Env::current(), &mut log).map_err(e)
+}
+
+/// Stores the company's PFX password in Windows Credential Manager, or removes it.
+#[tauri::command(rename_all = "snake_case")]
+pub fn pfx_password(
+    state: tauri::State<'_, State>,
+    name: String,
+    password: Option<String>,
+) -> R<()> {
+    if state.settings().company(&name).is_none() {
+        return Err(format!("no company named {name}"));
+    }
+    let target = adtwrap_app::sign::pfx_secret(&name);
+    match password.filter(|p| !p.is_empty()) {
+        Some(p) => adtwrap_workspace::secret::set(&target, &name, &p).map_err(e),
+        None => adtwrap_workspace::secret::delete(&target).map_err(e),
+    }
 }

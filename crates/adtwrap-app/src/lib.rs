@@ -13,6 +13,7 @@ mod build;
 mod env;
 mod new;
 pub mod project;
+pub mod sign;
 pub mod test;
 
 pub use adtwrap_runner::Step;
@@ -90,4 +91,12 @@ pub fn cache_dir(settings: &adtwrap_workspace::Settings) -> PathBuf {
         .psadt_cache
         .clone()
         .unwrap_or_else(adtwrap_psadt::default_cache)
+}
+
+/// Windows PowerShell 5.1, by its full path.
+pub(crate) fn powershell() -> PathBuf {
+    std::env::var_os("SystemRoot")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
+        .join(r"System32\WindowsPowerShell\v1.0\powershell.exe")
 }

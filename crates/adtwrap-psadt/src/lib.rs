@@ -334,7 +334,8 @@ fn from_local_module(psd1: &Path, dest: &Path) -> Result<()> {
     Ok(())
 }
 
-fn encode_command(script: &str) -> String {
+/// A script for `powershell.exe -EncodedCommand`: UTF-16LE, base64.
+pub fn encode_command(script: &str) -> String {
     let bytes: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
     base64(&bytes)
 }

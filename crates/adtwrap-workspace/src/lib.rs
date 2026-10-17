@@ -15,6 +15,7 @@ pub mod company;
 pub mod index;
 pub mod lock;
 pub mod package;
+pub mod secret;
 pub mod settings;
 
 pub use company::Company;
