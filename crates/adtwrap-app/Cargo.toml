@@ -16,6 +16,7 @@ adtwrap-gen.workspace = true
 adtwrap-psadt.workspace = true
 adtwrap-workspace.workspace = true
 adtwrap-runner.workspace = true
+adtwrap-intune.workspace = true
 chrono.workspace = true
 serde.workspace = true
 serde_json.workspace = true

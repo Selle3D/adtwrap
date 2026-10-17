@@ -20,6 +20,7 @@ adtwrap-gen = { path = "crates/adtwrap-gen" }
 adtwrap-psadt = { path = "crates/adtwrap-psadt" }
 adtwrap-workspace = { path = "crates/adtwrap-workspace" }
 adtwrap-runner = { path = "crates/adtwrap-runner" }
+adtwrap-intune = { path = "crates/adtwrap-intune" }
 adtwrap-app = { path = "crates/adtwrap-app" }
 
 anyhow = "1"

@@ -244,6 +244,22 @@ pub fn build(
     .map_err(io(&manifest_path))?;
     log(&format!("wrote Detection\\{detect_name} and the manifest"));
 
+    // 7b. The Intune package, when Intune is in use.
+    let intune_dir = package.release_intune();
+    if intune_dir.exists() {
+        std::fs::remove_dir_all(&intune_dir).map_err(io(&intune_dir))?;
+    }
+    if settings.features.intune {
+        let out = intune_dir.join(format!("{package_name}.intunewin"));
+        let p = adtwrap_intune::pack(&release, "Invoke-AppDeployToolkit.exe", &out)
+            .map_err(|e| Error::Other(format!("Intune package: {e}")))?;
+        log(&format!(
+            "wrote Intune\\{} ({} KB)",
+            out.file_name().unwrap_or_default().to_string_lossy(),
+            p.size / 1024
+        ));
+    }
+
     // 8. Documentation.
     let features: Features = settings.features;
     let info = DocsInfo {
