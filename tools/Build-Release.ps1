@@ -1,0 +1,78 @@
+#Requires -Version 5.1
+<#
+.SYNOPSIS
+    Builds the adtwrap release: the MSI (per machine) and the portable zip.
+
+.DESCRIPTION
+    1. Builds adtwrap.exe (the command line) from the core workspace.
+    2. Builds the window and its MSI with Tauri; the MSI installs both executables.
+    3. Packs the same two executables with README and LICENSE into a portable zip.
+
+    Needs trunk, tauri-cli and wasm-bindgen-cli (see README). The MSI step downloads the WiX
+    toolset the first time, as Tauri does; everything else builds offline.
+
+.PARAMETER OutputPath
+    Where the MSI and the zip end up. Defaults to .\release.
+#>
+[CmdletBinding()]
+param(
+    [string]$OutputPath
+)
+
+$ErrorActionPreference = 'Stop'
+if (-not $OutputPath) { $OutputPath = Join-Path $PSScriptRoot '..\release' }
+$root = Resolve-Path (Join-Path $PSScriptRoot '..')
+$gui = Join-Path $root 'apps\adtwrap-gui'
+$tauri = Join-Path $gui 'src-tauri'
+
+function Invoke-Step([string]$What, [scriptblock]$Do) {
+    Write-Host "== $What"
+    & $Do
+    if ($LASTEXITCODE -ne 0) { throw "$What failed ($LASTEXITCODE)" }
+}
+
+$version = (Select-String -Path (Join-Path $root 'Cargo.toml') -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+
+Invoke-Step 'command line' { cargo build --release --locked -p adtwrap-cli --manifest-path (Join-Path $root 'Cargo.toml') }
+$cli = Join-Path $root 'target\release\adtwrap.exe'
+New-Item -ItemType Directory -Force (Join-Path $tauri 'bin') | Out-Null
+Copy-Item $cli (Join-Path $tauri 'bin\adtwrap.exe') -Force
+
+# Trunk reads NO_COLOR as true/false and rejects the common NO_COLOR=1.
+if ($env:NO_COLOR) { $env:NO_COLOR = 'true' }
+Push-Location $tauri
+try {
+    Invoke-Step 'window and MSI' { cargo tauri build --config tauri.release.conf.json -- --locked }
+}
+finally {
+    Pop-Location
+}
+
+New-Item -ItemType Directory -Force $OutputPath | Out-Null
+$OutputPath = Resolve-Path $OutputPath
+$msi = Get-ChildItem (Join-Path $gui 'target\release\bundle\msi\*.msi') | Sort-Object LastWriteTime | Select-Object -Last 1
+Copy-Item $msi.FullName $OutputPath -Force
+
+$stage = Join-Path ([System.IO.Path]::GetTempPath()) "adtwrap-portable-$PID"
+Remove-Item $stage -Recurse -Force -ErrorAction SilentlyContinue
+New-Item -ItemType Directory $stage | Out-Null
+Copy-Item (Join-Path $gui 'target\release\adtwrap-gui.exe') $stage
+Copy-Item $cli $stage
+Copy-Item (Join-Path $root 'README.md'), (Join-Path $root 'LICENSE') $stage
+Set-Content -Path (Join-Path $stage 'PORTABLE.txt') -Encoding UTF8 -Value @(
+    "adtwrap $version, portable.",
+    '',
+    'adtwrap-gui.exe is the window, adtwrap.exe the command line. Settings are kept in',
+    '%APPDATA%\adtwrap and the PSADT cache in %LOCALAPPDATA%\adtwrap-cache, as with the MSI.',
+    'The window needs the Microsoft Edge WebView2 runtime, which Windows 11 includes.'
+)
+$zip = Join-Path $OutputPath "adtwrap_${version}_x64_portable.zip"
+Remove-Item $zip -ErrorAction SilentlyContinue
+Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip
+Remove-Item $stage -Recurse -Force
+
+Get-ChildItem $OutputPath | ForEach-Object {
+    $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+    '{0}  {1}' -f $hash, $_.Name
+} | Set-Content -Path (Join-Path $OutputPath 'SHA256SUMS.txt') -Encoding ASCII
+Get-Content (Join-Path $OutputPath 'SHA256SUMS.txt')

@@ -3,9 +3,10 @@
 A Windows desktop app (and command line) that wraps MSI and EXE installers in
 [PSAppDeployToolkit](https://psappdeploytoolkit.com/) v4 packages.
 
-> Status: phase 4. The core, the command line and the window work end to end: an MSI or EXE
+> Status: phase 5. The core, the command line and the window work end to end: an MSI or EXE
 > becomes a verified PSAppDeployToolkit 4.1.8 release with detection, manifest and
-> documentation, and can be test-run in Windows Sandbox or locally. The installer comes next.
+> documentation, and can be test-run in Windows Sandbox or locally. adtwrap itself ships as an MSI and a
+> portable zip.
 
 ## Quick start
 
@@ -75,6 +76,16 @@ cargo tauri dev
 
 Set `ADTWRAP_SETTINGS_DIR` to a scratch folder to try the window without touching
 `%APPDATA%\adtwrap`.
+
+## Release
+
+```powershell
+.\tools\Build-Release.ps1          # -> release\adtwrap_<ver>_x64_en-US.msi, ..._portable.zip, SHA256SUMS.txt
+```
+
+The MSI installs per machine (Program Files) with the window and `adtwrap.exe`; the zip holds
+the same two executables. The window needs the Microsoft Edge WebView2 runtime, which
+Windows 11 includes; the MSI does not download it. Neither file is code-signed yet.
 
 ## Development
 
