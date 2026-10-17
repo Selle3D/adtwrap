@@ -377,6 +377,32 @@ pub struct SandboxPlan {
     pub out: PathBuf,
 }
 
+/// The sandbox machine: network access, memory and Smart App Control. Windows Sandbox has no
+/// setting for the number of processors; it gets all of the host's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Machine {
+    pub networking: bool,
+    pub memory_mb: u32,
+    /// Turn Smart App Control off inside the sandbox. It starts in evaluation mode there and
+    /// asks the cloud about every unsigned installer: about two minutes per MSI without
+    /// network. Managed computers usually have it off.
+    pub smart_app_control_off: bool,
+}
+
+impl Default for Machine {
+    fn default() -> Self {
+        Self {
+            networking: false,
+            memory_mb: DEFAULT_MEMORY_MB,
+            smart_app_control_off: false,
+        }
+    }
+}
+
+/// Windows Sandbox gives 4 GB unless told otherwise; installers and the footprint run
+/// faster with more.
+pub const DEFAULT_MEMORY_MB: u32 = 8192;
+
 /// How to run a prepared sandbox.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct SandboxOptions {
@@ -395,15 +421,19 @@ const RUN_COMMAND: &str =
 
 /// Lays out a sandbox run in `work`, which must not exist yet. `previous` is an earlier
 /// version's release folder and detection script, mapped for steps marked `previous`. With
-/// `footprint`, the sandbox records what every step changes.
+/// `footprint`, the sandbox records what every step changes. With `as_user`, the toolkit and
+/// detection run as the user signed in to the sandbox (`run\as-user`), as for a package that
+/// installs for the user; the sandbox window then has to be shown so someone is signed in.
+#[allow(clippy::too_many_arguments)]
 pub fn prepare_sandbox(
     release: &Path,
     detection_script: Option<&Path>,
     steps: &[Step],
     work: &Path,
-    networking: bool,
+    machine: Machine,
     previous: Option<(&Path, Option<&Path>)>,
     footprint: bool,
+    as_user: bool,
 ) -> Result<SandboxPlan> {
     if !release.join(LAUNCHER).is_file() {
         return Err(Error::NotBuilt(release.join(LAUNCHER)));
@@ -417,6 +447,12 @@ pub fn prepare_sandbox(
     write(&run.join("run.ps1"), &crlf(RUN_PS1))?;
     if footprint {
         write(&run.join("snapshot.ps1"), &crlf(SNAPSHOT_PS1))?;
+    }
+    if machine.smart_app_control_off {
+        write(&run.join("smart-app-control-off"), "")?;
+    }
+    if as_user {
+        write(&run.join("as-user"), "")?;
     }
     write(
         &run.join("steps.json"),
@@ -448,11 +484,11 @@ pub fn prepare_sandbox(
     };
     let wsb = work.join("adtwrap.wsb");
     let p = previous_dir.as_deref();
-    write(&wsb, &wsb_xml(&package, &run, &out, p, networking, true))?;
+    write(&wsb, &wsb_xml(&package, &run, &out, p, machine, true))?;
     Ok(SandboxPlan {
         work: work.into(),
         wsb,
-        config: wsb_xml(&package, &run, &out, p, networking, false),
+        config: wsb_xml(&package, &run, &out, p, machine, false),
         run,
         out,
     })
@@ -475,14 +511,14 @@ fn xml(s: &str) -> String {
 }
 
 /// The sandbox configuration: the package and the script read-only, the output writable,
-/// no network unless asked for, an earlier version read-only when given, and, with `logon`,
-/// `run.ps1` started at logon.
+/// no network unless asked for, the memory asked for, an earlier version read-only when
+/// given, and, with `logon`, `run.ps1` started at logon.
 pub fn wsb_xml(
     package: &Path,
     run: &Path,
     out: &Path,
     previous: Option<&Path>,
-    networking: bool,
+    machine: Machine,
     logon: bool,
 ) -> String {
     let folder = |host: &Path, inside: &str, ro: bool| {
@@ -497,8 +533,13 @@ pub fn wsb_xml(
         String::new()
     };
     format!(
-        "<Configuration>\r\n  <Networking>{}</Networking>\r\n  <ClipboardRedirection>Disable</ClipboardRedirection>\r\n  <PrinterRedirection>Disable</PrinterRedirection>\r\n  <MappedFolders>\r\n{}{}{}{}  </MappedFolders>\r\n{logon}</Configuration>\r\n",
-        if networking { "Default" } else { "Disable" },
+        "<Configuration>\r\n  <MemoryInMB>{}</MemoryInMB>\r\n  <Networking>{}</Networking>\r\n  <ClipboardRedirection>Disable</ClipboardRedirection>\r\n  <PrinterRedirection>Disable</PrinterRedirection>\r\n  <MappedFolders>\r\n{}{}{}{}  </MappedFolders>\r\n{logon}</Configuration>\r\n",
+        machine.memory_mb,
+        if machine.networking {
+            "Default"
+        } else {
+            "Disable"
+        },
         folder(package, r"C:\adtwrap\package", true),
         folder(run, r"C:\adtwrap\run", true),
         folder(out, r"C:\adtwrap\out", false),
@@ -1029,16 +1070,20 @@ mod tests {
                 Step::new("Uninstall", "Silent"),
             ],
             &work,
-            false,
+            Machine::default(),
             None,
             true,
+            false,
         )
         .unwrap();
         assert!(work.join("package").join("Files").join("a.msi").is_file());
+        assert!(!work.join("run").join("smart-app-control-off").exists());
+        assert!(!work.join("run").join("as-user").exists());
         assert!(work.join("run").join("detect.ps1").is_file());
         assert!(work.join("run").join("snapshot.ps1").is_file());
         let wsb = std::fs::read_to_string(&plan.wsb).unwrap();
         assert!(wsb.contains("<Networking>Disable</Networking>"));
+        assert!(wsb.contains("<MemoryInMB>8192</MemoryInMB>"));
         assert!(wsb.contains("work &amp; co"));
         assert_eq!(wsb.matches("<ReadOnly>true</ReadOnly>").count(), 2);
         assert!(wsb.contains("<LogonCommand>"));
@@ -1073,12 +1118,21 @@ mod tests {
             Some(&new_detect),
             &steps,
             &work,
-            false,
+            Machine {
+                networking: true,
+                memory_mb: 6144,
+                smart_app_control_off: true,
+            },
             Some((&old, Some(&old_detect))),
             false,
+            true,
         )
         .unwrap();
         assert!(work.join("previous").join(LAUNCHER).is_file());
+        assert!(work.join("run").join("smart-app-control-off").is_file());
+        assert!(work.join("run").join("as-user").is_file());
+        assert!(plan.config.contains("<MemoryInMB>6144</MemoryInMB>"));
+        assert!(plan.config.contains("<Networking>Default</Networking>"));
         assert!(work.join("run").join("detect-previous.ps1").is_file());
         assert!(
             plan.config
@@ -1096,8 +1150,9 @@ mod tests {
             None,
             &steps,
             &tmp.path().join("w2"),
-            false,
+            Machine::default(),
             None,
+            false,
             false,
         );
         assert!(e.is_err());

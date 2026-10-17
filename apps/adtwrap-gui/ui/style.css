@@ -276,6 +276,19 @@ table.list td { padding: 6px 8px; border-bottom: 1px solid var(--line); vertical
 .dest { margin-top: 14px; font: 12.5px/1.6 var(--font-mono); background: var(--surface-2); border: 1px solid var(--line); border-radius: var(--r); padding: 8px 12px; overflow-x: auto; white-space: pre; }
 .hint { color: var(--muted); font-size: 12.5px; flex: 1; }
 
+/* right-click menu */
+.menu-shade { position: fixed; inset: 0; z-index: 30; }
+.ctxmenu { position: fixed; z-index: 31; list-style: none; margin: 0; padding: 4px; min-width: 210px; max-width: 320px; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 10px 28px rgba(0,0,0,.22); font-size: 13px; }
+.ctxmenu li { position: relative; }
+.ctxmenu button { all: unset; box-sizing: border-box; display: flex; align-items: center; gap: 8px; width: 100%; padding: 6px 10px; border-radius: 5px; cursor: default; color: var(--fg); white-space: nowrap; }
+.ctxmenu button:hover:not([disabled]), .ctxmenu button:focus-visible { background: var(--accent-soft); outline: none; }
+.ctxmenu button[disabled] { color: var(--faint); }
+.ctxmenu .arrow { margin-left: auto; color: var(--faint); font-size: 10px; }
+.ctxmenu .sep { height: 1px; margin: 4px 6px; background: var(--line); }
+.ctxmenu.sub { position: absolute; top: -5px; left: 100%; display: none; }
+.ctxmenu.flip .ctxmenu.sub { left: auto; right: 100%; }
+.ctxmenu .has-sub:hover > .sub, .ctxmenu .has-sub:focus-within > .sub { display: block; }
+
 /* toast */
 .toast { position: fixed; right: max(16px, env(safe-area-inset-right, 0px)); bottom: calc(44px + env(safe-area-inset-bottom, 0px)); background: var(--fg); color: var(--bg); padding: 8px 14px; border-radius: var(--r); font-size: 13px; z-index: 20; }
 

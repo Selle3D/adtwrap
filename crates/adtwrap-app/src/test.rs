@@ -8,7 +8,8 @@ use adtwrap_core::ProjectDir;
 use adtwrap_gen::docs::{self, CheckResult, DocsInfo, TestRun};
 use adtwrap_runner::footprint::{self, Ignore};
 use adtwrap_runner::{Step, StepResult};
-use adtwrap_types::footprint::{DetectionSuggestion, Footprint, Verdict};
+use adtwrap_types::footprint::{DetectionSuggestion, Footprint, UninstallEntry, Verdict};
+use adtwrap_types::{DetectionRule, ParamValue, Project};
 use adtwrap_workspace::{Company, PackagePath, Settings};
 use serde::{Deserialize, Serialize};
 
@@ -295,9 +296,15 @@ impl Target {
             self.detect.as_deref(),
             steps,
             &work,
-            networking,
+            adtwrap_runner::Machine {
+                networking,
+                // Windows Sandbox does not start with less.
+                memory_mb: settings.sandbox.memory_mb.max(2048),
+                smart_app_control_off: settings.sandbox.smart_app_control_off,
+            },
             earlier.map(|(r, d)| (r.as_path(), d.as_deref())),
             footprint,
+            !self.pd.project.deployment.install_as.is_system(),
         )?;
         log(&format!(
             "adtwrap: sandbox files in {}",
@@ -336,13 +343,13 @@ pub(crate) struct Recording<'a> {
 }
 
 pub(crate) fn to_run(r: StepResult, rec: &Recording<'_>, log: Log<'_>) -> TestRun {
-    let (footprint, suggestions) = match rec
+    let (footprint, suggestions, uninstall_entries) = match rec
         .out
         .filter(|_| r.footprint)
         .and_then(|out| step_footprint(out, &r, rec.ignore))
     {
-        Some((f, s)) => (Some(f), s),
-        None => (None, Vec::new()),
+        Some((f, s, u)) => (Some(f), s, u),
+        None => (None, Vec::new(), Vec::new()),
     };
     let check = judge_check(&r, footprint.as_ref());
     if let Some(c) = &check {
@@ -382,6 +389,7 @@ pub(crate) fn to_run(r: StepResult, rec: &Recording<'_>, log: Log<'_>) -> TestRu
         check,
         screenshot,
         suggestions,
+        uninstall_entries,
     }
 }
 
@@ -458,13 +466,14 @@ pub fn test(
                 env,
                 log,
             )?;
-            // Dialogs need the sandbox desktop, and so does starting the app; a silent run
-            // does not.
+            // Dialogs need the sandbox desktop, and so do starting the app and a package that
+            // installs for the user (someone has to be signed in); a silent run does not.
             let show = opts
                 .steps
                 .iter()
                 .any(|s| !s.mode.eq_ignore_ascii_case("Silent"))
-                || opts.checks.iter().any(|c| c.needs_desktop());
+                || opts.checks.iter().any(|c| c.needs_desktop())
+                || !t.pd.project.deployment.install_as.is_system();
             let r = adtwrap_runner::run_sandbox(
                 &plan,
                 adtwrap_runner::SandboxOptions {
@@ -516,25 +525,203 @@ pub fn footprint_ignore(company: &Company, project: &adtwrap_types::Project) -> 
 /// An uninstall is judged against the machine before the first step: anything still there
 /// is left behind. A snapshot shows what differs from the start; other steps what they
 /// changed themselves.
-/// A first install of this version also suggests detection rules from what it added.
+/// A first install of this version also suggests detection rules from what it added, and
+/// names the Add/Remove Programs entries it made.
 fn step_footprint(
     out: &Path,
     r: &StepResult,
     ignore: &Ignore,
-) -> Option<(Footprint, Vec<DetectionSuggestion>)> {
+) -> Option<(Footprint, Vec<DetectionSuggestion>, Vec<UninstallEntry>)> {
     let judge = r.kind.eq_ignore_ascii_case("Uninstall");
     let since_start = judge || r.kind.eq_ignore_ascii_case("Snapshot");
     let (path, text) = adtwrap_runner::step_difference(out, r.number, since_start)?;
     let entries = footprint::parse(&text);
-    let mut fp = footprint::build(&entries, ignore, judge);
+    let ignore = with_log_dirs(out, ignore);
+    let mut fp = footprint::build(&entries, &ignore, judge);
     fp.file = path.display().to_string();
     let first_install = r.kind.eq_ignore_ascii_case("Install") && !r.previous && r.check.is_none();
-    let suggestions = if first_install {
-        footprint::suggest_detection(&entries)
+    let (suggestions, uninstall) = if first_install {
+        (
+            footprint::suggest_detection(&entries),
+            footprint::uninstall_entries(&entries),
+        )
     } else {
-        Vec::new()
+        (Vec::new(), Vec::new())
     };
-    Some((fp, suggestions))
+    Some((fp, suggestions, uninstall))
+}
+
+/// `ignore` and the folders the toolkit logs to in this run, which `run.ps1` reads from the
+/// package's own config.psd1 (a company template often moves them): its logs are not the
+/// package's footprint. A folder right below a drive or below ProgramData is too broad to
+/// leave out and stays counted.
+fn with_log_dirs(out: &Path, ignore: &Ignore) -> Ignore {
+    let mut ignore = ignore.clone();
+    if let Ok(text) = std::fs::read_to_string(out.join("log-dirs.txt")) {
+        for dir in text
+            .lines()
+            .map(|l| {
+                l.trim()
+                    .trim_start_matches('\u{feff}')
+                    .trim_end_matches('\\')
+            })
+            .filter(|d| d.split('\\').filter(|p| !p.is_empty()).count() >= 3)
+        {
+            ignore.add_pattern(&format!("file:{dir}\\*"));
+        }
+    }
+    ignore
+}
+
+/// The key a new package's detection rule waits for until a test install shows it.
+const PLACEHOLDER_KEY: &str = "<key written by the installer>";
+
+/// Uses what the last sandbox test found for the package: its uninstall entry as the
+/// detection rule (in place of the proposal's placeholder) and its display name for
+/// `Uninstall-ADTApplication` when the name from the installer would not find it. Saves the
+/// project when something changed; says what it did or why not.
+pub fn apply_test_findings(company: &Company, project_dir: &Path) -> Result<Vec<String>> {
+    let pd = ProjectDir::open(project_dir)?;
+    let runs = test_runs(&pd.root, company);
+    let Some(run) = runs.iter().rev().find(|r| !r.uninstall_entries.is_empty()) else {
+        return Ok(vec![
+            "No sandbox test has found an uninstall entry yet; test an install first".into(),
+        ]);
+    };
+    let mut project = pd.project.clone();
+    let notes = apply_findings(&mut project, &run.uninstall_entries, &run.when);
+    if project != pd.project {
+        crate::project::save_project(&pd.root, &project)?;
+    }
+    Ok(notes)
+}
+
+fn apply_findings(project: &mut Project, entries: &[UninstallEntry], when: &str) -> Vec<String> {
+    let app = alnum(&project.app.name);
+    let matching: Vec<&UninstallEntry> = entries
+        .iter()
+        .filter(|u| {
+            let name = alnum(&short_name(&u.display_name));
+            !app.is_empty()
+                && (alnum(&u.display_name).contains(&app)
+                    || (!name.is_empty() && app.contains(&name)))
+        })
+        .collect();
+    let entry = match (matching.as_slice(), entries) {
+        ([one], _) => *one,
+        ([], [only]) => only,
+        _ => {
+            let names: Vec<&str> = entries.iter().map(|u| u.display_name.as_str()).collect();
+            return vec![format!(
+                "The test found several uninstall entries ({}); pick the package's in the Detection step",
+                names.join(", ")
+            )];
+        }
+    };
+    let mut notes = Vec::new();
+    let found = if entry.display_name.contains(&entry.display_version) {
+        entry.display_name.clone()
+    } else {
+        format!("{} {}", entry.display_name, entry.display_version)
+    };
+
+    // Detection: the uninstall entry in place of the placeholder.
+    let rule = footprint::uninstall_rule(entry);
+    let placeholder = |r: &DetectionRule| matches!(r, DetectionRule::Registry { key, .. } if key.contains(PLACEHOLDER_KEY));
+    if project.detection.contains(&rule) {
+        notes.push(format!("Detection already looks for {found}"));
+    } else if let Some(i) = project.detection.iter().position(placeholder) {
+        project.detection[i] = rule;
+        project.detection.retain(|r| !placeholder(r));
+        notes.push(format!(
+            "Detection now looks for {found} (sandbox test {when})"
+        ));
+    } else if project.detection.is_empty() {
+        project.detection.push(rule);
+        notes.push(format!(
+            "Detection now looks for {found} (sandbox test {when})"
+        ));
+    } else {
+        notes.push(format!(
+            "Detection has rules of its own; the test suggests {found} in the Detection step"
+        ));
+    }
+
+    // Uninstall: a name Uninstall-ADTApplication finds the entry by.
+    let shown = alnum(&entry.display_name);
+    for action in project
+        .uninstall
+        .iter_mut()
+        .filter(|a| a.command.as_deref() == Some("Uninstall-ADTApplication"))
+    {
+        let Some(ParamValue::String(name)) = action.params.get("Name") else {
+            continue;
+        };
+        if shown.contains(&alnum(name)) {
+            notes.push(format!(
+                "The uninstall already finds \"{}\"",
+                entry.display_name
+            ));
+            continue;
+        }
+        let name = short_name(&entry.display_name);
+        notes.push(format!(
+            "The uninstall now looks for \"{name}\" (was \"{}\")",
+            match action.params.get("Name") {
+                Some(ParamValue::String(old)) => old.as_str(),
+                _ => "",
+            }
+        ));
+        action
+            .params
+            .insert("Name".into(), ParamValue::String(name));
+    }
+    notes
+}
+
+/// Letters and digits only, lower case: "7-Zip 25.01" and "7zip" compare alike.
+fn alnum(s: &str) -> String {
+    s.chars()
+        .filter(char::is_ascii_alphanumeric)
+        .collect::<String>()
+        .to_ascii_lowercase()
+}
+
+/// A display name without its version or edition: "WinSCP 6.5.6" → "WinSCP", "MakeMKV
+/// v1.18.4" → "MakeMKV", "7-Zip 25.01 (x64 edition)" → "7-Zip". `Uninstall-ADTApplication`
+/// matches on part of the name, so a later version is found as well.
+fn short_name(display_name: &str) -> String {
+    // The first word is the name whatever it starts with ("7-Zip", "1Password").
+    let words: Vec<&str> = display_name
+        .split_whitespace()
+        .enumerate()
+        .take_while(|(i, w)| {
+            let w = w.trim_start_matches(['v', 'V']);
+            *i == 0 || !(w.starts_with('(') || w.chars().next().is_some_and(|c| c.is_ascii_digit()))
+        })
+        .map(|(_, w)| w)
+        .collect();
+    if words.is_empty() {
+        display_name.trim().to_string()
+    } else {
+        words.join(" ")
+    }
+}
+
+/// The footprint of a difference file a sandbox wrote (`out\snap\<n>-step.tsv` and the
+/// like), after the built-in ignore list and, when given, a company's. With `judge`, as an
+/// uninstall is judged. For finding Windows noise the list does not cover yet.
+pub fn footprint_of_file(path: &Path, company: Option<&Company>, judge: bool) -> Result<Footprint> {
+    let text = std::fs::read_to_string(path).map_err(io(path))?;
+    let mut ignore = Ignore::builtin();
+    if let Some(c) = company
+        && let Ok(extra) = std::fs::read_to_string(c.meta_dir().join(FOOTPRINT_IGNORE))
+    {
+        ignore.add(&extra);
+    }
+    let mut fp = footprint::build(&footprint::parse(&text), &ignore, judge);
+    fp.file = path.display().to_string();
+    Ok(fp)
 }
 
 /// Adds a pattern to the company's footprint ignore list, unless it is there already.
@@ -707,6 +894,116 @@ fn refresh_report(pd: &ProjectDir, package: &PackagePath) -> Result<()> {
 mod tests {
     use super::*;
 
+    fn entry(key: &str, name: &str, version: &str) -> UninstallEntry {
+        UninstallEntry {
+            key: format!(r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{key}"),
+            display_name: name.into(),
+            display_version: version.into(),
+            uninstall_string: None,
+            quiet_uninstall_string: None,
+            msi: false,
+        }
+    }
+
+    /// What `adtwrap new` proposes for an EXE: a placeholder rule and the installer's name.
+    fn exe_project(name: &str) -> Project {
+        let mut p = Project::new(adtwrap_types::App::new("Vendor", name, "6.5.6"));
+        p.uninstall.push(
+            adtwrap_types::Action::command(
+                adtwrap_types::Phase::Main,
+                "Uninstall-ADTApplication",
+                "Uninstall",
+            )
+            .with("Name", "WinSCP Setup")
+            .with("ApplicationType", "EXE"),
+        );
+        p.detection.push(DetectionRule::Registry {
+            hive: "HKLM".into(),
+            key: format!(r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{PLACEHOLDER_KEY}"),
+            value: Some("DisplayVersion".into()),
+            check: adtwrap_types::RegistryCheck::Version(
+                adtwrap_types::VersionOp::GreaterThanOrEqual,
+            ),
+            data: Some("6.5.6".into()),
+            wow6432: false,
+        });
+        p
+    }
+
+    #[test]
+    fn findings_replace_the_placeholder_and_fix_the_uninstall_name() {
+        let mut p = exe_project("WinSCP");
+        let entries = [
+            entry(
+                "{VC-RUNTIME}",
+                "Microsoft Visual C++ 2015-2022 Redistributable (x64)",
+                "14.40",
+            ),
+            entry("winscp3_is1", "WinSCP 6.5.6", "6.5.6"),
+        ];
+        let notes = apply_findings(&mut p, &entries, "2026-10-18 01:00");
+        assert_eq!(p.detection.len(), 1);
+        match &p.detection[0] {
+            DetectionRule::Registry { key, data, .. } => {
+                assert!(key.ends_with(r"\Uninstall\winscp3_is1"), "{key}");
+                assert_eq!(data.as_deref(), Some("6.5.6"));
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(
+            p.uninstall[0].params.get("Name"),
+            Some(&ParamValue::String("WinSCP".into()))
+        );
+        assert_eq!(notes.len(), 2, "{notes:?}");
+
+        // Again: nothing more to do.
+        let again = p.clone();
+        apply_findings(&mut p, &entries, "later");
+        assert_eq!(p, again);
+    }
+
+    #[test]
+    fn several_entries_without_a_match_change_nothing() {
+        let mut p = exe_project("Meshmixer");
+        let before = p.clone();
+        let entries = [
+            entry("a", "Autodesk Something", "1"),
+            entry("b", "Runtime", "2"),
+        ];
+        let notes = apply_findings(&mut p, &entries, "now");
+        assert_eq!(p, before);
+        assert!(notes[0].contains("several uninstall entries"));
+    }
+
+    #[test]
+    fn the_toolkits_log_folders_are_not_the_package() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            tmp.path().join("log-dirs.txt"),
+            "\u{feff}C:\\WINDOWS\\Logs\\Software\r\nC:\\ProgramData\\Contoso\\Logs\r\nC:\\ProgramData\r\n",
+        )
+        .unwrap();
+        let ignore = with_log_dirs(tmp.path(), &Ignore::default());
+        let file = |item: &str| footprint::parse(&format!("+\tF\t{item}\t1|2\n"));
+        let kept = |item: &str| footprint::build(&file(item), &ignore, true).total;
+        assert_eq!(kept(r"C:\ProgramData\Contoso\Logs\App_Install.log"), 0);
+        // Too broad to leave out: ProgramData itself.
+        assert_eq!(kept(r"C:\ProgramData\Vendor\settings.ini"), 1);
+    }
+
+    #[test]
+    fn display_names_lose_their_version() {
+        assert_eq!(short_name("WinSCP 6.5.6"), "WinSCP");
+        assert_eq!(short_name("MakeMKV v1.18.4"), "MakeMKV");
+        assert_eq!(short_name("7-Zip 25.01 (x64 edition)"), "7-Zip");
+        assert_eq!(short_name("VLC media player"), "VLC media player");
+        assert_eq!(
+            short_name("Microsoft Visual Studio Code (User)"),
+            "Microsoft Visual Studio Code"
+        );
+        assert_eq!(short_name("1Password"), "1Password");
+    }
+
     #[test]
     fn runs_are_appended_and_reach_the_report() {
         let tmp = tempfile::tempdir().unwrap();
@@ -750,6 +1047,7 @@ mod tests {
             check: None,
             screenshot: None,
             suggestions: Vec::new(),
+            uninstall_entries: Vec::new(),
         };
         record(&p, std::slice::from_ref(&run)).unwrap();
         let left = "+\tF\tC:\\ProgramData\\Leftover\\x.txt\t1|2\n";

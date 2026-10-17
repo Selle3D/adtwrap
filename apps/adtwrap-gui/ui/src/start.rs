@@ -9,7 +9,8 @@ use serde_json::json;
 
 use crate::api;
 use crate::dto::{Entry, PackageView};
-use crate::state::{Modal, ctx, days_ago};
+use crate::menu::{self, Item};
+use crate::state::{Ctx, Modal, Step, ctx, days_ago};
 use crate::widgets::app_icon;
 
 /// Rows rendered at most while searching, so a broad query stays quick.
@@ -168,6 +169,14 @@ fn Tree() -> impl IntoView {
             let vopen = open_all || expanded.with(|e| e.contains(&vk));
             let napps = apps.len();
             let vk2 = vk.clone();
+            let vk3 = vk.clone();
+            let app_keys: Vec<String> = apps.keys().map(|ak| format!("{vk}/{ak}")).collect();
+            let first = apps
+                .values()
+                .next()
+                .and_then(|(_, v)| v.first())
+                .map(|e| (e.vendor.clone(), e.app.clone(), e.version.clone()));
+            let vendor_name = vendor.clone();
             let children = vopen.then(|| {
                 let mut kids = Vec::new();
                 for (ak, (app, versions)) in apps {
@@ -181,14 +190,26 @@ fn Tree() -> impl IntoView {
                     let mut vs = versions.clone();
                     vs.sort_by(|a, b| natural(&b.version, &a.version));
                     let n = vs.len();
+                    let latest = vs.first().map(|e| (e.vendor.clone(), e.app.clone(), e.version.clone()));
+                    let key3 = key.clone();
                     let leaves = aopen.then(|| {
                         vs.into_iter().map(|e| {
                             let id = (e.vendor.clone(), e.app.clone(), e.version.clone());
                             let is_sel = sel.as_ref() == Some(&id);
+                            let id2 = id.clone();
                             let dot = match e.status.as_str() { "built" => "dot ok", "warn" => "dot warn", _ => "dot" };
                             let title = e.built.clone().map(|b| format!("built {b}")).unwrap_or_else(|| "not built".into());
                             view! {
-                                <li><div class:sel=is_sel on:click=move |_| c.selected.set(Some(id.clone()))>
+                                <li><div class:sel=is_sel on:click=move |_| c.selected.set(Some(id.clone()))
+                                    on:contextmenu=move |ev| {
+                                        menu::claim(&ev);
+                                        c.selected.set(Some(id2.clone()));
+                                        let pos = menu::at(&ev);
+                                        let id = id2.clone();
+                                        spawn_local(async move {
+                                            if let Some(p) = package(c, id).await { menu::show_at(c, pos, version_menu(c, p)) }
+                                        });
+                                    }>
                                     <span class="tw"></span><span class="ver">{e.version.clone()}</span>
                                     <span class="vs" title=title><span class=dot></span></span>
                                 </div></li>
@@ -197,7 +218,15 @@ fn Tree() -> impl IntoView {
                     });
                     kids.push(view! {
                         <li>
-                            <div on:click=move |_| expanded.update(|s| { if !s.remove(&key2) { s.insert(key2.clone()); } })>
+                            <div on:click=move |_| expanded.update(|s| { if !s.remove(&key2) { s.insert(key2.clone()); } })
+                                on:contextmenu=move |ev| {
+                                    menu::claim(&ev);
+                                    let pos = menu::at(&ev);
+                                    let (Some(id), key) = (latest.clone(), key3.clone()) else { return };
+                                    spawn_local(async move {
+                                        if let Some(p) = package(c, id).await { menu::show_at(c, pos, app_menu(c, p, expanded, key, aopen)) }
+                                    });
+                                }>
                                 <span class="tw">{if aopen { "▾" } else { "▸" }}</span>{app}<span class="n">{n}</span>
                             </div>
                             {leaves.map(|l| view! { <ul>{l}</ul> })}
@@ -208,7 +237,16 @@ fn Tree() -> impl IntoView {
             });
             items.push(view! {
                 <li>
-                    <div on:click=move |_| expanded.update(|s| { if !s.remove(&vk2) { s.insert(vk2.clone()); } })>
+                    <div on:click=move |_| expanded.update(|s| { if !s.remove(&vk2) { s.insert(vk2.clone()); } })
+                        on:contextmenu=move |ev| {
+                            menu::claim(&ev);
+                            let pos = menu::at(&ev);
+                            let Some(id) = first.clone() else { return };
+                            let (name, vk, keys) = (vendor_name.clone(), vk3.clone(), app_keys.clone());
+                            spawn_local(async move {
+                                if let Some(p) = package(c, id).await { menu::show_at(c, pos, vendor_menu(c, p, name, expanded, vk, keys)) }
+                            });
+                        }>
                         <span class="tw">{if vopen { "▾" } else { "▸" }}</span><b>{vendor}</b><span class="n">{napps}</span>
                     </div>
                     {children.map(|ch| view! { <ul>{ch}</ul> })}
@@ -235,7 +273,21 @@ fn Tree() -> impl IntoView {
     };
 
     view! {
-        <aside class="tree">
+        <aside class="tree" on:contextmenu=move |ev| {
+            let editable = ev.target()
+                .and_then(|t| wasm_bindgen::JsCast::dyn_into::<web_sys::Element>(t).ok())
+                .is_some_and(|el| menu::editable(&el));
+            if editable { return }
+            let root = c.index.with_untracked(|i| i.as_ref().map(|i| i.root.clone()));
+            menu::show(&ev, vec![
+                Item::new("New package…", move || c.modal.set(Modal::NewPackage { installer: None, vendor: None })),
+                Item::new("Rescan", move || c.load_index(true)),
+                match root {
+                    Some(r) => Item::new("Open company folder", explorer(c, r)),
+                    None => Item::off("Open company folder"),
+                },
+            ]);
+        }>
             <h3>"Packages"</h3>
             <div class="root">{move || c.index.with(|i| i.as_ref().map(|i| i.root.clone()))}</div>
             <div class="tree-tools">
@@ -254,6 +306,169 @@ fn Tree() -> impl IntoView {
             <ul>{rows}</ul>
         </aside>
     }
+}
+
+/// The package view of one version, for a menu; a failure is said.
+async fn package(c: Ctx, (vendor, app, version): (String, String, String)) -> Option<PackageView> {
+    match api::call::<PackageView>(
+        "package",
+        json!({ "vendor": vendor, "app": app, "version": version }),
+    )
+    .await
+    {
+        Ok(p) => Some(p),
+        Err(e) => {
+            c.say(e);
+            None
+        }
+    }
+}
+
+/// The folder holding `path`.
+fn parent(path: &str) -> String {
+    path.rsplit_once('\\').map_or(path, |(p, _)| p).to_string()
+}
+
+fn explorer(c: Ctx, path: String) -> impl Fn() + Send + Sync + 'static {
+    move || {
+        let p = path.clone();
+        spawn_local(async move {
+            if let Err(e) = api::run("show_in_explorer", json!({ "path": p })).await {
+                c.say(e)
+            }
+        });
+    }
+}
+
+fn version_menu(c: Ctx, p: PackageView) -> Vec<Item> {
+    let pd = p.project_dir.clone();
+    let locked = p.lock.is_some() && !p.lock_is_mine;
+    let has = |f: &str| p.documentation.iter().any(|d| d.eq_ignore_ascii_case(f));
+    let doc = |f: &str| format!("{}\\{f}", p.documentation_dir);
+    let name = format!("{} {} {}", p.entry.vendor, p.entry.app, p.entry.version);
+    let dir = p.dir.clone();
+    vec![
+        Item::new("Open package", {
+            let d = pd.clone();
+            move || c.open_package(d.clone(), "normal")
+        }),
+        Item::new("Open read-only", {
+            let d = pd.clone();
+            move || c.open_package(d.clone(), "readonly")
+        }),
+        Item::new("New version from this…", {
+            let (d, v) = (pd.clone(), p.entry.version.clone());
+            move || {
+                c.modal.set(Modal::NewVersion {
+                    project_dir: d.clone(),
+                    from: v.clone(),
+                })
+            }
+        }),
+        Item::Line,
+        Item::when(!locked, "Build", {
+            let d = pd.clone();
+            move || c.open_package_then(d.clone(), "normal", |c| c.build())
+        }),
+        Item::new("Test in Windows Sandbox…", {
+            let d = pd.clone();
+            move || c.open_package_then(d.clone(), "normal", |c| c.step.set(Step::Build))
+        }),
+        Item::Line,
+        Item::sub(
+            "Show in Explorer",
+            vec![
+                Item::new("Package folder", explorer(c, p.dir.clone())),
+                Item::new("Project", explorer(c, pd.clone())),
+                Item::when(
+                    !p.release.is_empty(),
+                    "Release",
+                    explorer(c, format!("{}\\Release", p.dir)),
+                ),
+                Item::new("Documentation", explorer(c, p.documentation_dir.clone())),
+            ],
+        ),
+        Item::when(has("NOTES.md"), "Open NOTES.md", {
+            let f = doc("NOTES.md");
+            move || c.modal.set(Modal::Doc(f.clone()))
+        }),
+        Item::when(has("PACKAGING-REPORT.md"), "Open packaging report", {
+            let f = doc("PACKAGING-REPORT.md");
+            move || c.modal.set(Modal::Doc(f.clone()))
+        }),
+        Item::Line,
+        Item::new("Copy path", move || menu::copy(dir.clone())),
+        Item::new("Copy name", move || menu::copy(name.clone())),
+    ]
+}
+
+/// `p` is the app's latest version.
+fn app_menu(
+    c: Ctx,
+    p: PackageView,
+    expanded: RwSignal<HashSet<String>>,
+    key: String,
+    open: bool,
+) -> Vec<Item> {
+    vec![
+        Item::new(
+            format!("New version of {} {}…", p.entry.app, p.entry.version),
+            {
+                let (d, v) = (p.project_dir.clone(), p.entry.version.clone());
+                move || {
+                    c.modal.set(Modal::NewVersion {
+                        project_dir: d.clone(),
+                        from: v.clone(),
+                    })
+                }
+            },
+        ),
+        Item::new("Show in Explorer", explorer(c, parent(&p.dir))),
+        Item::Line,
+        Item::new(if open { "Collapse" } else { "Expand" }, move || {
+            expanded.update(|s| {
+                if !s.remove(&key) {
+                    s.insert(key.clone());
+                }
+            })
+        }),
+    ]
+}
+
+/// `p` is any version of the vendor's, for its folder.
+fn vendor_menu(
+    c: Ctx,
+    p: PackageView,
+    vendor: String,
+    expanded: RwSignal<HashSet<String>>,
+    vk: String,
+    app_keys: Vec<String>,
+) -> Vec<Item> {
+    let (vk2, keys2) = (vk.clone(), app_keys.clone());
+    vec![
+        Item::new(format!("New package for {vendor}…"), move || {
+            c.modal.set(Modal::NewPackage {
+                installer: None,
+                vendor: Some(vendor.clone()),
+            })
+        }),
+        Item::new("Show in Explorer", explorer(c, parent(&parent(&p.dir)))),
+        Item::Line,
+        Item::new("Expand all", move || {
+            expanded.update(|s| {
+                s.insert(vk.clone());
+                s.extend(app_keys.iter().cloned());
+            })
+        }),
+        Item::new("Collapse all", move || {
+            expanded.update(|s| {
+                s.remove(&vk2);
+                for k in &keys2 {
+                    s.remove(k);
+                }
+            })
+        }),
+    ]
 }
 
 /// Compares versions number by number, so 10.2 sorts after 9.14.

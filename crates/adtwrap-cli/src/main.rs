@@ -27,6 +27,10 @@ struct Cli {
     #[arg(long, short = 'c', global = true)]
     company: Option<String>,
 
+    /// Memory for Windows Sandbox in MB, instead of the one in settings (default 8192).
+    #[arg(long, global = true, value_name = "MB")]
+    sandbox_memory: Option<u32>,
+
     #[command(subcommand)]
     command: Command,
 }
@@ -107,6 +111,10 @@ enum Command {
         /// Sandbox only: scenarios to check as well, e.g. --check reinstall,launch.
         #[arg(long, value_enum, value_delimiter = ',')]
         check: Vec<CheckArg>,
+        /// Sandbox only: use what the install showed: its uninstall entry as the detection
+        /// rule in place of the proposal's placeholder, and its name for the uninstall.
+        #[arg(long)]
+        apply_findings: bool,
     },
     /// Start a new version of a package from the previous one.
     NewVersion {
@@ -126,12 +134,24 @@ enum Command {
         /// Only entries whose vendor, app or version contains this.
         filter: Option<String>,
     },
-    /// The PSADT command catalog.
     /// Work step by step in one Windows Sandbox that stays open between steps.
     #[command(subcommand)]
     Sandbox(SandboxCmd),
+    /// The PSADT command catalog.
     #[command(subcommand)]
     Catalog(CatalogCmd),
+    /// What a sandbox difference file (out\snap\*.tsv, or one from
+    /// tools\Measure-SandboxNoise.ps1) shows after the ignore lists: everything left is
+    /// either the package's or Windows noise not ignored yet.
+    Footprint {
+        file: PathBuf,
+        /// Judge it as an uninstall: anything left is left behind.
+        #[arg(long)]
+        judge: bool,
+        /// Only the built-in ignore list, not the company's.
+        #[arg(long)]
+        builtin: bool,
+    },
     /// PSAppDeployToolkit versions available locally.
     Psadt,
     /// Turn deployment tools on or off.
@@ -270,6 +290,12 @@ fn run(cli: Cli) -> Result<ExitCode> {
         .clone()
         .unwrap_or_else(adtwrap_workspace::app_data);
     let mut settings = Settings::load(&settings_dir)?;
+    // Not for company commands: they save the settings, and the flag is for this run only.
+    if let Some(mb) = cli.sandbox_memory
+        && !matches!(cli.command, Command::Company(_))
+    {
+        settings.sandbox.memory_mb = mb;
+    }
     let env = Env::current();
 
     match cli.command {
@@ -336,6 +362,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             previous,
             no_footprint,
             check,
+            apply_findings,
         } => {
             let company = pick_company(&settings, cli.company.as_deref(), Some(&project))?;
             let steps = steps
@@ -387,6 +414,12 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 if let Some(fp) = &r.footprint {
                     print_footprint(fp);
                     left_behind |= fp.verdict == Verdict::LeftBehind;
+                }
+            }
+            if apply_findings {
+                let dir = adtwrap_core::ProjectDir::open(&project)?.root;
+                for note in adtwrap_app::apply_test_findings(&company, &dir)? {
+                    println!("findings: {note}");
                 }
             }
             if failed_checks > 0 {
@@ -523,6 +556,26 @@ fn run(cli: Cli) -> Result<ExitCode> {
                         println!("  -{:<32} {}{set}{req}", p.name, p.ty);
                     }
                 }
+            }
+        }
+        Command::Footprint {
+            file,
+            judge,
+            builtin,
+        } => {
+            let company = if builtin {
+                None
+            } else {
+                settings
+                    .active()
+                    .map(|c| Company::open(&c.name, &c.root))
+                    .transpose()?
+            };
+            let fp = adtwrap_app::footprint_of_file(&file, company.as_ref(), judge)?;
+            println!("{} ignored", fp.ignored);
+            print_footprint(&fp);
+            if fp.verdict == Verdict::LeftBehind {
+                return Ok(ExitCode::FAILURE);
             }
         }
         Command::Psadt => {

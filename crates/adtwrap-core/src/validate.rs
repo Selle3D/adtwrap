@@ -5,7 +5,8 @@ use std::path::Path;
 
 use adtwrap_catalog::validate_action;
 use adtwrap_types::{
-    Catalog, DeploymentKind, DetectionRule, Diagnostic, FileCheck, ParamValue, Project, UpgradeRule,
+    Catalog, DeploymentKind, DetectionRule, Diagnostic, FileCheck, InstallAs, ParamValue, Project,
+    UpgradeRule,
 };
 
 /// Parameters whose value names a file the package should carry.
@@ -34,6 +35,13 @@ pub fn validate(
         out.push(Diagnostic::warning(
             "app.icon",
             format!("`{icon}` does not exist in the project"),
+        ));
+    }
+
+    if project.deployment.install_as == InstallAs::User && project.deployment.require_admin {
+        out.push(Diagnostic::warning(
+            "deployment.require_admin",
+            "a package that installs for the user runs without administrator rights; turn Require administrator off",
         ));
     }
 
@@ -174,6 +182,11 @@ fn validate_detection(project: &Project, out: &mut Vec<Diagnostic>) {
             DetectionRule::Registry { key, .. } => {
                 if key.trim().is_empty() {
                     out.push(Diagnostic::warning(&at, "the registry key is empty"));
+                } else if key.contains('<') {
+                    out.push(Diagnostic::warning(
+                        &at,
+                        "the key is still the proposal's placeholder; test an install in Windows Sandbox and use what it found (Detection step)",
+                    ));
                 }
             }
             DetectionRule::File {

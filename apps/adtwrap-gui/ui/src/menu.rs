@@ -1,0 +1,292 @@
+//! The window's own right-click menu, in place of WebView2's: that one offers Back, Reload
+//! (which throws away unsaved changes), Save as and Print. Text fields and the script editor
+//! keep the browser's menu for cut, copy and paste.
+
+use std::sync::Arc;
+
+use leptos::ev;
+use leptos::prelude::*;
+use wasm_bindgen::JsCast;
+use web_sys::{Element, HtmlElement, MouseEvent};
+
+use crate::state::{Ctx, ctx};
+
+type Action = Arc<dyn Fn() + Send + Sync>;
+
+#[derive(Clone)]
+pub enum Item {
+    Do {
+        label: String,
+        action: Option<Action>,
+    },
+    Sub {
+        label: String,
+        items: Vec<Item>,
+    },
+    Line,
+}
+
+impl Item {
+    pub fn new(label: impl Into<String>, action: impl Fn() + Send + Sync + 'static) -> Self {
+        Self::Do {
+            label: label.into(),
+            action: Some(Arc::new(action)),
+        }
+    }
+
+    /// Shown, but not available here.
+    pub fn off(label: impl Into<String>) -> Self {
+        Self::Do {
+            label: label.into(),
+            action: None,
+        }
+    }
+
+    pub fn when(
+        on: bool,
+        label: impl Into<String>,
+        action: impl Fn() + Send + Sync + 'static,
+    ) -> Self {
+        if on {
+            Self::new(label, action)
+        } else {
+            Self::off(label)
+        }
+    }
+
+    pub fn sub(label: impl Into<String>, items: Vec<Item>) -> Self {
+        Self::Sub {
+            label: label.into(),
+            items,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct Menu {
+    x: f64,
+    y: f64,
+    items: Vec<Item>,
+}
+
+/// Where a right-click happened, for a menu shown once something has been fetched (with
+/// [`show_at`], which takes the `Ctx`: after an `.await` there is no context to look up).
+pub fn at(ev: &MouseEvent) -> (f64, f64) {
+    (f64::from(ev.client_x()), f64::from(ev.client_y()))
+}
+
+/// Shows `items` where `ev` happened, instead of the browser's menu and any menu of an
+/// element around it.
+pub fn show(ev: &MouseEvent, items: Vec<Item>) {
+    claim(ev);
+    show_at(ctx(), at(ev), items);
+}
+
+/// Takes a right-click for this element: no browser menu, no menu of an element around it.
+pub fn claim(ev: &MouseEvent) {
+    ev.prevent_default();
+    ev.stop_propagation();
+}
+
+pub fn show_at(c: Ctx, (x, y): (f64, f64), items: Vec<Item>) {
+    c.menu.set(Some(Menu { x, y, items }));
+}
+
+pub fn copy(text: String) {
+    if let Some(w) = web_sys::window() {
+        let _ = w.navigator().clipboard().write_text(&text);
+    }
+}
+
+fn close() {
+    ctx().menu.set(None);
+}
+
+/// Text fields, lists and the script editor keep the browser's menu.
+pub fn editable(el: &Element) -> bool {
+    el.closest(
+        "input, textarea, select, [contenteditable='true'], [contenteditable=''], .monaco-editor",
+    )
+    .ok()
+    .flatten()
+    .is_some()
+}
+
+#[component]
+pub fn ContextMenu() -> impl IntoView {
+    let c = ctx();
+    // Elements with a menu of their own claim the click; everywhere else the browser's menu
+    // is replaced, by Copy for a log, by nothing otherwise.
+    // The menu lives as long as the window, so the listeners are never removed.
+    let _ = window_event_listener(ev::contextmenu, move |e| {
+        if e.default_prevented() {
+            return;
+        }
+        let Some(el) = e.target().and_then(|t| t.dyn_into::<Element>().ok()) else {
+            return;
+        };
+        if editable(&el) {
+            c.menu.set(None);
+            return;
+        }
+        e.prevent_default();
+        match el.closest(".log").ok().flatten() {
+            Some(log) => {
+                let line = el
+                    .closest(".log > *")
+                    .ok()
+                    .flatten()
+                    .and_then(|l| l.text_content());
+                let all = log
+                    .dyn_into::<HtmlElement>()
+                    .map(|l| l.inner_text())
+                    .unwrap_or_default();
+                show_at(
+                    c,
+                    at(&e),
+                    vec![
+                        match line {
+                            Some(l) => Item::new("Copy line", move || copy(l.clone())),
+                            None => Item::off("Copy line"),
+                        },
+                        Item::new("Copy log", move || copy(all.clone())),
+                    ],
+                );
+            }
+            None => c.menu.set(None),
+        }
+    });
+    // Reload and Print would leave the window or lose unsaved changes.
+    let _ = window_event_listener(ev::keydown, move |e| {
+        let key = e.key();
+        let ctrl = e.ctrl_key() || e.meta_key();
+        if key == "F5" || (ctrl && matches!(key.as_str(), "r" | "R" | "p" | "P")) {
+            e.prevent_default();
+        }
+        if key == "Escape" && c.menu.with_untracked(Option::is_some) {
+            e.prevent_default();
+            c.menu.set(None);
+        }
+    });
+    move || c.menu.get().map(|m| view! { <MenuList menu=m /> })
+}
+
+#[component]
+fn MenuList(menu: Menu) -> impl IntoView {
+    let list = NodeRef::<leptos::html::Ul>::new();
+    let (w, h) = web_sys::window()
+        .map(|w| {
+            let n = |v: Result<wasm_bindgen::JsValue, _>| {
+                v.ok().and_then(|v| v.as_f64()).unwrap_or(1000.0)
+            };
+            (n(w.inner_width()), n(w.inner_height()))
+        })
+        .unwrap_or((1000.0, 800.0));
+    // Kept inside the window; a submenu opens to the left when there is no room on the right.
+    let rows = menu.items.len() as f64;
+    let left = menu.x.min(w - 250.0).max(4.0);
+    let top = menu.y.min(h - rows * 30.0 - 12.0).max(4.0);
+    let flip = left > w - 500.0;
+    list.on_load(|ul| {
+        if let Some(first) = ul.query_selector("button:not([disabled])").ok().flatten() {
+            let _ = first.unchecked_into::<HtmlElement>().focus();
+        }
+    });
+    view! {
+        <div class="menu-shade" on:mousedown=|_| close() on:wheel=|_| close()
+            on:contextmenu=|e| { e.prevent_default(); close() }></div>
+        <ul class="ctxmenu" class:flip=flip role="menu" node_ref=list on:keydown=keys
+            style=format!("left:{left}px;top:{top}px")>
+            {render(menu.items)}
+        </ul>
+    }
+}
+
+fn render(items: Vec<Item>) -> AnyView {
+    items
+        .into_iter()
+        .map(|item| match item {
+            Item::Do { label, action } => {
+                let off = action.is_none();
+                view! {
+                    <li role="none"><button type="button" role="menuitem" disabled=off
+                        on:click=move |_| { close(); if let Some(a) = &action { a() } }>{label}</button></li>
+                }
+                .into_any()
+            }
+            Item::Sub { label, items } => view! {
+                <li role="none" class="has-sub">
+                    <button type="button" role="menuitem" aria-haspopup="menu">{label}<span class="arrow">"▸"</span></button>
+                    <ul class="ctxmenu sub" role="menu">{render(items)}</ul>
+                </li>
+            }
+            .into_any(),
+            Item::Line => view! { <li role="separator" class="sep"></li> }.into_any(),
+        })
+        .collect_view()
+        .into_any()
+}
+
+/// Arrow keys move through the items of the list in focus, Right and Left into and out of
+/// a submenu; Enter and Space are the buttons' own.
+fn keys(e: ev::KeyboardEvent) {
+    let Some(active) = web_sys::window()
+        .and_then(|w| w.document())
+        .and_then(|d| d.active_element())
+    else {
+        return;
+    };
+    let Some(li) = active.parent_element() else {
+        return;
+    };
+    let Some(ul) = li.parent_element() else {
+        return;
+    };
+    let focus = |el: Option<Element>| {
+        if let Some(el) = el {
+            let _ = el.unchecked_into::<HtmlElement>().focus();
+        }
+    };
+    let buttons = |ul: &Element| -> Vec<Element> {
+        let list = ul
+            .query_selector_all(":scope > li > button:not([disabled])")
+            .ok();
+        list.map(|l| {
+            (0..l.length())
+                .filter_map(|i| l.item(i)?.dyn_into().ok())
+                .collect()
+        })
+        .unwrap_or_default()
+    };
+    match e.key().as_str() {
+        "ArrowDown" | "ArrowUp" => {
+            e.prevent_default();
+            let all = buttons(&ul);
+            if all.is_empty() {
+                return;
+            }
+            let i = all.iter().position(|b| *b == active).unwrap_or(0);
+            let n = all.len();
+            let next = if e.key() == "ArrowDown" {
+                (i + 1) % n
+            } else {
+                (i + n - 1) % n
+            };
+            focus(all.get(next).cloned());
+        }
+        "ArrowRight" => {
+            if let Some(sub) = li.query_selector(":scope > ul").ok().flatten() {
+                e.prevent_default();
+                focus(buttons(&sub).first().cloned());
+            }
+        }
+        "ArrowLeft" if ul.class_list().contains("sub") => {
+            e.prevent_default();
+            focus(
+                ul.parent_element()
+                    .and_then(|p| p.query_selector(":scope > button").ok().flatten()),
+            );
+        }
+        _ => {}
+    }
+}

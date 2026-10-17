@@ -76,6 +76,9 @@ pub struct TestRun {
     /// Detection rules suggested by what a first install added.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub suggestions: Vec<adtwrap_types::footprint::DetectionSuggestion>,
+    /// The entries a first install added to Add/Remove Programs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub uninstall_entries: Vec<adtwrap_types::footprint::UninstallEntry>,
 }
 
 /// The outcome of a test step's check.

@@ -18,6 +18,7 @@ pub struct Settings {
     pub paths: Paths,
     pub psadt: PsadtSettings,
     pub appearance: Appearance,
+    pub sandbox: SandboxSettings,
     pub package_pattern: String,
 }
 
@@ -113,6 +114,26 @@ impl Default for Appearance {
     }
 }
 
+/// The Windows Sandbox machine that test runs use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SandboxSettings {
+    /// Memory in MB; Windows Sandbox gives 4096 unless told otherwise.
+    pub memory_mb: u32,
+    /// Turn Smart App Control off inside the sandbox, as on most managed computers. With it
+    /// on, every unsigned MSI waits about two minutes for a cloud answer.
+    pub smart_app_control_off: bool,
+}
+
+impl Default for SandboxSettings {
+    fn default() -> Self {
+        Self {
+            memory_mb: 8192,
+            smart_app_control_off: false,
+        }
+    }
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -122,6 +143,7 @@ impl Default for Settings {
             paths: Paths::default(),
             psadt: PsadtSettings::default(),
             appearance: Appearance::default(),
+            sandbox: SandboxSettings::default(),
             package_pattern: "{vendor}_{name}_{version}_{arch}_{lang}_{rev}".into(),
         }
     }

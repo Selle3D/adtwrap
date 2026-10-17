@@ -28,8 +28,9 @@ pub use session::{
     session_status, session_step, session_update_package,
 };
 pub use test::{
-    Check, FOOTPRINT_IGNORE, Place, TestOptions, built_versions, footprint_ignore,
-    footprint_summary, ignore_for_company, rejudge_tests, test, test_runs,
+    Check, FOOTPRINT_IGNORE, Place, TestOptions, apply_test_findings, built_versions,
+    footprint_ignore, footprint_of_file, footprint_summary, ignore_for_company, rejudge_tests,
+    test, test_runs,
 };
 
 #[derive(Debug, thiserror::Error)]

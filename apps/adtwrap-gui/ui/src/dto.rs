@@ -31,6 +31,7 @@ pub struct Settings {
     pub paths: Paths,
     pub psadt: Psadt,
     pub appearance: Appearance,
+    pub sandbox: SandboxSettings,
     pub package_pattern: String,
 }
 
@@ -61,6 +62,13 @@ pub struct Psadt {
     pub source: String,
     pub default_version: String,
     pub check_for_updates: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default)]
+pub struct SandboxSettings {
+    pub memory_mb: u32,
+    pub smart_app_control_off: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
@@ -255,6 +263,8 @@ pub struct TestRun {
     pub screenshot: Option<String>,
     #[serde(default)]
     pub suggestions: Vec<adtwrap_types::footprint::DetectionSuggestion>,
+    #[serde(default)]
+    pub uninstall_entries: Vec<adtwrap_types::footprint::UninstallEntry>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]

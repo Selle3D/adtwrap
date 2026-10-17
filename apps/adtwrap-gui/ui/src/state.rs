@@ -80,8 +80,11 @@ impl Step {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Modal {
     None,
-    /// The installer that was dropped or picked, if any.
-    NewPackage(Option<String>),
+    /// The installer that was dropped or picked, and a vendor to start from.
+    NewPackage {
+        installer: Option<String>,
+        vendor: Option<String>,
+    },
     NewVersion {
         project_dir: String,
         from: String,
@@ -120,6 +123,7 @@ pub struct Ctx {
     pub build_note: RwSignal<String>,
     pub test_log: RwSignal<Vec<String>>,
     pub publish_log: RwSignal<Vec<String>>,
+    pub menu: RwSignal<Option<crate::menu::Menu>>,
     generation: StoredValue<u64>,
     toast_gen: StoredValue<u64>,
 }
@@ -152,6 +156,7 @@ impl Ctx {
             build_note: RwSignal::new(String::new()),
             test_log: RwSignal::new(Vec::new()),
             publish_log: RwSignal::new(Vec::new()),
+            menu: RwSignal::new(None),
             generation: StoredValue::new(0),
             toast_gen: StoredValue::new(0),
         }
@@ -310,6 +315,16 @@ impl Ctx {
     }
 
     pub fn open_package(self, project_dir: String, mode: &'static str) {
+        self.open_package_then(project_dir, mode, |_| {});
+    }
+
+    /// Opens a package, then does `then` with it open (build it, go to a step).
+    pub fn open_package_then(
+        self,
+        project_dir: String,
+        mode: &'static str,
+        then: impl FnOnce(Ctx) + 'static,
+    ) {
         spawn_local(async move {
             match api::call::<OpenView>(
                 "open_project",
@@ -337,9 +352,20 @@ impl Ctx {
                     self.step.set(Step::General);
                     self.view.set(View::Editor);
                     self.refresh_preview().await;
+                    then(self);
                 }
                 Err(e) => self.say(e),
             }
+        });
+    }
+
+    /// Saves, then says how many errors and warnings the package has.
+    pub fn validate(self) {
+        self.view.set(View::Editor);
+        spawn_local(async move {
+            self.save_now().await;
+            let (e, w) = self.counts();
+            self.say(format!("{e} error(s), {w} warning(s)"));
         });
     }
 

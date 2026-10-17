@@ -19,6 +19,11 @@ file:C:\ProgramData\Microsoft\Windows\CapabilityAccessManager\*
 file:C:\ProgramData\Microsoft\Crypto\*
 file:C:\ProgramData\Microsoft\Search\*
 file:C:\ProgramData\Microsoft\SmsRouter\*
+file:C:\ProgramData\Microsoft\Windows\ClipSVC\*
+file:C:\ProgramData\Microsoft\Windows\OneSettings\*
+# PSAppDeployToolkit's own logs when it runs without administrator rights (a package that
+# installs for the user); as administrator it logs under C:\Windows, which is not recorded.
+file:C:\ProgramData\Logs\Software\*
 file:C:\Program Files (x86)\Microsoft\EdgeUpdate\*
 file:C:\ProgramData\USOPrivate\*
 file:C:\ProgramData\USOShared\*
@@ -86,6 +91,40 @@ registry:HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\*
 registry:HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\whesvc\*
 registry:HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\WINEVT\*
 registry:HKLM\SOFTWARE\Microsoft\Windows\Windows Error Reporting\*
+# Measured with tools\Measure-SandboxNoise.ps1 in an empty sandbox (2026-10, Windows 11
+# 26100), with and without network and desktop: the graphics adapter, Group Policy,
+# licensing, device management, time sync and Windows's own online settings.
+registry:HKLM\SOFTWARE\Microsoft\DirectX\*
+registry:HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Group Policy\ServiceInstances\*
+registry:HKLM\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Group Policy\ServiceInstances\*
+registry:HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Wosc\*
+registry:HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\OneSettings\*
+registry:HKLM\SOFTWARE\Microsoft\MdmCommon\*
+registry:HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ClipSVC\*
+registry:HKLM\SYSTEM\CurrentControlSet\Services\TPM\WMI\*
+registry:HKLM\SYSTEM\CurrentControlSet\Services\W32Time\SecureTimeLimits\*
+registry:HKLM\SYSTEM\CurrentControlSet\Services\LicenseManager\State\*
+registry:HKLM\SYSTEM\CurrentControlSet\Services\DsmSvc\State\*
+registry:HKLM\SYSTEM\CurrentControlSet\Services\NcbService\NCBKapiNlmCache\*
+# Seen while installers ran (Git, WinSCP, Node.js, 2026-10): Start menu bookkeeping in the
+# 32-bit view, and the empty key Windows makes when something first asks about NFS.
+registry:HKLM\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Explorer\StartPage\*
+registry:HKLM\SOFTWARE\Microsoft\ServicesForNFS
+# Seen when a package installs for the user (VS Code, 2026-10): the 32-bit view of what is
+# ignored above, and the signed-in user's own stores (contacts and calendar sync, the
+# certificate store, Restart Manager's sessions).
+registry:HKLM\SOFTWARE\WOW6432Node\Microsoft\Wbem\*
+registry:HKLM\SOFTWARE\WOW6432Node\Microsoft\Windows Search\*
+registry:HKLM\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Explorer|GlobalAssocChangedCounter
+registry:HKU\*\Software\Microsoft\Pim\*
+registry:HKU\*\Software\Microsoft\Poom\*
+registry:HKU\*\Software\Microsoft\Unified Store\*
+registry:HKU\*\Software\Microsoft\Unistore\*
+registry:HKU\*\Software\Microsoft\UserData\*
+registry:HKU\*\Software\Microsoft\SystemCertificates\*
+registry:HKU\*\Software\Policies\Microsoft\SystemCertificates\*
+registry:HKU\*\Software\Microsoft\RestartManager\*
+file:C:\Users\*\AppData\Local\Comms\*
 # Windows Installer's own bookkeeping folders, created empty on first use; a product left
 # registered below them is not ignored.
 registry:HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Installer\UserData
@@ -104,7 +143,9 @@ registry:HKLM\SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\Firewall
 registry:HKLM\SYSTEM\CurrentControlSet\Services\Tcpip\*
 registry:HKLM\SYSTEM\CurrentControlSet\Services\WinDefend\*
 
-# User registry: Explorer and shell state, caches
+# User registry: Explorer and shell state, caches. Explorer\* is broad: at logon Windows
+# fills FileExts\<ext>\OpenWithProgids for its own file types. An installer running as
+# SYSTEM does not write there, so per-user file associations a package leaves are not seen.
 registry:HKU\*\Software\Microsoft\Windows\CurrentVersion\Explorer\*
 registry:HKU\*\Software\Microsoft\Windows\CurrentVersion\CloudStore\*
 registry:HKU\*\Software\Microsoft\Windows\CurrentVersion\Search\*
@@ -126,6 +167,10 @@ registry:HKU\*\Software\Microsoft\Windows\CurrentVersion\UFH\*
 registry:HKU\*\Software\Classes\NotificationData\*
 registry:HKU\*_Classes\NotificationData\*
 registry:HKU\*\System\GameConfigStore\*
+registry:HKU\*\Software\Microsoft\Windows\CurrentVersion\GamingConfiguration\*
+registry:HKU\*\Software\Microsoft\Windows\CurrentVersion\StorageSense\*
+registry:HKU\*\Software\Microsoft\Windows\CurrentVersion\IrisService\*
+registry:HKU\*\Software\Microsoft\Windows\CurrentVersion\PushNotifications\*
 
 # Services, tasks
 service:BITS

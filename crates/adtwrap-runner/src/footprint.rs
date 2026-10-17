@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, HashSet};
 
 use adtwrap_types::footprint::{
-    Category, Change, DetectionSuggestion, Footprint, FootprintLine, Verdict,
+    Category, Change, DetectionSuggestion, Footprint, FootprintLine, UninstallEntry, Verdict,
 };
 use adtwrap_types::{DetectionRule, FileCheck, RegistryCheck, VersionOp};
 
@@ -222,11 +222,13 @@ fn registry_key(item: &str) -> &str {
     item.split_once('|').map_or(item, |(k, _)| k)
 }
 
-/// New COM classes holding nothing but an `AppID` value: Windows registers these for its
-/// own services as they start, under GUIDs that differ from one sandbox to the next. A class
-/// an installer registers has a server (`InprocServer32`, `LocalServer32`) as well.
+/// COM classes added or removed whole that hold nothing but an `AppID` value: Windows
+/// registers these for its own services as they start and drops them as they stop, under
+/// GUIDs that differ from one sandbox to the next. A class an installer registers has a
+/// server (`InprocServer32`, `LocalServer32`) as well.
 fn windows_com_classes(entries: &[Entry]) -> HashSet<String> {
     let mut values: BTreeMap<String, Vec<&str>> = BTreeMap::new();
+    let mut changes: BTreeMap<String, Change> = BTreeMap::new();
     for e in entries.iter().filter(|e| e.kind == 'R') {
         let lower = e.item.to_ascii_lowercase();
         let key = registry_key(&lower);
@@ -238,7 +240,8 @@ fn windows_com_classes(entries: &[Entry]) -> HashSet<String> {
         };
         let rest = &lower[class.len()..];
         let list = values.entry(class.to_string()).or_default();
-        if e.change != Change::Added {
+        let whole = *changes.entry(class.to_string()).or_insert(e.change);
+        if e.change == Change::Changed || e.change != whole {
             list.push("changed");
         } else if !rest.is_empty() {
             list.push(if rest == "|appid" { "appid" } else { "other" });
@@ -316,10 +319,9 @@ pub fn build(entries: &[Entry], ignore: &Ignore, judge: bool) -> Footprint {
     }
 }
 
-/// Detection rules an install's difference suggests: each new uninstall entry (as an MSI
-/// rule when Windows Installer wrote it, else its DisplayVersion), then the largest program
-/// the install added under Program Files, by file version.
-pub fn suggest_detection(entries: &[Entry]) -> Vec<DetectionSuggestion> {
+/// The entries an install's difference added to Add/Remove Programs, machine-wide or per
+/// user, leaving out those hidden as system components and those without a version.
+pub fn uninstall_entries(entries: &[Entry]) -> Vec<UninstallEntry> {
     const UNINSTALL: &str = r"\microsoft\windows\currentversion\uninstall\";
     // Uninstall entries: key -> (value name -> data), from what was added.
     let mut keys: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
@@ -341,56 +343,45 @@ pub fn suggest_detection(entries: &[Entry]) -> Vec<DetectionSuggestion> {
             .or_default()
             .insert(value.to_ascii_lowercase(), unquote(&e.detail));
     }
-    let mut out = Vec::new();
-    for (key, values) in &keys {
-        let Some(version) = values.get("displayversion").filter(|v| !v.is_empty()) else {
-            continue;
-        };
-        if values
-            .get("systemcomponent")
-            .is_some_and(|v| v.ends_with('1'))
-        {
-            continue;
-        }
-        let name = values.get("displayname").cloned().unwrap_or_default();
-        let id = key.rsplit('\\').next().unwrap_or_default().to_string();
-        let msi = values
-            .get("windowsinstaller")
-            .is_some_and(|v| v.ends_with('1'))
-            && id.starts_with('{');
-        let title = format!("Uninstall entry {name} {version}").replace("  ", " ");
-        let rule = if msi {
-            DetectionRule::Msi {
-                product_code: id,
-                version: Some(version.clone()),
-                op: VersionOp::GreaterThanOrEqual,
+    keys.into_iter()
+        .filter_map(|(key, values)| {
+            let version = values.get("displayversion").filter(|v| !v.is_empty())?;
+            if values
+                .get("systemcomponent")
+                .is_some_and(|v| v.ends_with('1'))
+            {
+                return None;
             }
-        } else {
-            let (hive, rest) = key.split_once('\\').unwrap_or(("HKLM", key));
-            let (hive, rest) = match hive {
-                // A per-user install: HKU\<sid>\Software\... is HKCU for that user.
-                "HKU" => ("HKCU", rest.split_once('\\').map_or(rest, |(_, r)| r)),
-                h => (h, rest),
-            };
-            let wow = rest
-                .to_ascii_lowercase()
-                .starts_with(r"software\wow6432node\");
-            let rest = if wow {
-                format!(r"SOFTWARE\{}", &rest[r"software\wow6432node\".len()..])
-            } else {
-                rest.to_string()
-            };
-            DetectionRule::Registry {
-                hive: hive.into(),
-                key: rest,
-                value: Some("DisplayVersion".into()),
-                check: RegistryCheck::Version(VersionOp::GreaterThanOrEqual),
-                data: Some(version.clone()),
-                wow6432: wow,
-            }
-        };
-        out.push(DetectionSuggestion { title, rule });
-    }
+            let id = key.rsplit('\\').next().unwrap_or_default();
+            let msi = values
+                .get("windowsinstaller")
+                .is_some_and(|v| v.ends_with('1'))
+                && id.starts_with('{');
+            let text = |name: &str| values.get(name).filter(|v| !v.is_empty()).cloned();
+            Some(UninstallEntry {
+                display_name: text("displayname").unwrap_or_default(),
+                display_version: version.clone(),
+                uninstall_string: text("uninstallstring"),
+                quiet_uninstall_string: text("quietuninstallstring"),
+                msi,
+                key,
+            })
+        })
+        .collect()
+}
+
+/// Detection rules an install's difference suggests: each new uninstall entry (as an MSI
+/// rule when Windows Installer wrote it, else its DisplayVersion), then the largest program
+/// the install added under Program Files, by file version.
+pub fn suggest_detection(entries: &[Entry]) -> Vec<DetectionSuggestion> {
+    let mut out: Vec<DetectionSuggestion> = uninstall_entries(entries)
+        .iter()
+        .map(|u| DetectionSuggestion {
+            title: format!("Uninstall entry {} {}", u.display_name, u.display_version)
+                .replace("  ", " "),
+            rule: uninstall_rule(u),
+        })
+        .collect();
 
     // The main program: the largest .exe added under Program Files that is not an
     // uninstaller or updater.
@@ -405,10 +396,17 @@ pub fn suggest_detection(entries: &[Entry]) -> Vec<DetectionSuggestion> {
             let (folder, file) = e.item.rsplit_once('\\')?;
             let (var, rest) = if let Some(r) = strip_prefix_ci(folder, r"C:\Program Files (x86)") {
                 ("%ProgramFiles(x86)%", r)
+            } else if let Some(r) = strip_prefix_ci(folder, r"C:\Program Files") {
+                ("%ProgramFiles%", r)
             } else {
+                // A per-user install: C:\Users\<user>\AppData\Local\Programs\...
+                let at = lower.find(r"\appdata\local\programs")?;
+                if !lower.starts_with(r"c:\users\") {
+                    return None;
+                }
                 (
-                    "%ProgramFiles%",
-                    strip_prefix_ci(folder, r"C:\Program Files")?,
+                    "%LOCALAPPDATA%\\Programs",
+                    &folder[at + r"\appdata\local\programs".len()..],
                 )
             };
             let file_lower = file.to_ascii_lowercase();
@@ -443,6 +441,51 @@ pub fn suggest_detection(entries: &[Entry]) -> Vec<DetectionSuggestion> {
         });
     }
     out
+}
+
+/// The detection rule for an uninstall entry: the product code and version for an MSI, else
+/// the key's DisplayVersion (a per-user key as HKCU, the 32-bit view through `wow6432`).
+pub fn uninstall_rule(u: &UninstallEntry) -> DetectionRule {
+    let key = u.key.as_str();
+    if u.msi {
+        return DetectionRule::Msi {
+            product_code: key.rsplit('\\').next().unwrap_or_default().to_string(),
+            version: Some(u.display_version.clone()),
+            op: VersionOp::GreaterThanOrEqual,
+        };
+    }
+    let (hive, rest) = key.split_once('\\').unwrap_or(("HKLM", key));
+    let (hive, rest) = match hive {
+        // A per-user install: HKU\<sid>\Software\... is HKCU for that user.
+        "HKU" => ("HKCU", rest.split_once('\\').map_or(rest, |(_, r)| r)),
+        h => (h, rest),
+    };
+    let wow = rest
+        .to_ascii_lowercase()
+        .starts_with(r"software\wow6432node\");
+    let rest = if wow {
+        format!(r"SOFTWARE\{}", &rest[r"software\wow6432node\".len()..])
+    } else {
+        rest.to_string()
+    };
+    // A version written as dotted numbers compares as one; anything else ("v1.18.4") only as
+    // the same text.
+    let dotted = u
+        .display_version
+        .split('.')
+        .all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()));
+    DetectionRule::Registry {
+        hive: hive.into(),
+        key: rest,
+        value: Some("DisplayVersion".into()),
+        check: if dotted {
+            RegistryCheck::Version(VersionOp::GreaterThanOrEqual)
+        } else {
+            RegistryCheck::StringEquals
+        },
+        data: Some(u.display_version.clone()),
+        wow6432: wow,
+    }
 }
 
 fn strip_prefix_ci<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
@@ -642,11 +685,91 @@ mod tests {
 +\tR\tHKLM\\SOFTWARE\\Classes\\CLSID\\{AAFF6BF3}|\"AppID\"\t\"{02008A6A}\"\n\
 +\tR\tHKLM\\SOFTWARE\\Classes\\CLSID\\{23170F69}|\t\n\
 +\tR\tHKLM\\SOFTWARE\\Classes\\CLSID\\{23170F69}|\"AppID\"\t\"{1}\"\n\
-+\tR\tHKLM\\SOFTWARE\\Classes\\CLSID\\{23170F69}\\InprocServer32|\t\n";
++\tR\tHKLM\\SOFTWARE\\Classes\\CLSID\\{23170F69}\\InprocServer32|\t\n\
+-\tR\tHKLM\\SOFTWARE\\Classes\\CLSID\\{8F37F09E}|\t\n\
+-\tR\tHKLM\\SOFTWARE\\Classes\\CLSID\\{8F37F09E}|\"AppID\"\t\"{3FF9979F}\"\n";
         let fp = build(&parse(text), &Ignore::default(), true);
-        assert_eq!(fp.ignored, 2);
+        assert_eq!(fp.ignored, 4);
         assert_eq!(fp.lines.len(), 1);
         assert_eq!(fp.lines[0].item, r"HKLM\SOFTWARE\Classes\CLSID\{23170F69}");
+    }
+
+    #[test]
+    fn uninstall_entries_become_rules() {
+        let text = "+\tR\tHKLM\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\MakeMKV|\"DisplayName\"\t\"MakeMKV v1.18.4\"\n\
++\tR\tHKLM\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\MakeMKV|\"DisplayVersion\"\t\"v1.18.4\"\n\
++\tR\tHKLM\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\MakeMKV|\"UninstallString\"\t\"C:\\\\x\\\\uninst.exe\"\n\
++\tR\tHKU\\S-1-5-21-1\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Code_is1|\"DisplayName\"\t\"Microsoft Visual Studio Code (User)\"\n\
++\tR\tHKU\\S-1-5-21-1\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Code_is1|\"DisplayVersion\"\t\"1.141.2\"\n";
+        let entries = uninstall_entries(&parse(text));
+        assert_eq!(entries.len(), 2);
+        let mkv = entries
+            .iter()
+            .find(|u| u.display_name.starts_with("MakeMKV"))
+            .unwrap();
+        assert_eq!(mkv.uninstall_string.as_deref(), Some(r"C:\x\uninst.exe"));
+        match uninstall_rule(mkv) {
+            DetectionRule::Registry {
+                key,
+                check,
+                wow6432,
+                ..
+            } => {
+                assert_eq!(
+                    key,
+                    r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\MakeMKV"
+                );
+                assert_eq!(check, RegistryCheck::StringEquals);
+                assert!(wow6432);
+            }
+            other => panic!("{other:?}"),
+        }
+        let code = entries
+            .iter()
+            .find(|u| u.display_name.contains("Code"))
+            .unwrap();
+        match uninstall_rule(code) {
+            DetectionRule::Registry { hive, check, .. } => {
+                assert_eq!(hive, "HKCU");
+                assert_eq!(check, RegistryCheck::Version(VersionOp::GreaterThanOrEqual));
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// What an empty sandbox changed on its own in 10 minutes, with and without network and
+    /// desktop (tools\Measure-SandboxNoise.ps1, values cut short): all of it is noise.
+    #[test]
+    fn measured_sandbox_noise_is_ignored() {
+        let text = include_str!("../testdata/sandbox-noise.tsv");
+        let fp = build(&parse(text), &Ignore::builtin(), true);
+        assert_eq!(fp.verdict, Verdict::Clean, "{:#?}", fp.lines);
+        assert!(fp.ignored > 2000);
+    }
+
+    /// What packages leave behind is never taken for noise.
+    #[test]
+    fn package_leftovers_are_never_noise() {
+        let text = "+\tF\tC:\\Program Files\\Vendor\\app.exe\t1|2\n\
++\tF\tC:\\ProgramData\\Vendor\\settings.ini\t1|2\n\
++\tF\tC:\\Users\\Public\\Desktop\\App.lnk\t1|2\n\
++\tR\tHKLM\\SOFTWARE\\Vendor\\App|\t\n\
++\tR\tHKLM\\SOFTWARE\\WOW6432Node\\Vendor\\App|\t\n\
++\tR\tHKLM\\SOFTWARE\\Classes\\.xyz|\t\n\
++\tR\tHKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\App|\t\n\
++\tR\tHKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run|\"App\"\t\"C:\\\\x.exe\"\n\
++\tR\tHKLM\\SYSTEM\\CurrentControlSet\\Services\\AppSvc|\t\n\
++\tR\tHKU\\S-1-5-21-1\\Software\\Vendor\\App|\t\n\
++\tS\tAppSvc\tC:\\x.exe|Auto\n\
++\tT\t\\Vendor\\Updater\tReady\n\
++\tW\tApp-In\tApp|True|Inbound|Allow\n\
++\tE\tAPP_HOME\tC:\\x\n\
+-\tR\tHKLM\\SOFTWARE\\Classes\\CLSID\\{1}|\t\n\
+-\tR\tHKLM\\SOFTWARE\\Classes\\CLSID\\{1}|\"AppID\"\t\"{2}\"\n\
+-\tR\tHKLM\\SOFTWARE\\Classes\\CLSID\\{1}\\InprocServer32|\t\n";
+        let fp = build(&parse(text), &Ignore::builtin(), true);
+        assert_eq!(fp.ignored, 0, "{fp:#?}");
+        assert_eq!(fp.verdict, Verdict::LeftBehind);
     }
 
     /// Replays a real difference when one is given: ADTWRAP_FOOTPRINT=<path to n-start.tsv>.

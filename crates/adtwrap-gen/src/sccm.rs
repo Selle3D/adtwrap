@@ -93,7 +93,7 @@ try {{
             -UninstallCommand 'Invoke-AppDeployToolkit.exe -DeploymentType Uninstall -DeployMode Silent' `
             -RepairCommand 'Invoke-AppDeployToolkit.exe -DeploymentType Repair -DeployMode Silent' `
             -ScriptLanguage PowerShell -ScriptText (Get-Content -LiteralPath $detection -Raw) `
-            -InstallationBehaviorType InstallForSystem -LogonRequirementType WhetherOrNotUserLoggedOn `
+            -InstallationBehaviorType {behaviour} `
             -UserInteractionMode Hidden -MaximumRuntimeMins 60 -EstimatedRuntimeMins 15 | Out-Null
     }}
     foreach ($group in $DistributionPointGroup) {{
@@ -121,6 +121,12 @@ finally {{
         version = quote(&a.version),
         description = quote(description),
         display = quote(&format!("{} {}", a.name, a.version)),
+        // A per-user package installs in the signed-in user's context, so only then.
+        behaviour = if p.deployment.install_as.is_system() {
+            "InstallForSystem -LogonRequirementType WhetherOrNotUserLoggedOn"
+        } else {
+            "InstallForUser -LogonRequirementType OnlyWhenUserLoggedOn"
+        },
     );
     script.replace('\n', "\r\n")
 }

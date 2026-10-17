@@ -16,24 +16,31 @@ pub fn Modals() -> impl IntoView {
     let c = ctx();
     move || match c.modal.get() {
         Modal::None => ().into_any(),
-        Modal::NewPackage(path) => new_package(path).into_any(),
+        Modal::NewPackage { installer, vendor } => new_package(installer, vendor).into_any(),
         Modal::NewVersion { project_dir, from } => new_version(project_dir, from).into_any(),
         Modal::Company(name) => company(name).into_any(),
         Modal::Doc(path) => doc(path).into_any(),
     }
 }
 
+/// For event handlers only: it looks the context up, and after an `.await` there is none
+/// (the dialog stays open and the window stops answering). Async code closes with the
+/// `Ctx` it captured: `c.modal.set(Modal::None)`.
 fn close() {
     ctx().modal.set(Modal::None);
 }
 
 fn dialog(title: String, wide: bool, body: impl IntoView, footer: impl IntoView) -> impl IntoView {
     let label = title.clone();
+    // A click on the backdrop itself closes the dialog, but only when the press started
+    // there too: selecting text in a field and letting go over the backdrop is not one.
+    let pressed_on_backdrop = StoredValue::new(false);
     view! {
-        <div class="modal" on:click=move |ev| {
-            // A click on the backdrop itself closes the dialog.
-            if ev.target() == ev.current_target() { close() }
-        }>
+        <div class="modal"
+            on:mousedown=move |ev| pressed_on_backdrop.set_value(ev.target() == ev.current_target())
+            on:click=move |ev| {
+                if ev.target() == ev.current_target() && pressed_on_backdrop.get_value() { close() }
+            }>
             <div class="dialog" class:wide=wide role="dialog" aria-modal="true" aria-label=label>
                 <header><h2>{title}</h2><button class="btn ghost" type="button" aria-label="Close" on:click=|_| close()>"✕"</button></header>
                 <div class="body">{body}</div>
@@ -59,7 +66,7 @@ fn input(
     }
 }
 
-fn new_package(initial: Option<String>) -> impl IntoView {
+fn new_package(initial: Option<String>, start_vendor: Option<String>) -> impl IntoView {
     let c = ctx();
     let installer = RwSignal::new(initial.clone());
     let info = RwSignal::new(None::<InspectView>);
@@ -67,7 +74,7 @@ fn new_package(initial: Option<String>) -> impl IntoView {
     let busy = RwSignal::new(false);
     let error = RwSignal::new(None::<String>);
     let (vendor, name, version, lang) = (
-        RwSignal::new(String::new()),
+        RwSignal::new(start_vendor.unwrap_or_default()),
         RwSignal::new(String::new()),
         RwSignal::new(String::new()),
         RwSignal::new("EN".to_string()),
@@ -160,7 +167,7 @@ fn new_package(initial: Option<String>) -> impl IntoView {
         spawn_local(async move {
             match api::call::<NewPackage>("new_package", json!({ "req": req })).await {
                 Ok(p) => {
-                    close();
+                    c.modal.set(Modal::None);
                     if !p.notes.is_empty() {
                         c.say(p.notes.join(" "));
                     }
@@ -281,7 +288,7 @@ fn new_version(project_dir: String, from: String) -> impl IntoView {
             .await
             {
                 Ok((next, notes)) => {
-                    close();
+                    c.modal.set(Modal::None);
                     c.say(notes.join("; "));
                     c.load_index(true);
                     c.open_package(next, "normal");
@@ -383,7 +390,7 @@ fn company(name: Option<String>) -> impl IntoView {
                     {
                         Ok(s) => {
                             c.set_settings(s);
-                            close();
+                            c.modal.set(Modal::None);
                             c.load_index(false);
                         }
                         Err(e) => error.set(Some(e)),
@@ -533,7 +540,7 @@ fn company(name: Option<String>) -> impl IntoView {
                     .await
                     {
                         Ok(_) => {
-                            close();
+                            c.modal.set(Modal::None);
                             c.say("Company saved");
                         }
                         Err(e) => error.set(Some(e)),

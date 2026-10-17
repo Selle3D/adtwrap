@@ -127,6 +127,21 @@ pub fn view() -> impl IntoView {
                     }).collect_view()}
                 </div>
             </div>
+            <div class="field" style="margin-bottom:12px">
+                <label>"Install for"</label>
+                <div class="seg" role="group" aria-label="Install for">
+                    {[(adtwrap_types::InstallAs::System, "The computer (SYSTEM)"), (adtwrap_types::InstallAs::User, "The signed-in user")].into_iter().map(|(who, l)| {
+                        view! { <button type="button"
+                            aria-pressed=move || c.project.with(|p| p.as_ref().is_some_and(|p| p.deployment.install_as == who)).to_string()
+                            on:click=move |_| c.edit(|p| {
+                                p.deployment.install_as = who;
+                                // A user install runs without administrator rights.
+                                if who == adtwrap_types::InstallAs::User { p.deployment.require_admin = false; }
+                            })>{l}</button> }
+                    }).collect_view()}
+                </div>
+                <span class="hint">"Intune's Install behavior and SCCM's installation behavior. A per-user installer runs as the signed-in user, also in Windows Sandbox."</span>
+            </div>
             <div class="toggles">
                 {toggle("Require administrator", "Stop when not elevated.", |p| p.deployment.require_admin, |p, v| p.deployment.require_admin = v)}
                 {toggle("Report 3010 as success", "SuppressRebootPassThru: a pending restart is not a failure.", |p| p.deployment.suppress_reboot_exit_code, |p, v| p.deployment.suppress_reboot_exit_code = v)}

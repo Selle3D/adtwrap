@@ -25,18 +25,40 @@ Start-Transcript -Path (Join-Path $out 'transcript.log') -Append | Out-Null
 # written before this run (a session's earlier steps). Both ends are opened sharing read,
 # write and delete: Copy-Item locks a log while it reads, and a toolkit that writes at that
 # moment fails ("file in use", exit 60001); the host reads the copies while they grow.
+# Where the toolkit logs: what the package's own Config\config.psd1 says (a company template
+# often moves the logs), for the toolkit and Windows Installer, with administrator rights and
+# without, the toolkit's $env… names expanded as it expands them. The defaults stay in, and
+# out\log-dirs.txt tells adtwrap which folders the footprint should not count.
+function Expand-AdtPath([string]$Path) {
+    [regex]::Replace($Path, '\$env(\w+)', {
+            param($m)
+            $name = $m.Groups[1].Value
+            if ($name -eq 'ProgramFilesX86') { ${env:ProgramFiles(x86)} } else { [Environment]::GetEnvironmentVariable($name) }
+        })
+}
+$logDirs = @('C:\Windows\Logs\Software', 'C:\ProgramData\Logs\Software')
+foreach ($cfg in 'C:\adtwrap\package\Config\config.psd1', 'C:\adtwrap\previous\Config\config.psd1') {
+    if (-not (Test-Path -LiteralPath $cfg)) { continue }
+    try { $config = Import-PowerShellDataFile -LiteralPath $cfg } catch { continue }
+    foreach ($path in @($config.Toolkit.LogPath, $config.Toolkit.LogPathNoAdminRights, $config.MSI.LogPath, $config.MSI.LogPathNoAdminRights)) {
+        if ($path) { $logDirs += (Expand-AdtPath $path).TrimEnd('\') }
+    }
+}
+$logDirs = @($logDirs | Where-Object { $_ } | Select-Object -Unique)
+Set-Content -LiteralPath (Join-Path $out 'log-dirs.txt') -Value $logDirs -Encoding UTF8
+
 $stopFlag = Join-Path $env:TEMP "adtwrap-copier-stop-$First"
 Remove-Item -LiteralPath $stopFlag -ErrorAction SilentlyContinue
 $copier = Start-Job -ScriptBlock {
-    param($dest, $stopFlag)
+    param($dest, $stopFlag, $logDirs)
     $copied = @{}
     $base = @{}
-    foreach ($f in Get-ChildItem -Path 'C:\Windows\Logs\Software' -File -ErrorAction SilentlyContinue) {
+    foreach ($f in Get-ChildItem -Path $logDirs -File -Recurse -ErrorAction SilentlyContinue) {
         $copied[$f.Name] = $f.Length
         $base[$f.Name] = $f.Length
     }
     $round = {
-        foreach ($f in Get-ChildItem -Path 'C:\Windows\Logs\Software' -File -ErrorAction SilentlyContinue) {
+        foreach ($f in Get-ChildItem -Path $logDirs -File -Recurse -ErrorAction SilentlyContinue) {
             try {
                 $src = [System.IO.File]::Open($f.FullName, 'Open', 'Read', 'ReadWrite, Delete')
                 try {
@@ -61,13 +83,45 @@ $copier = Start-Job -ScriptBlock {
         Start-Sleep -Seconds 2
     }
     & $round
-} -ArgumentList $logs, $stopFlag
+} -ArgumentList $logs, $stopFlag, $logDirs
+
+# A package that installs for the user (run\as-user): the toolkit and detection run as the
+# user signed in to the sandbox, without administrator rights, as Intune runs such an app.
+# What they write for this script goes to a folder that user may write to.
+$asUser = Test-Path -LiteralPath 'C:\adtwrap\run\as-user'
+$userDir = 'C:\adtwrap-user'
+if ($asUser) {
+    New-Item -ItemType Directory -Force -Path $userDir | Out-Null
+    & icacls.exe $userDir /grant '*S-1-5-32-545:(OI)(CI)M' | Out-Null
+}
 
 # Detection scripts: installed when they write something and exit 0.
 function Test-Detection([string]$Script) {
     if (-not (Test-Path -LiteralPath $Script)) { return 'not checked' }
+    if ($asUser) {
+        $out = Join-Path $userDir 'detect.txt'
+        Remove-Item -LiteralPath $out -ErrorAction SilentlyContinue
+        $code = Invoke-AsUser 'cmd.exe' "/c powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$Script`" > `"$out`""
+        $said = Get-Content -LiteralPath $out -Raw -ErrorAction SilentlyContinue
+        if ($code -eq 0 -and "$said".Trim()) { 'installed' } else { 'not installed' }
+        return
+    }
     $said = & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $Script
     if ($LASTEXITCODE -eq 0 -and "$said".Trim()) { 'installed' } else { 'not installed' }
+}
+
+# Smart App Control starts in evaluation mode in a new sandbox and asks the cloud about every
+# unsigned installer before Windows Installer may run it: about two minutes per MSI without
+# network. With run\smart-app-control-off (a setting) it is turned off, as on most managed
+# computers; only this throwaway sandbox changes. Done before the first capture, and outside
+# what the footprint records.
+if (Test-Path -LiteralPath 'C:\adtwrap\run\smart-app-control-off') {
+    $ci = 'HKLM:\SYSTEM\CurrentControlSet\Control\CI\Policy'
+    if ((Get-ItemProperty -LiteralPath $ci -ErrorAction SilentlyContinue).VerifiedAndReputablePolicyState -ne 0) {
+        Set-ItemProperty -LiteralPath $ci -Name VerifiedAndReputablePolicyState -Value 0 -Type DWord
+        & CiTool.exe --refresh --json | Out-Null
+        Write-Output 'adtwrap: Smart App Control turned off in the sandbox'
+    }
 }
 
 # Footprint: with snapshot.ps1 in run\, the machine is captured before the first step
@@ -115,7 +169,7 @@ function Find-MainProgram {
 
 # Starts a program on the sandbox desktop as the signed-in user (the steps run as SYSTEM,
 # whose windows nobody sees), through a scheduled task that is removed again.
-function Start-AsUser([string]$Exe, [string]$Arguments) {
+function Start-AsUser([string]$Exe, [string]$Arguments, [string]$WorkingDirectory) {
     # The desktop is a remote session, which Win32_ComputerSystem does not report: the
     # user is whoever runs Explorer.
     $user = $null
@@ -129,11 +183,29 @@ function Start-AsUser([string]$Exe, [string]$Arguments) {
     }
     if (-not $user) { throw 'no one is signed in to the sandbox desktop' }
     $name = "adtwrap-$([guid]::NewGuid().ToString('N'))"
-    $action = if ($Arguments) { New-ScheduledTaskAction -Execute $Exe -Argument $Arguments } else { New-ScheduledTaskAction -Execute $Exe }
+    $how = @{ Execute = $Exe }
+    if ($Arguments) { $how.Argument = $Arguments }
+    if ($WorkingDirectory) { $how.WorkingDirectory = $WorkingDirectory }
+    $action = New-ScheduledTaskAction @how
     $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
     Register-ScheduledTask -TaskName $name -Action $action -Principal $principal -Force | Out-Null
     Start-ScheduledTask -TaskName $name
     return $name
+}
+
+# Runs a program as the signed-in user and waits for that program alone; its exit code.
+function Invoke-AsUser([string]$Exe, [string]$Arguments, [string]$WorkingDirectory) {
+    $name = Start-AsUser $Exe $Arguments $WorkingDirectory
+    try {
+        # 267011: not run yet; 267009: running. Anything else is how the program ended.
+        do {
+            Start-Sleep -Milliseconds 500
+            $result = (Get-ScheduledTaskInfo -TaskName $name).LastTaskResult
+        } while ($result -in @(267009, 267011))
+        return [long]$result
+    } finally {
+        Remove-UserTask $name
+    }
 }
 
 function Remove-UserTask([string]$Name) {
@@ -142,6 +214,17 @@ function Remove-UserTask([string]$Name) {
 
 function Get-Running([string]$Exe) {
     @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $Exe })
+}
+
+# Waits up to $Seconds for a started program to show up, then $Settle seconds more so one
+# that falls over right away is not counted as running. What is running then.
+function Wait-Running([string]$Exe, [int]$Seconds, [int]$Settle) {
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    while ($clock.Elapsed.TotalSeconds -lt $Seconds -and (Get-Running $Exe).Count -eq 0) {
+        Start-Sleep -Milliseconds 500
+    }
+    if ((Get-Running $Exe).Count -gt 0) { Start-Sleep -Seconds $Settle }
+    Get-Running $Exe
 }
 
 # A screenshot of the sandbox desktop, taken in the user's session.
@@ -201,9 +284,8 @@ foreach ($step in $list) {
     if ($program -and $check -eq 'close_running') {
         try {
             $task = Start-AsUser $program
-            Start-Sleep -Seconds 8
+            $running = Wait-Running $program 15 2
             Remove-UserTask $task
-            $running = Get-Running $program
             Write-Output "adtwrap: started $program before the step ($($running.Count) running)"
         } catch {
             $passed = $false
@@ -214,16 +296,17 @@ foreach ($step in $list) {
         try {
             Write-Output "adtwrap: starting $program on the sandbox desktop"
             $task = Start-AsUser $program
-            Start-Sleep -Seconds 10
+            # Long enough for the window to draw before the screenshot.
+            $running = Wait-Running $program 20 3
             Remove-UserTask $task
-            $running = Get-Running $program
             $screenshot = "screenshot-$number.png"
             Save-Screenshot (Join-Path $out $screenshot)
             if (-not (Test-Path -LiteralPath (Join-Path $out $screenshot))) { $screenshot = $null }
+            $running = Get-Running $program
             $passed = $running.Count -gt 0
-            $detail = if ($passed) { "$program is running after 10 seconds" } else { "$program is not running 10 seconds after it was started" }
+            $detail = if ($passed) { "$program started and kept running" } else { "$program is not running after it was started" }
             $running | Stop-Process -Force -ErrorAction SilentlyContinue
-            Start-Sleep -Seconds 2
+            for ($i = 0; $i -lt 10 -and (Get-Running $program).Count -gt 0; $i++) { Start-Sleep -Milliseconds 200 }
         } catch {
             $passed = $false
             $detail = "could not start $program on the sandbox desktop: $_"
@@ -233,10 +316,24 @@ foreach ($step in $list) {
     if ($deploy) {
         Write-Output "adtwrap: $($step.kind) ($($step.mode)) of $which in Windows Sandbox"
         $clock = [Diagnostics.Stopwatch]::StartNew()
-        $p = Start-Process -FilePath (Join-Path $dir 'Invoke-AppDeployToolkit.exe') `
-            -ArgumentList @('-DeploymentType', $step.kind, '-DeployMode', $step.mode) `
-            -WorkingDirectory $dir -Wait -PassThru
-        $code = if ($p) { [long]$p.ExitCode } else { -1 }
+        # Waits for the toolkit only. `Start-Process -Wait` also waits for everything it
+        # started, and an installer that opens the app when done (VS Code) would hold the
+        # step until the time runs out. The handle is taken first so the exit code stays.
+        $launcher = Join-Path $dir 'Invoke-AppDeployToolkit.exe'
+        $code = -1
+        if ($asUser) {
+            Write-Output 'adtwrap: as the signed-in user, without administrator rights'
+            $code = Invoke-AsUser $launcher "-DeploymentType $($step.kind) -DeployMode $($step.mode)" $dir
+        } else {
+            $p = Start-Process -FilePath $launcher `
+                -ArgumentList @('-DeploymentType', $step.kind, '-DeployMode', $step.mode) `
+                -WorkingDirectory $dir -PassThru
+            if ($p) {
+                $null = $p.Handle
+                $p.WaitForExit()
+                $code = [long]$p.ExitCode
+            }
+        }
         $seconds = [math]::Round($clock.Elapsed.TotalSeconds, 1)
         Write-Output "adtwrap: exit code $code after $seconds s"
     }

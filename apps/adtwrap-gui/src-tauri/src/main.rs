@@ -46,6 +46,7 @@ fn main() {
             commands::test_info,
             commands::run_test,
             commands::rejudge_tests,
+            commands::apply_test_findings,
             commands::ignore_for_company,
             commands::session_status,
             commands::session_start,

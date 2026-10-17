@@ -3,6 +3,7 @@
 use leptos::prelude::*;
 
 use crate::api;
+use crate::menu::ContextMenu;
 use crate::modals::Modals;
 use crate::script::ScriptPane;
 use crate::settings::SettingsView;
@@ -28,7 +29,10 @@ pub fn App() -> impl IntoView {
                 i.as_ref()
                     .is_some_and(|i| i.settings.active_company.is_some())
             }) {
-                c.modal.set(Modal::NewPackage(Some(p)));
+                c.modal.set(Modal::NewPackage {
+                    installer: Some(p),
+                    vendor: None,
+                });
             } else {
                 c.say("Add a company under Settings first");
             }
@@ -67,6 +71,7 @@ pub fn App() -> impl IntoView {
             <StatusBar />
         </div>
         <Modals />
+        <ContextMenu />
         {move || c.toast.get().map(|t| view! { <div class="toast" role="status" aria-live="polite">{t}</div> })}
     }
 }
@@ -138,17 +143,10 @@ fn TitleBar() -> impl IntoView {
             <span class="spacer"></span>
             <button class="btn" type="button" on:click=move |_| c.view.set(View::Start)>"Packages"</button>
             <button class="btn" type="button" on:click=move |_| {
-                if active().is_empty() { c.say("Add a company under Settings first") } else { c.modal.set(Modal::NewPackage(None)) }
+                if active().is_empty() { c.say("Add a company under Settings first") } else { c.modal.set(Modal::NewPackage { installer: None, vendor: None }) }
             }>"New package…"</button>
             <Show when=has_project>
-                <button class="btn" type="button" on:click=move |_| {
-                    c.view.set(View::Editor);
-                    leptos::task::spawn_local(async move {
-                        c.save_now().await;
-                        let (e, w) = c.counts();
-                        c.say(format!("{e} error(s), {w} warning(s)"));
-                    });
-                }>"Validate"</button>
+                <button class="btn" type="button" on:click=move |_| c.validate()>"Validate"</button>
                 <button class="btn primary" type="button" prop:disabled=move || c.building.get() || c.read_only()
                     on:click=move |_| { c.view.set(View::Editor); c.build() }>"Build"</button>
             </Show>

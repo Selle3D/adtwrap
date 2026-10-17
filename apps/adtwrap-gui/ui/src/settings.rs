@@ -177,6 +177,23 @@ pub fn SettingsView() -> impl IntoView {
                             </div>
                             <span class="inherit">"Each test run copies the package here. A local folder outside AppData: Windows Sandbox cannot map folders from AppData or a network share. Empty means the default shown."</span>
                         </div>
+                        <div class="field"><label>"Windows Sandbox memory (MB)"</label>
+                            <input type="number" min="2048" step="1024" aria-label="Windows Sandbox memory (MB)"
+                                prop:value=move || s().sandbox.memory_mb.to_string()
+                                on:change=move |ev| {
+                                    if let Ok(mb) = event_target_value(&ev).trim().parse::<u32>() {
+                                        c.patch_settings(json!({ "sandbox": { "memory_mb": mb.max(2048) } }));
+                                    }
+                                } />
+                            <span class="inherit">"Windows Sandbox gives 4096 MB unless told otherwise. It always uses all of this computer's processors."</span>
+                        </div>
+                        <div class="field wide">
+                            <label><input type="checkbox" aria-label="Turn off Smart App Control in Windows Sandbox"
+                                prop:checked=move || s().sandbox.smart_app_control_off
+                                on:change=move |ev| c.patch_settings(json!({ "sandbox": { "smart_app_control_off": event_target_checked(&ev) } })) />
+                                " Turn off Smart App Control in Windows Sandbox"</label>
+                            <span class="inherit">"In a new sandbox Smart App Control checks every unsigned installer with the cloud first, which makes each MSI wait about two minutes without network. Managed computers usually have it off. Only the sandbox is changed, never this computer."</span>
+                        </div>
                     </div>
                 </section>
 

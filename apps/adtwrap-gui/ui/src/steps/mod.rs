@@ -13,7 +13,8 @@ mod upgrade;
 use adtwrap_types::Severity;
 use leptos::prelude::*;
 
-use crate::state::{Step, ctx};
+use crate::menu::{self, Item};
+use crate::state::{Step, View, ctx};
 
 #[component]
 pub fn Rail() -> impl IntoView {
@@ -36,8 +37,50 @@ pub fn Rail() -> impl IntoView {
             }
         })
     };
+    let rail_menu = move |ev: leptos::ev::MouseEvent| {
+        let editable = !c.read_only();
+        let idle = !c.building.get_untracked();
+        let folder = c.project_dir().map(|d| {
+            d.rsplit_once('\\')
+                .map_or(d.clone(), |(p, _)| p.to_string())
+        });
+        menu::show(
+            &ev,
+            vec![
+                Item::new("Validate", move || c.validate()),
+                Item::when(editable && idle, "Build", move || c.build()),
+                Item::new("Test in Windows Sandbox…", move || {
+                    c.step.set(Step::Build)
+                }),
+                Item::when(editable, "Save", move || {
+                    leptos::task::spawn_local(async move { c.save_now().await })
+                }),
+                Item::Line,
+                match folder {
+                    Some(f) => Item::new("Show in Explorer", move || {
+                        let p = f.clone();
+                        leptos::task::spawn_local(async move {
+                            if let Err(e) = crate::api::run(
+                                "show_in_explorer",
+                                serde_json::json!({ "path": p }),
+                            )
+                            .await
+                            {
+                                c.say(e)
+                            }
+                        });
+                    }),
+                    None => Item::off("Show in Explorer"),
+                },
+                Item::new("Close package", move || {
+                    c.close_package();
+                    c.view.set(View::Start);
+                }),
+            ],
+        );
+    };
     view! {
-        <nav class="rail" role="tablist" aria-label="Steps">
+        <nav class="rail" role="tablist" aria-label="Steps" on:contextmenu=rail_menu>
             <h4>"Package"</h4>
             {Step::ALL.iter().enumerate().map(|(i, s)| {
                 let s = *s;

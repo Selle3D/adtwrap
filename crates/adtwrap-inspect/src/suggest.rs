@@ -138,6 +138,19 @@ pub fn suggest(info: &InstallerInfo) -> Proposal {
         exe_actions(info, &mut project, &mut prov);
     }
 
+    // Installers that only install for the user who runs them (VS Code's "UserSetup",
+    // Squirrel) are deployed in that user's context, without administrator rights.
+    let user_setup = info.file_name.to_ascii_lowercase().contains("usersetup")
+        || info.framework.is_some_and(|f| f.id == "squirrel");
+    if !is_msi && user_setup {
+        project.deployment.install_as = adtwrap_types::InstallAs::User;
+        project.deployment.require_admin = false;
+        prov.insert(
+            "deployment.install_as".into(),
+            "a per-user installer (file name or framework)".into(),
+        );
+    }
+
     // Processes to close: the executables an MSI installs, minus the obvious helpers.
     let procs: Vec<ProcessToClose> = info
         .executables

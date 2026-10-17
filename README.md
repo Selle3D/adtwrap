@@ -37,17 +37,36 @@ unless Settings → Paths names another one; it cannot be under AppData.
 - **Leftovers.** Before the first step and after every step the sandbox records its files
   (Program Files, ProgramData, user profiles), registry (HKLM\SOFTWARE, services, every
   user's hive), services, scheduled tasks, firewall rules and machine environment, which
-  takes about 15 seconds. An uninstall is compared with the machine before the first step:
+  takes about 5 seconds. An uninstall is compared with the machine before the first step:
   anything still there fails the test. What Windows changes on its own is left out by a
   built-in list. A company adds its own in `.adtwrap\footprint-ignore.txt`, and a package
   adds its own under `[test] ignore` in `adtwrap.toml`. The window's "Ignore this" writes
   there. `--no-footprint` turns the recording off.
+- **Noise.** `tools\Measure-SandboxNoise.ps1` (`-Network`, `-Window`) records what an empty
+  sandbox changes by itself. `adtwrap footprint <file.tsv> --builtin` shows what the built-in
+  list does not cover yet; those patterns go in `crates\adtwrap-runner\src\footprint-ignore.txt`,
+  and the measured noise in `crates\adtwrap-runner\testdata\sandbox-noise.tsv` so the tests
+  keep it covered. Measure again after a Windows update.
+- **Speed.** The sandbox gets 8 GB (Settings → Windows Sandbox memory, or `--sandbox-memory`).
+  Smart App Control makes every unsigned MSI wait about two minutes for a cloud answer that
+  never comes without network; Settings → "Turn off Smart App Control in Windows Sandbox"
+  turns it off in the sandbox only, as on most managed computers.
 - **Checks.** `--check` adds scenarios: `uninstall-missing`, `reinstall`, `repair` (removes
   the main program and expects the repair to restore it), `launch` (starts the app on the
   sandbox desktop and saves a screenshot to `Documentation\screenshots`) and `close-running`
   (installs while the app runs).
 - **Detection.** A first install suggests detection rules from what it added: the uninstall
-  entry and the main program's file version. The Detection step offers them.
+  entry and the main program's file version. The Detection step offers them, and "Use what
+  the test found" (or `adtwrap test --apply-findings`) puts the uninstall entry in place of
+  the placeholder an EXE package starts with and gives `Uninstall-ADTApplication` the name
+  the entry really has.
+- **Per-user installers.** General → Install for → "The signed-in user" (Intune's Install
+  behavior: User, SCCM's Install for user) runs the toolkit and detection as the user signed
+  in to the sandbox, without administrator rights. `adtwrap new` picks it for installers
+  that only install per user (VS Code's UserSetup, Squirrel).
+- **Logs.** The sandbox reads where the toolkit logs from the package's own
+  `Config\config.psd1`, so a company template that moves the logs is followed: they are
+  copied out while the steps run and do not count as leftovers.
 - **Sessions.** These commands keep one sandbox open between steps, so you can try the app by
   hand in between:
 

@@ -5,6 +5,7 @@ mod api;
 mod dto;
 mod editor;
 mod md;
+mod menu;
 mod modals;
 mod script;
 mod settings;

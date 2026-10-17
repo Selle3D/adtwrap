@@ -4,6 +4,8 @@
 # A capture is one line per record: kind, identity, payload (tab separated). Registry
 # records come from `reg export` (fast, complete); files, services, tasks, firewall rules
 # and machine environment variables are listed directly. The heavy work is C#, compiled once.
+# The registry exports, the file walk and the rest run at the same time; what one capture
+# learned (program versions, loaded captures) is kept for the next in the same process.
 param(
     [Parameter(Mandatory)][ValidateSet('capture', 'diff')][string]$Action,
     [Parameter(Mandatory)][string]$Name,
@@ -19,16 +21,19 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Text;
+using System.Threading.Tasks;
 
 public static class AdtSnap
 {
     // Turns a `reg export` file into "R <tab> key|value <tab> data" records. Continued hex
     // lines are joined; a key with no values still gets a record of its own. Keys starting
     // with `from` (the exported root, e.g. HKEY_USERS\adtwrap_S_1_5_21_...) start with `to`
-    // instead (HKU\S-1-5-21-...), so every capture names a key the same way.
-    public static void AddReg(string file, string from, string to, TextWriter w)
+    // instead (HKU\S-1-5-21-...), so every capture names a key the same way. The number of
+    // keys read.
+    public static int AddReg(string file, string from, string to, TextWriter w)
     {
-        if (!File.Exists(file)) return;
+        if (!File.Exists(file)) return 0;
+        int keys = 0;
         string key = null;
         StringBuilder pending = null;
         foreach (string raw in File.ReadLines(file, Encoding.Unicode))
@@ -49,12 +54,14 @@ public static class AdtSnap
                 if (key.StartsWith(from, StringComparison.OrdinalIgnoreCase))
                     key = to + key.Substring(from.Length);
                 w.Write("R\t"); w.Write(key); w.Write("|\t\n");
+                keys++;
                 continue;
             }
             if (key == null) continue;
             if (line.EndsWith("\\")) { pending = new StringBuilder(line.Substring(0, line.Length - 1)); continue; }
             EmitValue(key, line, w);
         }
+        return keys;
     }
 
     static void EmitValue(string key, string line, TextWriter w)
@@ -102,15 +109,7 @@ public static class AdtSnap
                         w.Write(info.Length); w.Write('|'); w.Write(info.LastWriteTimeUtc.Ticks);
                         // Programs carry their file version, for detection suggestions.
                         if (f.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
-                        {
-                            try
-                            {
-                                var v = System.Diagnostics.FileVersionInfo.GetVersionInfo(f);
-                                w.Write('|'); w.Write(v.FileMajorPart); w.Write('.'); w.Write(v.FileMinorPart);
-                                w.Write('.'); w.Write(v.FileBuildPart); w.Write('.'); w.Write(v.FilePrivatePart);
-                            }
-                            catch { }
-                        }
+                            w.Write(Version(f, info));
                         w.Write('\n');
                     }
                     catch { }
@@ -126,7 +125,72 @@ public static class AdtSnap
         }
     }
 
+    // Reading a program's version opens the file; an unchanged program keeps the version
+    // read last time.
+    static readonly Dictionary<string, string> versions =
+        new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+    static string Version(string f, FileInfo info)
+    {
+        string key = f + "|" + info.Length + "|" + info.LastWriteTimeUtc.Ticks;
+        string text;
+        lock (versions)
+        {
+            if (versions.TryGetValue(key, out text)) return text;
+        }
+        text = "";
+        try
+        {
+            var v = System.Diagnostics.FileVersionInfo.GetVersionInfo(f);
+            text = "|" + v.FileMajorPart + "." + v.FileMinorPart + "." + v.FileBuildPart + "." + v.FilePrivatePart;
+        }
+        catch { }
+        lock (versions) { versions[key] = text; }
+        return text;
+    }
+
+    // The file walk on a thread of its own, into `file`.
+    public static Task StartFiles(string[] roots, string file)
+    {
+        return Task.Run(() =>
+        {
+            using (var w = new StreamWriter(file, false, new UTF8Encoding(false)))
+            {
+                foreach (string r in roots) AddFiles(r, w);
+            }
+        });
+    }
+
+    // Copies a part written elsewhere into the capture.
+    public static void Append(string file, TextWriter w)
+    {
+        if (!File.Exists(file)) return;
+        using (var r = new StreamReader(file, new UTF8Encoding(false)))
+        {
+            char[] buf = new char[1 << 16];
+            int n;
+            while ((n = r.Read(buf, 0, buf.Length)) > 0) w.Write(buf, 0, n);
+        }
+    }
+
+    // The captures loaded lately: a step compares its capture with the one before and with
+    // the start, so each is read once instead of twice.
+    static readonly List<KeyValuePair<string, Dictionary<string, string>>> loaded =
+        new List<KeyValuePair<string, Dictionary<string, string>>>();
+
     static Dictionary<string, string> Load(string file)
+    {
+        var fi = new FileInfo(file);
+        string key = fi.FullName + "|" + fi.Length + "|" + fi.LastWriteTimeUtc.Ticks;
+        foreach (var kv in loaded)
+            if (kv.Key == key) return kv.Value;
+        var map = Read(file);
+        loaded.Add(new KeyValuePair<string, Dictionary<string, string>>(key, map));
+        if (loaded.Count > 3) loaded.RemoveAt(0);
+        return map;
+    }
+
+    static Dictionary<string, string> Read(string file)
     {
         var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (string line in File.ReadLines(file, Encoding.UTF8))
@@ -199,15 +263,29 @@ function Save-Capture([string]$Path) {
                 }
             }
         }
-        $i = 0
+        # HKLM\SOFTWARE is most of the registry: its keys are exported one by one, all at
+        # once. Only a value right on HKLM\SOFTWARE itself would go unrecorded (none expected).
+        $exports = @()
         foreach ($h in $hives) {
-            $file = Join-Path $tmp "$i.reg"
-            & reg.exe export $h.Key $file /y 2>$null | Out-Null
-            [AdtSnap]::AddReg($file, $h.From, $h.To, $w)
-            Remove-Item -LiteralPath $file -ErrorAction SilentlyContinue
+            if ($h.Key -eq 'HKLM\SOFTWARE') {
+                $w.Write("R`tHKLM\SOFTWARE|`t`n")
+                foreach ($k in Get-ChildItem -LiteralPath 'Registry::HKEY_LOCAL_MACHINE\SOFTWARE' -ErrorAction SilentlyContinue) {
+                    $exports += @{ Key = "HKLM\SOFTWARE\$($k.PSChildName)"; From = $h.From; To = $h.To }
+                }
+            } else {
+                $exports += $h
+            }
+        }
+        $i = 0
+        foreach ($e in $exports) {
+            $e.File = Join-Path $tmp "$i.reg"
+            $si = New-Object System.Diagnostics.ProcessStartInfo 'reg.exe', "export `"$($e.Key)`" `"$($e.File)`" /y"
+            $si.UseShellExecute = $false
+            $si.CreateNoWindow = $true
+            $e.Info = $si
+            $e.Process = [System.Diagnostics.Process]::Start($si)
             $i++
         }
-        foreach ($m in $loaded) { [GC]::Collect(); & reg.exe unload $m 2>$null | Out-Null }
 
         # Files: program folders, shared data, Start menu, public desktop, user profiles' AppData.
         $roots = @($env:ProgramFiles, ${env:ProgramFiles(x86)}, $env:ProgramData, 'C:\Users\Public',
@@ -217,7 +295,8 @@ function Save-Capture([string]$Path) {
             $roots += (Join-Path $p.LocalPath 'AppData\Local')
             $roots += (Join-Path $p.LocalPath 'Desktop')
         }
-        foreach ($r in $roots | Where-Object { $_ } | Select-Object -Unique) { [AdtSnap]::AddFiles($r, $w) }
+        $filesPart = Join-Path $tmp 'files.tsv'
+        $files = [AdtSnap]::StartFiles([string[]]@($roots | Where-Object { $_ } | Select-Object -Unique), $filesPart)
 
         # Services, scheduled tasks, firewall rules, machine environment.
         foreach ($s in Get-CimInstance -ClassName Win32_Service) {
@@ -232,6 +311,33 @@ function Save-Capture([string]$Path) {
         foreach ($e in [Environment]::GetEnvironmentVariables('Machine').GetEnumerator()) {
             $w.Write("E`t$($e.Key)`t$($e.Value)`n")
         }
+
+        $files.Wait()
+        [AdtSnap]::Append($filesPart, $w)
+        Remove-Item -LiteralPath $filesPart -ErrorAction SilentlyContinue
+        foreach ($e in $exports) {
+            $e.Process.WaitForExit()
+            # A key that changes while it is exported can make `reg export` give up; a capture
+            # missing a whole key would look like everything in it was removed.
+            for ($try = 0; $try -lt 3 -and ($e.Process.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $e.File)); $try++) {
+                "adtwrap: exporting $($e.Key) again (exit code $($e.Process.ExitCode))"
+                $e.Process = [System.Diagnostics.Process]::Start($e.Info)
+                $e.Process.WaitForExit()
+            }
+            if ($e.Process.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $e.File)) { Write-Warning "adtwrap: could not export $($e.Key)" }
+            $keys = [AdtSnap]::AddReg($e.File, $e.From, $e.To, $w)
+            # Windows rewrites some keys whole (Group Policy deletes and fills
+            # HKLM\SOFTWARE\Policies): an export at that moment finds nothing, and exits 0.
+            for ($try = 0; $try -lt 3 -and $keys -eq 0 -and (Test-Path -LiteralPath "Registry::$($e.Key)"); $try++) {
+                "adtwrap: exporting $($e.Key) again (it came out empty)"
+                Start-Sleep -Milliseconds 500
+                $p = [System.Diagnostics.Process]::Start($e.Info)
+                $p.WaitForExit()
+                $keys = [AdtSnap]::AddReg($e.File, $e.From, $e.To, $w)
+            }
+            Remove-Item -LiteralPath $e.File -ErrorAction SilentlyContinue
+        }
+        foreach ($m in $loaded) { [GC]::Collect(); & reg.exe unload $m 2>$null | Out-Null }
     } finally {
         $w.Dispose()
     }

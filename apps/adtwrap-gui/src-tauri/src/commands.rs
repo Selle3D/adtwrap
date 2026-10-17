@@ -1008,6 +1008,16 @@ pub async fn rejudge_tests(
     adtwrap_app::rejudge_tests(&company, &dir).map_err(e)
 }
 
+/// Uses what the last sandbox test found: detection and the uninstall name.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn apply_test_findings(
+    state: tauri::State<'_, State>,
+    project_dir: String,
+) -> R<Vec<String>> {
+    let (company, dir) = writable(&state, &project_dir)?;
+    adtwrap_app::apply_test_findings(&company, &dir).map_err(e)
+}
+
 /// Stores the company's PFX password in Windows Credential Manager, or removes it.
 #[tauri::command(rename_all = "snake_case")]
 pub fn pfx_password(

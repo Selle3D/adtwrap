@@ -128,6 +128,24 @@ impl FootprintLine {
     }
 }
 
+/// An entry in Add/Remove Programs that an install added: what detection and the uninstall
+/// action can go by.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UninstallEntry {
+    /// The key as recorded: `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Git_is1`,
+    /// or `HKU\<sid>\...` for a per-user install.
+    pub key: String,
+    pub display_name: String,
+    pub display_version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uninstall_string: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quiet_uninstall_string: Option<String>,
+    /// Written by Windows Installer: the key's name is the product code.
+    #[serde(default)]
+    pub msi: bool,
+}
+
 /// A detection rule the footprint of an install suggests.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DetectionSuggestion {

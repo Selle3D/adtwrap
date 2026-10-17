@@ -211,6 +211,23 @@ impl DeployMode {
     }
 }
 
+/// Who a package installs for: the machine, as SYSTEM (how Intune and SCCM run it unless told
+/// otherwise), or the signed-in user, in that user's context (Intune "Install behavior:
+/// User", SCCM "Install for user"), for installers that only install per user.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum InstallAs {
+    #[default]
+    System,
+    User,
+}
+
+impl InstallAs {
+    pub fn is_system(&self) -> bool {
+        *self == Self::System
+    }
+}
+
 /// Session-level switches. Each maps onto an `Open-ADTSession` parameter carried in
 /// `$adtSession`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -218,6 +235,9 @@ impl DeployMode {
 pub struct Deployment {
     /// Default deploy mode written into the script; the command line still overrides it.
     pub deploy_mode: DeployMode,
+    /// The machine (SYSTEM) or the signed-in user.
+    #[serde(skip_serializing_if = "InstallAs::is_system")]
+    pub install_as: InstallAs,
     pub require_admin: bool,
     /// Report 3010 as success (`SuppressRebootPassThru`).
     pub suppress_reboot_exit_code: bool,
@@ -240,6 +260,7 @@ impl Default for Deployment {
     fn default() -> Self {
         Self {
             deploy_mode: DeployMode::Auto,
+            install_as: InstallAs::System,
             require_admin: true,
             suppress_reboot_exit_code: false,
             oobe_detection: true,

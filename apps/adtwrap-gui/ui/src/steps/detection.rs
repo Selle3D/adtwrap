@@ -1,7 +1,7 @@
 //! 4 Detection: the rules a deployment tool uses to decide the app is installed. They go
 //! into `Release\Detection`; the deployment script does not change.
 
-use adtwrap_types::footprint::DetectionSuggestion;
+use adtwrap_types::footprint::{DetectionSuggestion, UninstallEntry};
 use adtwrap_types::{DetectionRule, FileCheck, RegistryCheck, VersionOp};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
@@ -301,9 +301,11 @@ pub fn view() -> impl IntoView {
 }
 
 /// Rules the last sandbox test suggests from what the install added: its uninstall entry
-/// and its main program.
+/// and its main program. "Use what the test found" takes the uninstall entry for detection
+/// and its name for the uninstall in one go.
 fn suggestions(c: Ctx) -> impl IntoView {
-    let found = RwSignal::new(None::<(String, Vec<DetectionSuggestion>)>);
+    type Found = (String, Vec<DetectionSuggestion>, Vec<UninstallEntry>);
+    let found = RwSignal::new(None::<Found>);
     if let Some(dir) = c.project_dir() {
         spawn_local(async move {
             if let Ok(info) =
@@ -314,21 +316,52 @@ fn suggestions(c: Ctx) -> impl IntoView {
                         .into_iter()
                         .rev()
                         .find(|r| !r.suggestions.is_empty())
-                        .map(|r| (r.when, r.suggestions)),
+                        .map(|r| (r.when, r.suggestions, r.uninstall_entries)),
                 );
             }
         });
     }
+    let busy = RwSignal::new(false);
+    let apply = move |_| {
+        let Some(dir) = c.project_dir() else { return };
+        busy.set(true);
+        spawn_local(async move {
+            // What is still waiting to be saved goes first; the backend edits the file.
+            c.save_now().await;
+            match api::call::<Vec<String>>("apply_test_findings", json!({ "project_dir": dir }))
+                .await
+            {
+                Ok(notes) => {
+                    c.say(notes.join(". "));
+                    c.reload();
+                }
+                Err(e) => c.say(e),
+            }
+            busy.set(false);
+        });
+    };
     let in_use = move |rule: &DetectionRule| {
         c.project
             .with(|p| p.as_ref().is_some_and(|p| p.detection.contains(rule)))
     };
     move || {
-        found.get().map(|(when, list)| {
+        found.get().map(|(when, list, entries)| {
+            let names = entries
+                .iter()
+                .map(|u| format!("{} {}", u.display_name, u.display_version))
+                .collect::<Vec<_>>()
+                .join(", ");
             view! {
                 <section class="group">
                     <h3>"Suggested by the last test"</h3>
                     <p class="note">{format!("What the install added in Windows Sandbox ({when}) points to these rules. Version rules match this version and newer.")}</p>
+                    {(!entries.is_empty()).then(|| view! {
+                        <div style="display:flex;gap:10px;align-items:center;margin:8px 0 12px;flex-wrap:wrap">
+                            <button type="button" class="btn primary small"
+                                prop:disabled=move || c.read_only() || busy.get() on:click=apply>"Use what the test found"</button>
+                            <span class="note" style="margin:0">{format!("Detection by the uninstall entry and the uninstall by its name ({names})")}</span>
+                        </div>
+                    })}
                     <ul class="fp-ignored">{list.into_iter().map(|s| {
                         let rule = s.rule.clone();
                         let check = s.rule.clone();
