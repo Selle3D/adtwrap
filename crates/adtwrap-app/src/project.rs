@@ -225,10 +225,12 @@ mod tests {
         assert_eq!(save_project(tmp.path(), &project).unwrap(), project);
         project.install.clear();
         assert_eq!(save_project(tmp.path(), &project).unwrap(), project);
-        project.upgrade.push(adtwrap_types::UpgradeRule::ProductCode {
-            product_code: "{23170F69-40C1-2702-2301-000001000000}".into(),
-            description: None,
-        });
+        project
+            .upgrade
+            .push(adtwrap_types::UpgradeRule::ProductCode {
+                product_code: "{23170F69-40C1-2702-2301-000001000000}".into(),
+                description: None,
+            });
         assert_eq!(save_project(tmp.path(), &project).unwrap(), project);
     }
 }
