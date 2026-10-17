@@ -9,6 +9,7 @@ publish = false
 
 [dependencies]
 adtwrap-types.workspace = true
+cab = "0.6"
 ico.workspace = true
 msi.workspace = true
 object.workspace = true

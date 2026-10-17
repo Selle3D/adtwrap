@@ -266,7 +266,7 @@ mod tests {
     fn block(key: &str, text_value: Option<&str>, children: &[Vec<u8>]) -> Vec<u8> {
         let mut body = utf16z(key);
         let header = 6;
-        while (header + body.len()) % 4 != 0 {
+        while !(header + body.len()).is_multiple_of(4) {
             body.push(0);
         }
         let mut value_len = 0u16;
@@ -276,7 +276,7 @@ mod tests {
             body.extend(v);
         }
         for c in children {
-            while (header + body.len()) % 4 != 0 {
+            while !(header + body.len()).is_multiple_of(4) {
                 body.push(0);
             }
             body.extend(c);

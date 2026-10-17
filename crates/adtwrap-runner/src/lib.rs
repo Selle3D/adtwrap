@@ -244,12 +244,14 @@ impl Tail {
 /// PSADT writes its log as UTF-8; some installers' logs are UTF-16.
 fn decode(buf: &[u8]) -> String {
     let utf16 = buf.len() >= 2
-        && buf.len() % 2 == 0
+        && buf.len().is_multiple_of(2)
         && buf.iter().skip(1).step_by(2).filter(|b| **b == 0).count() * 2 > buf.len() / 2;
     if utf16 {
         let units: Vec<u16> = buf
-            .chunks_exact(2)
-            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| u16::from_le_bytes(*c))
             .collect();
         String::from_utf16_lossy(&units)
             .trim_start_matches('\u{feff}')

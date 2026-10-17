@@ -134,10 +134,10 @@ fn collect_files(base: &Path, dir: &Path, out: &mut Vec<String>) {
         let path = entry.path();
         if path.is_dir() {
             collect_files(base, &path, out);
-        } else if !is_housekeeping(&path) {
-            if let Ok(rel) = path.strip_prefix(base) {
-                out.push(rel.to_string_lossy().replace('/', "\\"));
-            }
+        } else if !is_housekeeping(&path)
+            && let Ok(rel) = path.strip_prefix(base)
+        {
+            out.push(rel.to_string_lossy().replace('/', "\\"));
         }
     }
 }

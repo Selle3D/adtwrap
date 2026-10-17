@@ -68,7 +68,120 @@ pub fn read(path: &Path, info: &mut InstallerInfo) -> Result<(), String> {
             }
         }
     }
+
+    // No Icon table entry (7-Zip, for one): take the icon of the program the MSI installs,
+    // read out of its embedded cabinet.
+    if info.icon_png.is_none()
+        && let Some((name, png)) = program_icon(&mut pkg, info.product_name.as_deref())
+    {
+        info.icon_png = Some(png);
+        info.icon_source = Some(format!("{name} in the MSI"));
+    }
     Ok(())
+}
+
+/// The installed program most likely to be "the app": one with a shortcut, then one whose
+/// name looks like the product, then the largest. Its icon is read from the copy inside the
+/// MSI's embedded cabinet.
+fn program_icon<F: std::io::Read + std::io::Seek>(
+    pkg: &mut Package<F>,
+    product: Option<&str>,
+) -> Option<(String, Vec<u8>)> {
+    if !pkg.has_table("File") {
+        return None;
+    }
+    // (file key, long name, component, size)
+    let files: Vec<(String, String, String, i64)> = pkg
+        .select_rows(Select::table("File").columns(&["File", "FileName", "Component_", "FileSize"]))
+        .ok()?
+        .filter_map(|r| {
+            let name = long_name(r[1].as_str()?);
+            name.to_ascii_lowercase().ends_with(".exe").then(|| {
+                (
+                    r[0].as_str().unwrap_or_default().to_string(),
+                    name,
+                    r[2].as_str().unwrap_or_default().to_string(),
+                    r[3].as_int().map_or(0, i64::from),
+                )
+            })
+        })
+        .collect();
+    if files.is_empty() {
+        return None;
+    }
+    let shortcuts: Vec<String> = if pkg.has_table("Shortcut") {
+        pkg.select_rows(Select::table("Shortcut").columns(&["Component_"]))
+            .ok()
+            .map(|rows| {
+                rows.filter_map(|r| r[0].as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let product = product.unwrap_or_default().to_ascii_lowercase();
+    let product_word: String = product
+        .split_whitespace()
+        .next()
+        .unwrap_or_default()
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .collect();
+    let looks_like_product = |name: &str| {
+        let n: String = name
+            .to_ascii_lowercase()
+            .trim_end_matches(".exe")
+            .chars()
+            .filter(char::is_ascii_alphanumeric)
+            .collect();
+        !product_word.is_empty() && (n.contains(&product_word) || product_word.contains(&n))
+    };
+    let mut ranked = files;
+    ranked.sort_by_key(|(_, name, comp, size)| {
+        (
+            std::cmp::Reverse(shortcuts.contains(comp)),
+            std::cmp::Reverse(looks_like_product(name)),
+            std::cmp::Reverse(*size),
+        )
+    });
+
+    // Embedded cabinets are Media rows whose Cabinet starts with `#`.
+    let cabinets: Vec<String> = pkg
+        .select_rows(Select::table("Media").columns(&["Cabinet"]))
+        .ok()?
+        .filter_map(|r| {
+            r[0].as_str()
+                .and_then(|c| c.strip_prefix('#'))
+                .map(str::to_string)
+        })
+        .collect();
+    for cab_name in cabinets {
+        let mut bytes = Vec::new();
+        if pkg
+            .read_stream(&cab_name)
+            .ok()?
+            .read_to_end(&mut bytes)
+            .is_err()
+        {
+            continue;
+        }
+        let Ok(mut cab) = cab::Cabinet::new(std::io::Cursor::new(bytes)) else {
+            continue;
+        };
+        for (key, name, _, _) in &ranked {
+            let Ok(mut reader) = cab.read_file(key) else {
+                continue;
+            };
+            let mut exe = Vec::new();
+            if reader.read_to_end(&mut exe).is_ok()
+                && let Some(png) = crate::exe::icon_png(&exe)
+            {
+                return Some((name.clone(), png));
+            }
+        }
+    }
+    None
 }
 
 fn properties<F: std::io::Read + std::io::Seek>(

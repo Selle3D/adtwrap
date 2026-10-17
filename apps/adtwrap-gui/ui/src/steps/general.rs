@@ -28,13 +28,18 @@ pub fn view() -> impl IntoView {
             .with(|p| p.as_ref().map(|p| p.app.name.clone()).unwrap_or_default());
         app_icon(url, name, "lg")
     };
-    let change_icon = move |_| {
+    // Takes the icon from a PNG, EXE or MSI; `None` asks for the file.
+    let set_icon = move |source: Option<String>| {
         let Some(dir) = c.project_dir() else { return };
         spawn_local(async move {
-            let Ok(Some(src)) =
-                api::call::<Option<String>>("pick_file", json!({ "kind": "icon" })).await
-            else {
-                return;
+            let src = match source {
+                Some(s) => s,
+                None => match api::call::<Option<String>>("pick_file", json!({ "kind": "icon" }))
+                    .await
+                {
+                    Ok(Some(s)) => s,
+                    _ => return,
+                },
             };
             match api::call::<String>("set_icon", json!({ "project_dir": dir, "source": src }))
                 .await
@@ -50,6 +55,16 @@ pub fn view() -> impl IntoView {
                 Err(e) => c.say(e),
             }
         });
+    };
+    let change_icon = move |_| set_icon(None);
+    // The installer already in Files, when the package has one.
+    let installer = move || {
+        let file = c.project.with(|p| {
+            p.as_ref()
+                .and_then(|p| p.source.as_ref().map(|s| s.file.clone()))
+        })?;
+        let dir = c.open.with(|o| o.as_ref().map(|o| o.project_dir.clone()))?;
+        (!file.is_empty()).then(|| format!(r"{dir}\Files\{file}"))
     };
     let templates = RwSignal::new(Vec::<String>::new());
     if let Some(name) = c
@@ -79,6 +94,10 @@ pub fn view() -> impl IntoView {
                     <span class="field-label">"Icon"</span>
                     {icon}
                     <button class="btn small" type="button" prop:disabled=move || c.read_only() on:click=change_icon>"Change…"</button>
+                    <Show when=move || installer().is_some()>
+                        <button class="btn small" type="button" prop:disabled=move || c.read_only()
+                            on:click=move |_| set_icon(installer())>"From the installer"</button>
+                    </Show>
                     <span class="inherit">"PNG, or the icon of an EXE or MSI"</span>
                 </div>
                 <div class="grid">

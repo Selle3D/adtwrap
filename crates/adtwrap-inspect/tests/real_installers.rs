@@ -28,6 +28,10 @@ fn seven_zip_msi() {
         info.executables
     );
     assert_eq!(info.sha256.len(), 64);
+    // No Icon table: the icon comes from 7zFM.exe in the embedded cabinet.
+    assert_eq!(info.icon_source.as_deref(), Some("7zFM.exe in the MSI"));
+    let png = info.icon_png.as_deref().unwrap();
+    assert!(png.starts_with(b"\x89PNG"));
 
     let p = suggest(&info);
     let app = &p.project.app;
