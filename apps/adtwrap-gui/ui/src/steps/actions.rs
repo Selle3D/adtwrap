@@ -4,6 +4,7 @@ use adtwrap_types::{Action, DeploymentKind, ParamInfo, ParamValue, Phase};
 use leptos::prelude::*;
 
 use super::{diagnostics, head};
+use crate::editor::CodeEditor;
 use crate::state::{Ctx, Step, ctx};
 
 const LANES: [(Phase, &str); 3] = [
@@ -126,12 +127,15 @@ pub fn view() -> impl IntoView {
         }
     };
 
-    let editor = move || {
+    // Only a new selection rebuilds the editor; edits to the step must not, or the field
+    // being typed in would lose focus.
+    let current = Memo::new(move |_| {
         let k = kind.get();
         sel.get()
             .filter(|i| get(c, k, *i, |_| ()).is_some())
-            .map(|i| action_editor(c, k, i, sel))
-    };
+            .map(|i| (k, i))
+    });
+    let editor = move || current.get().map(|(k, i)| action_editor(c, k, i, sel));
 
     view! {
         {head("Actions", "Each deployment type runs its Pre, Main and Post steps in order. Pick a step to edit it; the script on the right marks its lines.")}
@@ -190,10 +194,10 @@ fn action_editor(
             view! {
                 <div class="field wide" style="margin-top:10px">
                     <label>"PowerShell"</label>
-                    <textarea class="code-area" spellcheck="false" aria-label="PowerShell"
-                        prop:value=move || get(c, k, i, |a| a.script.clone().unwrap_or_default()).unwrap_or_default()
-                        prop:readOnly=move || c.read_only()
-                        on:input=move |ev| { let v = event_target_value(&ev); set(c, k, i, |a| a.script = Some(v)) }></textarea>
+                    <CodeEditor
+                        value=Signal::derive(move || get(c, k, i, |a| a.script.clone().unwrap_or_default()).unwrap_or_default())
+                        read_only=Signal::derive(move || c.read_only())
+                        on_change=move |v| set(c, k, i, |a| a.script = Some(v)) />
                 </div>
             }
             .into_any()

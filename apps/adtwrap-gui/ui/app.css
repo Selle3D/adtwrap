@@ -20,3 +20,4 @@ body { margin: 0; overflow: hidden; }
 .empty-state > div { max-width: 52ch; display: grid; gap: 12px; justify-items: center; }
 .welcome h2 { margin: 0; color: var(--fg); }
 .drop.over { outline: 2px solid var(--accent); }
+.code-host { width: 100%; border: 1px solid var(--line); border-radius: var(--r); overflow: hidden; margin-top: 4px; }

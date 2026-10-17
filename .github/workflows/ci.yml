@@ -12,7 +12,7 @@ jobs:
   check:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Toolchain
         run: rustup show active-toolchain
       - name: Format
@@ -30,7 +30,7 @@ jobs:
       run:
         working-directory: apps/adtwrap-gui
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Front-end placeholder
         run: mkdir ui/dist
       - name: Format
@@ -45,7 +45,7 @@ jobs:
   deny:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: cargo-deny
         uses: EmbarkStudios/cargo-deny-action@v2
       - name: cargo-deny (window)

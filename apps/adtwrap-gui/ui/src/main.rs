@@ -3,6 +3,7 @@
 
 mod api;
 mod dto;
+mod editor;
 mod md;
 mod modals;
 mod script;

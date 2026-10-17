@@ -62,7 +62,8 @@ design\                   HTML mockup
 `apps\adtwrap-gui` is a Tauri 2 backend (`src-tauri`) and a Leptos front end (`ui`) compiled to
 WebAssembly by Trunk. There is no npm and nothing is loaded from the network at run time.
 The front end can only call adtwrap's own commands, and those accept only paths inside a
-registered company folder.
+registered company folder. Scripts are edited in Monaco, vendored under `ui\vendor\monaco`
+(version and hash in `VERSION` there), with completion from the PSADT catalog.
 
 ```powershell
 cargo install --locked trunk tauri-cli

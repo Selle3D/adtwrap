@@ -316,6 +316,7 @@ impl Ctx {
                         ));
                     }
                     self.project.set(Some(o.project.clone()));
+                    crate::editor::set_files(&o.files);
                     self.open.set(Some(o));
                     self.preview.set(None);
                     self.save.set(Save::Saved);
@@ -343,6 +344,7 @@ impl Ctx {
                 .await
                 {
                     self.project.set(Some(o.project.clone()));
+                    crate::editor::set_files(&o.files);
                     self.open.set(Some(o));
                     self.step.set(step);
                     self.refresh_preview().await;

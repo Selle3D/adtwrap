@@ -5,6 +5,7 @@ use adtwrap_types::{DetectionRule, FileCheck, RegistryCheck, VersionOp};
 use leptos::prelude::*;
 
 use super::{diagnostics, head};
+use crate::editor::CodeEditor;
 use crate::state::{Ctx, Step, ctx};
 use crate::widgets::{tag, untag};
 
@@ -140,8 +141,12 @@ fn set_op(r: &mut DetectionRule, v: String) {
 }
 
 fn rule_editor(c: Ctx, i: usize, kind: &'static str) -> impl IntoView {
-    let has_op = move || rule(c, i, |r| op_of(r).is_some()).unwrap_or(false);
-    let ops = move || has_op().then(|| choose(c, i, "Operator", OPS, op_of, set_op));
+    let has_op = Memo::new(move |_| rule(c, i, |r| op_of(r).is_some()).unwrap_or(false));
+    let ops = move || {
+        has_op
+            .get()
+            .then(|| choose(c, i, "Operator", OPS, op_of, set_op))
+    };
     let body = match kind {
         "msi" => view! {
             <div class="grid">
@@ -204,10 +209,10 @@ fn rule_editor(c: Ctx, i: usize, kind: &'static str) -> impl IntoView {
         _ => view! {
             <div class="field wide">
                 <label>"PowerShell: write output and exit 0 when installed"</label>
-                <textarea class="code-area" spellcheck="false" aria-label="Detection script"
-                    prop:value=move || rule(c, i, |r| match r { DetectionRule::Script { script } => script.clone(), _ => String::new() }).unwrap_or_default()
-                    prop:readOnly=move || c.read_only()
-                    on:input=move |ev| { let v = event_target_value(&ev); edit(c, i, |r| if let DetectionRule::Script { script } = r { *script = v }) }></textarea>
+                <CodeEditor
+                    value=Signal::derive(move || rule(c, i, |r| match r { DetectionRule::Script { script } => script.clone(), _ => String::new() }).unwrap_or_default())
+                    read_only=Signal::derive(move || c.read_only())
+                    on_change=move |v| edit(c, i, |r| if let DetectionRule::Script { script } = r { *script = v }) />
             </div>
         }.into_any(),
     };

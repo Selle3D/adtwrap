@@ -1,0 +1,9 @@
+monaco-editor 0.57.0 (MIT), the min/vs build from
+https://registry.npmjs.org/monaco-editor/-/monaco-editor-0.57.0.tgz
+sha512-5BkI9KGoqrNvBGUe15/QlZq3OooZ8WLg1AxTpaqHRCP3HNpzPPZKE2EDz8M7c+VRmCeUw1Brp4cx/PWm3kI/5A==
+
+Removed, as the window only edits PowerShell: vs/language (TypeScript, CSS, HTML, JSON
+services), their workers under vs/assets, and vs/nls (translations; the UI is English).
+
+Changed: one unused codicon was renamed (to `agentx`) in editor.worker, editorWebWorkerMain
+and editorWorkerHost; nothing refers to it.
