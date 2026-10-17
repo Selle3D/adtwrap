@@ -1,0 +1,25 @@
+# The window: a Tauri 2 backend and a Leptos front end compiled to WebAssembly.
+# Its own workspace, so the core workspace's `cargo test` stays quick.
+[workspace]
+resolver = "3"
+members = ["src-tauri", "ui"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+
+[workspace.dependencies]
+adtwrap-types = { path = "../../crates/adtwrap-types" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[profile.release]
+lto = "thin"
+strip = true
+
+[profile.release.package.adtwrap-ui]
+opt-level = "z"

@@ -1,0 +1,28 @@
+[package]
+name = "adtwrap-gui"
+description = "The adtwrap window."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+adtwrap-types.workspace = true
+adtwrap-core = { path = "../../../crates/adtwrap-core" }
+adtwrap-catalog = { path = "../../../crates/adtwrap-catalog" }
+adtwrap-inspect = { path = "../../../crates/adtwrap-inspect" }
+adtwrap-gen = { path = "../../../crates/adtwrap-gen" }
+adtwrap-psadt = { path = "../../../crates/adtwrap-psadt" }
+adtwrap-workspace = { path = "../../../crates/adtwrap-workspace" }
+adtwrap-app = { path = "../../../crates/adtwrap-app" }
+base64 = "0.22"
+serde.workspace = true
+serde_json.workspace = true
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+
+[lints]
+workspace = true

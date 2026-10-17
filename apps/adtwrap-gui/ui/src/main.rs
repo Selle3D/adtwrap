@@ -1,0 +1,19 @@
+//! The adtwrap window's front end. Built by Trunk to WebAssembly and loaded by Tauri; all
+//! file and process work happens in the backend commands.
+
+mod api;
+mod dto;
+mod md;
+mod modals;
+mod script;
+mod settings;
+mod shell;
+mod start;
+mod state;
+mod steps;
+mod widgets;
+
+fn main() {
+    console_error_panic_hook::set_once();
+    leptos::mount::mount_to_body(shell::App);
+}

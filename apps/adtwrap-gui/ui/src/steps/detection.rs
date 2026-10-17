@@ -1,0 +1,290 @@
+//! 4 Detection: the rules a deployment tool uses to decide the app is installed. They go
+//! into `Release\Detection`; the deployment script does not change.
+
+use adtwrap_types::{DetectionRule, FileCheck, RegistryCheck, VersionOp};
+use leptos::prelude::*;
+
+use super::{diagnostics, head};
+use crate::state::{Ctx, Step, ctx};
+use crate::widgets::{tag, untag};
+
+const OPS: &[(&str, &str)] = &[
+    ("equals", "equals"),
+    ("not-equals", "not equal to"),
+    ("greater-than", "greater than"),
+    ("greater-than-or-equal", "greater than or equal to"),
+    ("less-than", "less than"),
+    ("less-than-or-equal", "less than or equal to"),
+];
+
+fn rule<T>(c: Ctx, i: usize, f: impl FnOnce(&DetectionRule) -> T) -> Option<T> {
+    c.project
+        .with(|p| p.as_ref().and_then(|p| p.detection.get(i)).map(f))
+}
+
+fn edit(c: Ctx, i: usize, f: impl FnOnce(&mut DetectionRule)) {
+    c.edit(|p| {
+        if let Some(r) = p.detection.get_mut(i) {
+            f(r);
+        }
+    });
+}
+
+fn field(
+    c: Ctx,
+    i: usize,
+    label: &'static str,
+    mono: bool,
+    get: fn(&DetectionRule) -> Option<String>,
+    set: fn(&mut DetectionRule, String),
+) -> impl IntoView {
+    view! {
+        <div class="field">
+            <label>{label}</label>
+            <input type="text" class:mono=mono aria-label=label
+                prop:value=move || rule(c, i, get).flatten().unwrap_or_default()
+                prop:readOnly=move || c.read_only()
+                on:input=move |ev| { let v = event_target_value(&ev); edit(c, i, |r| set(r, v)) } />
+        </div>
+    }
+}
+
+fn choose(
+    c: Ctx,
+    i: usize,
+    label: &'static str,
+    options: &'static [(&'static str, &'static str)],
+    get: fn(&DetectionRule) -> Option<String>,
+    set: fn(&mut DetectionRule, String),
+) -> impl IntoView {
+    view! {
+        <div class="field">
+            <label>{label}</label>
+            <select aria-label=label prop:disabled=move || c.read_only()
+                on:change=move |ev| { let v = event_target_value(&ev); edit(c, i, |r| set(r, v)) }>
+                {options.iter().map(|(v, l)| {
+                    let v = *v;
+                    view! { <option value=v selected=move || rule(c, i, get).flatten().as_deref() == Some(v)>{*l}</option> }
+                }).collect_view()}
+            </select>
+        </div>
+    }
+}
+
+fn opt(v: String) -> Option<String> {
+    (!v.trim().is_empty()).then_some(v)
+}
+
+/// A registry or file check as (kind, operator).
+fn split_reg(c: &RegistryCheck) -> (&'static str, Option<VersionOp>) {
+    match c {
+        RegistryCheck::Exists => ("exists", None),
+        RegistryCheck::NotExists => ("not-exists", None),
+        RegistryCheck::StringEquals => ("string-equals", None),
+        RegistryCheck::StringNotEquals => ("string-not-equals", None),
+        RegistryCheck::Version(o) => ("version", Some(*o)),
+        RegistryCheck::Integer(o) => ("integer", Some(*o)),
+    }
+}
+
+fn join_reg(kind: &str, op: VersionOp) -> RegistryCheck {
+    match kind {
+        "not-exists" => RegistryCheck::NotExists,
+        "string-equals" => RegistryCheck::StringEquals,
+        "string-not-equals" => RegistryCheck::StringNotEquals,
+        "version" => RegistryCheck::Version(op),
+        "integer" => RegistryCheck::Integer(op),
+        _ => RegistryCheck::Exists,
+    }
+}
+
+fn split_file(c: &FileCheck) -> (&'static str, Option<VersionOp>) {
+    match c {
+        FileCheck::Exists => ("exists", None),
+        FileCheck::Version(o) => ("version", Some(*o)),
+        FileCheck::SizeMb(o) => ("size-mb", Some(*o)),
+        FileCheck::Modified(o) => ("modified", Some(*o)),
+        FileCheck::Created(o) => ("created", Some(*o)),
+    }
+}
+
+fn join_file(kind: &str, op: VersionOp) -> FileCheck {
+    match kind {
+        "version" => FileCheck::Version(op),
+        "size-mb" => FileCheck::SizeMb(op),
+        "modified" => FileCheck::Modified(op),
+        "created" => FileCheck::Created(op),
+        _ => FileCheck::Exists,
+    }
+}
+
+fn op_of(r: &DetectionRule) -> Option<String> {
+    match r {
+        DetectionRule::Msi { op, .. } => Some(tag(op)),
+        DetectionRule::Registry { check, .. } => split_reg(check).1.map(|o| tag(&o)),
+        DetectionRule::File { check, .. } => split_file(check).1.map(|o| tag(&o)),
+        DetectionRule::Script { .. } => None,
+    }
+}
+
+fn set_op(r: &mut DetectionRule, v: String) {
+    let Some(o) = untag::<VersionOp>(&v) else {
+        return;
+    };
+    match r {
+        DetectionRule::Msi { op, .. } => *op = o,
+        DetectionRule::Registry { check, .. } => *check = join_reg(split_reg(check).0, o),
+        DetectionRule::File { check, .. } => *check = join_file(split_file(check).0, o),
+        DetectionRule::Script { .. } => {}
+    }
+}
+
+fn rule_editor(c: Ctx, i: usize, kind: &'static str) -> impl IntoView {
+    let has_op = move || rule(c, i, |r| op_of(r).is_some()).unwrap_or(false);
+    let ops = move || has_op().then(|| choose(c, i, "Operator", OPS, op_of, set_op));
+    let body = match kind {
+        "msi" => view! {
+            <div class="grid">
+                {field(c, i, "Product code", true,
+                    |r| match r { DetectionRule::Msi { product_code, .. } => Some(product_code.clone()), _ => None },
+                    |r, v| if let DetectionRule::Msi { product_code, .. } = r { *product_code = v })}
+                {field(c, i, "Version (optional)", true,
+                    |r| match r { DetectionRule::Msi { version, .. } => version.clone(), _ => None },
+                    |r, v| if let DetectionRule::Msi { version, .. } = r { *version = opt(v) })}
+                {ops}
+            </div>
+        }.into_any(),
+        "registry" => view! {
+            <div class="grid">
+                {choose(c, i, "Hive", &[("HKLM", "HKLM"), ("HKCU", "HKCU"), ("HKCR", "HKCR"), ("HKU", "HKU")],
+                    |r| match r { DetectionRule::Registry { hive, .. } => Some(hive.clone()), _ => None },
+                    |r, v| if let DetectionRule::Registry { hive, .. } = r { *hive = v })}
+                <div class="field wide">{field(c, i, "Key", true,
+                    |r| match r { DetectionRule::Registry { key, .. } => Some(key.clone()), _ => None },
+                    |r, v| if let DetectionRule::Registry { key, .. } = r { *key = v })}</div>
+                {field(c, i, "Value name (empty: the key)", true,
+                    |r| match r { DetectionRule::Registry { value, .. } => value.clone(), _ => None },
+                    |r, v| if let DetectionRule::Registry { value, .. } = r { *value = opt(v) })}
+                {choose(c, i, "Check", &[("exists", "exists"), ("not-exists", "does not exist"), ("string-equals", "text equals"),
+                        ("string-not-equals", "text not equal to"), ("version", "version"), ("integer", "number")],
+                    |r| match r { DetectionRule::Registry { check, .. } => Some(split_reg(check).0.to_string()), _ => None },
+                    |r, v| if let DetectionRule::Registry { check, .. } = r {
+                        let op = split_reg(check).1.unwrap_or_default();
+                        *check = join_reg(&v, op);
+                    })}
+                {ops}
+                {field(c, i, "Data", true,
+                    |r| match r { DetectionRule::Registry { data, .. } => data.clone(), _ => None },
+                    |r, v| if let DetectionRule::Registry { data, .. } = r { *data = opt(v) })}
+                {wow(c, i)}
+            </div>
+        }.into_any(),
+        "file" => view! {
+            <div class="grid">
+                <div class="field wide">{field(c, i, "Folder", true,
+                    |r| match r { DetectionRule::File { path, .. } => Some(path.clone()), _ => None },
+                    |r, v| if let DetectionRule::File { path, .. } = r { *path = v })}</div>
+                {field(c, i, "File", true,
+                    |r| match r { DetectionRule::File { file, .. } => Some(file.clone()), _ => None },
+                    |r, v| if let DetectionRule::File { file, .. } = r { *file = v })}
+                {choose(c, i, "Check", &[("exists", "exists"), ("version", "file version"), ("size-mb", "size in MB"),
+                        ("modified", "modified date"), ("created", "created date")],
+                    |r| match r { DetectionRule::File { check, .. } => Some(split_file(check).0.to_string()), _ => None },
+                    |r, v| if let DetectionRule::File { check, .. } = r {
+                        let op = split_file(check).1.unwrap_or_default();
+                        *check = join_file(&v, op);
+                    })}
+                {ops}
+                {field(c, i, "Value", true,
+                    |r| match r { DetectionRule::File { value, .. } => value.clone(), _ => None },
+                    |r, v| if let DetectionRule::File { value, .. } = r { *value = opt(v) })}
+                {wow(c, i)}
+            </div>
+        }.into_any(),
+        _ => view! {
+            <div class="field wide">
+                <label>"PowerShell: write output and exit 0 when installed"</label>
+                <textarea class="code-area" spellcheck="false" aria-label="Detection script"
+                    prop:value=move || rule(c, i, |r| match r { DetectionRule::Script { script } => script.clone(), _ => String::new() }).unwrap_or_default()
+                    prop:readOnly=move || c.read_only()
+                    on:input=move |ev| { let v = event_target_value(&ev); edit(c, i, |r| if let DetectionRule::Script { script } = r { *script = v }) }></textarea>
+            </div>
+        }.into_any(),
+    };
+    let title = match kind {
+        "msi" => "MSI product",
+        "registry" => "Registry",
+        "file" => "File",
+        _ => "Script",
+    };
+    view! {
+        <section class="group">
+            <h3><span class="badge kind">{title}</span>{format!("Rule {}", i + 1)}<span class="spacer"></span>
+                <button class="btn small" type="button" prop:disabled=move || c.read_only()
+                    on:click=move |_| c.edit(|p| { if i < p.detection.len() { p.detection.remove(i); } })>"Remove"</button>
+            </h3>
+            {body}
+        </section>
+    }
+}
+
+fn wow(c: Ctx, i: usize) -> impl IntoView {
+    view! {
+        <label class="toggle"><input type="checkbox"
+            prop:checked=move || rule(c, i, |r| matches!(r, DetectionRule::Registry { wow6432: true, .. } | DetectionRule::File { wow6432: true, .. })).unwrap_or(false)
+            prop:disabled=move || c.read_only()
+            on:change=move |ev| {
+                let v = event_target_checked(&ev);
+                edit(c, i, |r| match r {
+                    DetectionRule::Registry { wow6432, .. } | DetectionRule::File { wow6432, .. } => *wow6432 = v,
+                    _ => {}
+                });
+            } />
+            <span>"32-bit location"<small>"Look in the WOW6432Node / Program Files (x86) view."</small></span></label>
+    }
+}
+
+pub fn view() -> impl IntoView {
+    let c = ctx();
+    c.span.set(None);
+    let rows = move || {
+        c.project.with(|p| {
+            p.as_ref()
+                .map(|p| {
+                    p.detection
+                        .iter()
+                        .enumerate()
+                        .map(|(i, r)| (i, r.kind()))
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default()
+        })
+    };
+    let add = move |r: DetectionRule| move |_| c.edit(|p| p.detection.push(r.clone()));
+    let msi = move || {
+        c.project.with(|p| {
+            p.as_ref()
+                .and_then(|p| p.source.as_ref())
+                .and_then(|s| s.product_code.clone())
+                .unwrap_or_default()
+        })
+    };
+    view! {
+        {head("Detection", "All rules must match for the app to count as installed. They are written to Release\\Detection as a script and in the manifest.")}
+        {diagnostics(Step::Detection)}
+        <For each=rows key=|r| *r children=move |(i, kind)| rule_editor(c, i, kind) />
+        <Show when=move || rows().is_empty()>
+            <p class="note">"No rules yet. An MSI gets one from its product code when it is imported."</p>
+        </Show>
+        <div class="row-actions">
+            <button class="btn" type="button" prop:disabled=move || c.read_only() on:click=move |ev| {
+                add(DetectionRule::Msi { product_code: msi(), version: None, op: VersionOp::default() })(ev)
+            }>"+ MSI"</button>
+            <button class="btn" type="button" prop:disabled=move || c.read_only() on:click=add(DetectionRule::Registry {
+                hive: "HKLM".into(), key: String::new(), value: None, check: RegistryCheck::Exists, data: None, wow6432: false })>"+ Registry"</button>
+            <button class="btn" type="button" prop:disabled=move || c.read_only() on:click=add(DetectionRule::File {
+                path: String::new(), file: String::new(), check: FileCheck::Exists, value: None, wow6432: false })>"+ File"</button>
+            <button class="btn" type="button" prop:disabled=move || c.read_only() on:click=add(DetectionRule::Script { script: String::new() })>"+ Script"</button>
+        </div>
+    }
+}

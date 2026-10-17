@@ -3,9 +3,9 @@
 A Windows desktop app (and command line) that wraps MSI and EXE installers in
 [PSAppDeployToolkit](https://psappdeploytoolkit.com/) v4 packages.
 
-> Status: phase 2. The core and the command line work end to end: an MSI or EXE becomes a
-> verified PSAppDeployToolkit 4.1.8 release with detection, manifest and documentation. The
-> window (Tauri + Leptos) comes next; its approved design is `design\mockup.html`.
+> Status: phase 3. The core, the command line and the window work end to end: an MSI or EXE
+> becomes a verified PSAppDeployToolkit 4.1.8 release with detection, manifest and
+> documentation. Test runs (local and Windows Sandbox) and the installer come next.
 
 ## Quick start
 
@@ -56,6 +56,23 @@ crates\adtwrap-cli        adtwrap.exe
 apps\adtwrap-gui          Tauri 2 + Leptos window (own workspace)
 design\                   HTML mockup
 ```
+
+## The window
+
+`apps\adtwrap-gui` is a Tauri 2 backend (`src-tauri`) and a Leptos front end (`ui`) compiled to
+WebAssembly by Trunk. There is no npm and nothing is loaded from the network at run time.
+The front end can only call adtwrap's own commands, and those accept only paths inside a
+registered company folder.
+
+```powershell
+cargo install --locked trunk tauri-cli
+cargo install --locked wasm-bindgen-cli --version 0.2.129   # must match Cargo.lock
+cd apps\adtwrap-gui\src-tauri
+cargo tauri dev
+```
+
+Set `ADTWRAP_SETTINGS_DIR` to a scratch folder to try the window without touching
+`%APPDATA%\adtwrap`.
 
 ## Development
 

@@ -12,10 +12,12 @@ pub use adtwrap_types::Diagnostic;
 mod build;
 mod env;
 mod new;
+pub mod project;
 
 pub use build::{BuildOptions, BuildReport, build};
 pub use env::Env;
 pub use new::{NewPackage, NewRequest, import_installer, new_package, new_version};
+pub use project::{Preview, preview, save_project};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

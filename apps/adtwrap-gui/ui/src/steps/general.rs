@@ -1,0 +1,149 @@
+//! 1 General: the application, the session switches and Company Portal metadata.
+
+use adtwrap_types::{Arch, DeployMode};
+use leptos::prelude::*;
+use leptos::task::spawn_local;
+use serde_json::json;
+
+use super::{diagnostics, head};
+use crate::api;
+use crate::state::{Step, ctx};
+use crate::widgets::*;
+
+const ARCH: &[(&str, &str)] = &[("x64", "x64"), ("x86", "x86"), ("arm64", "arm64")];
+const MODES: &[(DeployMode, &str)] = &[
+    (DeployMode::Auto, "Auto"),
+    (DeployMode::Interactive, "Interactive"),
+    (DeployMode::NonInteractive, "NonInteractive"),
+    (DeployMode::Silent, "Silent"),
+];
+
+pub fn view() -> impl IntoView {
+    let c = ctx();
+    c.span.set(Some("session".into()));
+    let icon = move || {
+        let url = c.open.with(|o| o.as_ref().and_then(|o| o.icon.clone()));
+        let name = c
+            .project
+            .with(|p| p.as_ref().map(|p| p.app.name.clone()).unwrap_or_default());
+        app_icon(url, name, "lg")
+    };
+    let change_icon = move |_| {
+        let Some(dir) = c.project_dir() else { return };
+        spawn_local(async move {
+            let Ok(Some(src)) =
+                api::call::<Option<String>>("pick_file", json!({ "kind": "icon" })).await
+            else {
+                return;
+            };
+            match api::call::<String>("set_icon", json!({ "project_dir": dir, "source": src }))
+                .await
+            {
+                Ok(url) => {
+                    c.open.update(|o| {
+                        if let Some(o) = o {
+                            o.icon = Some(url)
+                        }
+                    });
+                    c.edit(|p| p.app.icon = Some("Assets/AppIcon.png".into()));
+                }
+                Err(e) => c.say(e),
+            }
+        });
+    };
+    let templates = RwSignal::new(Vec::<String>::new());
+    if let Some(name) = c
+        .open
+        .with_untracked(|o| o.as_ref().map(|o| o.company.clone()))
+    {
+        spawn_local(async move {
+            if let Ok(v) =
+                api::call::<crate::dto::CompanyView>("company_get", json!({ "name": name })).await
+            {
+                templates.set(v.templates);
+            }
+        });
+    }
+    let mode = move || {
+        c.project
+            .with(|p| p.as_ref().map(|p| p.deployment.deploy_mode))
+    };
+
+    view! {
+        {head("General", "What is being packaged, and how the session behaves. The command line can still override the deploy mode.")}
+        {diagnostics(Step::General)}
+        <section class="group">
+            <h3>"Application"</h3>
+            <div class="app-block">
+                <div class="icon-col">
+                    <span class="field-label">"Icon"</span>
+                    {icon}
+                    <button class="btn small" type="button" prop:disabled=move || c.read_only() on:click=change_icon>"Change…"</button>
+                    <span class="inherit">"PNG, or the icon of an EXE or MSI"</span>
+                </div>
+                <div class="grid">
+                    {text("Vendor", |p| p.app.vendor.clone(), |p, v| p.app.vendor = v)}
+                    {text("Name", |p| p.app.name.clone(), |p, v| p.app.name = v)}
+                    {text("Version", |p| p.app.version.clone(), |p, v| p.app.version = v)}
+                    {select("Architecture", ARCH, |p| p.app.arch.as_str().to_string(), |p, v| {
+                        if let Some(a) = untag::<Arch>(&v) { p.app.arch = a }
+                    })}
+                    {text("Language", |p| p.app.lang.clone(), |p, v| p.app.lang = v)}
+                    {text("Revision", |p| p.app.revision.clone(), |p, v| p.app.revision = v)}
+                    {text_opt("Author", |p| p.app.author.clone(), |p, v| p.app.author = v)}
+                    {text("Script version", |p| p.app.script_version.clone(), |p, v| p.app.script_version = v)}
+                    {area_opt("Description", |p| p.app.description.clone(), |p, v| p.app.description = v)}
+                </div>
+            </div>
+        </section>
+        <section class="group">
+            <h3>"Deployment"</h3>
+            <div class="field" style="margin-bottom:12px">
+                <label>"Deploy mode"</label>
+                <div class="seg" role="group" aria-label="Deploy mode">
+                    {MODES.iter().map(|(m, l)| {
+                        let m = *m;
+                        view! { <button type="button" aria-pressed=move || (mode() == Some(m)).to_string()
+                            on:click=move |_| c.edit(|p| p.deployment.deploy_mode = m)>{*l}</button> }
+                    }).collect_view()}
+                </div>
+            </div>
+            <div class="toggles">
+                {toggle("Require administrator", "Stop when not elevated.", |p| p.deployment.require_admin, |p, v| p.deployment.require_admin = v)}
+                {toggle("Report 3010 as success", "SuppressRebootPassThru: a pending restart is not a failure.", |p| p.deployment.suppress_reboot_exit_code, |p, v| p.deployment.suppress_reboot_exit_code = v)}
+                {toggle("OOBE detection", "Switch to Silent while Windows setup runs.", |p| p.deployment.oobe_detection, |p, v| p.deployment.oobe_detection = v)}
+                {toggle("Session detection", "In Auto mode, decide whether a UI can be shown.", |p| p.deployment.session_detection, |p, v| p.deployment.session_detection = v)}
+                {toggle("Terminal Server mode", "Put RDS hosts in install mode for the run.", |p| p.deployment.terminal_server_mode, |p, v| p.deployment.terminal_server_mode = v)}
+                {toggle("Mount WIM", "Mount the first WIM in Files.", |p| p.deployment.mount_wim, |p, v| p.deployment.mount_wim = v)}
+            </div>
+            <div class="grid" style="margin-top:12px">
+                {ints("Success exit codes", |p| p.deployment.success_exit_codes.clone(), |p, v| p.deployment.success_exit_codes = v)}
+                {ints("Restart exit codes", |p| p.deployment.reboot_exit_codes.clone(), |p, v| p.deployment.reboot_exit_codes = v)}
+                {text_opt("Install name", |p| p.deployment.install_name.clone(), |p, v| p.deployment.install_name = v)}
+                {text_opt("Install title", |p| p.deployment.install_title.clone(), |p, v| p.deployment.install_title = v)}
+                <div class="field">
+                    <label>"Template"</label>
+                    <select aria-label="Template" prop:disabled=move || c.read_only()
+                        on:change=move |ev| { let v = event_target_value(&ev); c.edit(|p| p.template = (!v.is_empty()).then_some(v)) }>
+                        <option value="" selected=move || c.project.with(|p| p.as_ref().is_some_and(|p| p.template.is_none()))>"Company default"</option>
+                        <option value="builtin" selected=move || c.project.with(|p| p.as_ref().and_then(|p| p.template.clone()).as_deref() == Some("builtin"))>"builtin"</option>
+                        {move || templates.get().into_iter().map(|t| {
+                            let t2 = t.clone();
+                            let v = t.clone(); view! { <option value=v selected=move || c.project.with(|p| p.as_ref().and_then(|p| p.template.clone()) == Some(t2.clone()))>{t}</option> }
+                        }).collect_view()}
+                    </select>
+                </div>
+            </div>
+        </section>
+        <section class="group" data-feature="intune">
+            <h3>"Company Portal" <span class="inherit">"Intune"</span></h3>
+            <div class="grid">
+                {text_opt("Information URL", |p| p.portal.information_url.clone(), |p, v| p.portal.information_url = v)}
+                {text("Categories", |p| p.portal.categories.join(", "), |p, v| {
+                    p.portal.categories = v.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()
+                })}
+                {area_opt("Notes", |p| p.portal.notes.clone(), |p, v| p.portal.notes = v)}
+            </div>
+        </section>
+    }
+}

@@ -3,3 +3,4 @@
 /apps/*/ui/dist/
 /release/
 *.intunewin
+/apps/*/src-tauri/gen/

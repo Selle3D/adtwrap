@@ -1,0 +1,57 @@
+//! The adtwrap window: a thin Tauri layer over `adtwrap-app`. The front end can only call
+//! the commands registered here; every path it sends is checked against the registered
+//! company folders before anything is read or written.
+
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod commands;
+
+use tauri::{Emitter, Manager};
+
+fn main() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .manage(commands::State::load())
+        .invoke_handler(tauri::generate_handler![
+            commands::app_info,
+            commands::settings_update,
+            commands::company_add,
+            commands::company_remove,
+            commands::company_use,
+            commands::company_get,
+            commands::company_save,
+            commands::index,
+            commands::package,
+            commands::read_doc,
+            commands::open_project,
+            commands::close_project,
+            commands::save_project,
+            commands::preview,
+            commands::build,
+            commands::pick_file,
+            commands::pick_folder,
+            commands::inspect,
+            commands::new_package,
+            commands::new_version,
+            commands::import_installer,
+            commands::set_icon,
+            commands::notes_save,
+            commands::catalog,
+            commands::complete,
+            commands::show_in_explorer,
+            commands::open_default,
+            commands::acquire_toolkit,
+        ])
+        .on_window_event(|window, event| match event {
+            tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) => {
+                let paths: Vec<String> = paths.iter().map(|p| p.display().to_string()).collect();
+                let _ = window.emit("file-dropped", paths);
+            }
+            tauri::WindowEvent::Destroyed => {
+                window.state::<commands::State>().release();
+            }
+            _ => {}
+        })
+        .run(tauri::generate_context!())
+        .expect("the adtwrap window failed to start");
+}

@@ -1,0 +1,430 @@
+//! 3 Actions: the steps of Install, Uninstall and Repair, in Pre, Main and Post lanes.
+
+use adtwrap_types::{Action, DeploymentKind, ParamInfo, ParamValue, Phase};
+use leptos::prelude::*;
+
+use super::{diagnostics, head};
+use crate::state::{Ctx, Step, ctx};
+
+const LANES: [(Phase, &str); 3] = [
+    (Phase::Pre, "Pre"),
+    (Phase::Main, "Main"),
+    (Phase::Post, "Post"),
+];
+
+fn get<T>(c: Ctx, kind: DeploymentKind, i: usize, f: impl FnOnce(&Action) -> T) -> Option<T> {
+    c.project
+        .with(|p| p.as_ref().and_then(|p| p.actions(kind).get(i)).map(f))
+}
+
+fn set(c: Ctx, kind: DeploymentKind, i: usize, f: impl FnOnce(&mut Action)) {
+    c.edit(|p| {
+        if let Some(a) = p.actions_mut(kind).get_mut(i) {
+            f(a);
+        }
+    });
+}
+
+fn param_info(c: Ctx, command: &str, name: &str) -> Option<ParamInfo> {
+    c.catalog.with(|cat| {
+        cat.as_ref()?
+            .commands
+            .iter()
+            .find(|k| k.name.eq_ignore_ascii_case(command))?
+            .param(name)
+            .cloned()
+    })
+}
+
+pub fn view() -> impl IntoView {
+    let c = ctx();
+    let kind = RwSignal::new(DeploymentKind::Install);
+    let sel = RwSignal::new(None::<usize>);
+    Effect::new(move |_| {
+        let id = sel.get().map(|i| format!("{}[{i}]", kind.get().key()));
+        c.span.set(id);
+    });
+
+    let count = move |k: DeploymentKind| {
+        c.project
+            .with(|p| p.as_ref().map_or(0, |p| p.actions(k).len()))
+    };
+    let tabs = DeploymentKind::ALL
+        .iter()
+        .map(|k| {
+            let k = *k;
+            view! {
+                <button type="button" aria-pressed=move || (kind.get() == k).to_string()
+                    on:click=move |_| { kind.set(k); sel.set(None); }>
+                    {k.psadt()}
+                    <span class="count" class:zero=move || count(k) == 0>{move || count(k)}</span>
+                </button>
+            }
+        })
+        .collect_view();
+
+    let lane = move |phase: Phase, title: &'static str| {
+        let cards = move || {
+            let k = kind.get();
+            let list: Vec<(usize, Action)> = c.project.with(|p| {
+                p.as_ref().map_or(Vec::new(), |p| {
+                    p.actions(k)
+                        .iter()
+                        .cloned()
+                        .enumerate()
+                        .filter(|(_, a)| a.phase == phase)
+                        .collect()
+                })
+            });
+            list.into_iter().map(|(i, a)| {
+                let label = a.command.clone().unwrap_or_else(|| "Inline script".into());
+                view! {
+                    <div class="card" aria-current=move || (sel.get() == Some(i)).to_string() on:click=move |_| sel.set(Some(i))>
+                        <div class="row">
+                            <span class="cmd">{label}</span>
+                            {(!a.enabled).then(|| view! { <span class="badge">"disabled"</span> })}
+                            {a.condition.is_some().then(|| view! { <span class="badge kind">"if"</span> })}
+                            {a.continue_on_error.then(|| view! { <span class="badge">"continue on error"</span> })}
+                        </div>
+                        {a.description.clone().map(|d| view! { <div class="desc">{d}</div> })}
+                    </div>
+                }
+            }).collect_view()
+        };
+        let add = move |_| {
+            let k = kind.get_untracked();
+            let mut n = 0;
+            c.edit(|p| {
+                let list = p.actions_mut(k);
+                // After the last step of this phase, so lanes stay in order in the file.
+                let at = list.iter().rposition(|a| a.phase == phase).map_or_else(
+                    || {
+                        list.iter()
+                            .position(|a| ord(a.phase) > ord(phase))
+                            .unwrap_or(list.len())
+                    },
+                    |i| i + 1,
+                );
+                list.insert(
+                    at,
+                    Action {
+                        phase,
+                        ..Action::default()
+                    },
+                );
+                n = at;
+            });
+            sel.set(Some(n));
+        };
+        view! {
+            <div class="lane">
+                <header><b>{title}</b><span class="spacer"></span>
+                    <button class="btn small" type="button" prop:disabled=move || c.read_only() on:click=add>"+ Step"</button>
+                </header>
+                {cards}
+            </div>
+        }
+    };
+
+    let editor = move || {
+        let k = kind.get();
+        sel.get()
+            .filter(|i| get(c, k, *i, |_| ()).is_some())
+            .map(|i| action_editor(c, k, i, sel))
+    };
+
+    view! {
+        {head("Actions", "Each deployment type runs its Pre, Main and Post steps in order. Pick a step to edit it; the script on the right marks its lines.")}
+        {diagnostics(Step::Actions)}
+        <div class="seg" role="group" aria-label="Deployment type" style="margin-bottom:12px">{tabs}</div>
+        <datalist id="adt-commands">
+            {move || c.catalog.with(|cat| cat.as_ref().map(|cat| cat.commands.iter().map(|k| {
+                view! { <option value=k.name.clone()>{k.synopsis.clone()}</option> }
+            }).collect_view()))}
+        </datalist>
+        <div class="lanes">
+            {LANES.iter().map(|(ph, t)| lane(*ph, t)).collect_view()}
+        </div>
+        {editor}
+    }
+}
+
+fn action_editor(
+    c: Ctx,
+    k: DeploymentKind,
+    i: usize,
+    sel: RwSignal<Option<usize>>,
+) -> impl IntoView {
+    let is_script = Memo::new(move |_| get(c, k, i, |a| a.script.is_some()).unwrap_or(false));
+    let command = Memo::new(move |_| {
+        get(c, k, i, |a| a.command.clone().unwrap_or_default()).unwrap_or_default()
+    });
+    let len = move || {
+        c.project
+            .with(|p| p.as_ref().map_or(0, |p| p.actions(k).len()))
+    };
+    let mv = move |to: usize| {
+        c.edit(|p| {
+            let list = p.actions_mut(k);
+            if to < list.len() {
+                let a = list.remove(i);
+                list.insert(to, a);
+            }
+        });
+        sel.set(Some(to));
+    };
+    let synopsis = move || {
+        let cmd = command.get();
+        c.catalog.with(|cat| {
+            cat.as_ref()?
+                .commands
+                .iter()
+                .find(|x| x.name.eq_ignore_ascii_case(&cmd))?
+                .synopsis
+                .clone()
+        })
+    };
+
+    let body = move || {
+        if is_script.get() {
+            view! {
+                <div class="field wide" style="margin-top:10px">
+                    <label>"PowerShell"</label>
+                    <textarea class="code-area" spellcheck="false" aria-label="PowerShell"
+                        prop:value=move || get(c, k, i, |a| a.script.clone().unwrap_or_default()).unwrap_or_default()
+                        prop:readOnly=move || c.read_only()
+                        on:input=move |ev| { let v = event_target_value(&ev); set(c, k, i, |a| a.script = Some(v)) }></textarea>
+                </div>
+            }
+            .into_any()
+        } else {
+            view! {
+                <div class="grid" style="margin-top:10px">
+                    <div class="field wide">
+                        <label>"Command"</label>
+                        <input type="text" class="mono" list="adt-commands" aria-label="Command" placeholder="Start-ADTMsiProcess"
+                            prop:value=move || command.get()
+                            prop:readOnly=move || c.read_only()
+                            on:input=move |ev| { let v = event_target_value(&ev); set(c, k, i, |a| a.command = (!v.trim().is_empty()).then_some(v)) } />
+                        <span class="inherit">{synopsis}</span>
+                    </div>
+                </div>
+                {move || params(c, k, i, command.get())}
+            }
+            .into_any()
+        }
+    };
+
+    view! {
+        <section class="group" style="margin-top:14px">
+            <h3>{format!("{} step {}", k.psadt(), i + 1)}</h3>
+            <div class="grid">
+                <div class="field wide">
+                    <label>"Description"</label>
+                    <input type="text" aria-label="Description"
+                        prop:value=move || get(c, k, i, |a| a.description.clone().unwrap_or_default()).unwrap_or_default()
+                        prop:readOnly=move || c.read_only()
+                        on:input=move |ev| { let v = event_target_value(&ev); set(c, k, i, |a| a.description = (!v.trim().is_empty()).then_some(v)) } />
+                </div>
+                <div class="field">
+                    <label>"Phase"</label>
+                    <select aria-label="Phase" prop:disabled=move || c.read_only()
+                        on:change=move |ev| {
+                            let v = event_target_value(&ev);
+                            let ph = match v.as_str() { "pre" => Phase::Pre, "post" => Phase::Post, _ => Phase::Main };
+                            set(c, k, i, |a| a.phase = ph);
+                        }>
+                        {LANES.iter().map(|(ph, t)| {
+                            let ph = *ph;
+                            let v = match ph { Phase::Pre => "pre", Phase::Main => "main", Phase::Post => "post" };
+                            view! { <option value=v selected=move || get(c, k, i, |a| a.phase == ph).unwrap_or(false)>{*t}</option> }
+                        }).collect_view()}
+                    </select>
+                </div>
+                <div class="field wide">
+                    <label>"Only when (PowerShell condition)"</label>
+                    <input type="text" class="mono" aria-label="Condition" placeholder="Test-Path -LiteralPath 'C:\\Program Files\\App'"
+                        prop:value=move || get(c, k, i, |a| a.condition.clone().unwrap_or_default()).unwrap_or_default()
+                        prop:readOnly=move || c.read_only()
+                        on:input=move |ev| { let v = event_target_value(&ev); set(c, k, i, |a| a.condition = (!v.trim().is_empty()).then_some(v)) } />
+                </div>
+            </div>
+            <div class="toggles" style="margin-top:10px">
+                <label class="toggle"><input type="checkbox" prop:checked=move || get(c, k, i, |a| a.enabled).unwrap_or(true)
+                    prop:disabled=move || c.read_only()
+                    on:change=move |ev| { let v = event_target_checked(&ev); set(c, k, i, |a| a.enabled = v) } />
+                    <span>"Enabled"<small>"A disabled step stays in the project but is not written."</small></span></label>
+                <label class="toggle"><input type="checkbox" prop:checked=move || get(c, k, i, |a| a.continue_on_error).unwrap_or(false)
+                    prop:disabled=move || c.read_only()
+                    on:change=move |ev| { let v = event_target_checked(&ev); set(c, k, i, |a| a.continue_on_error = v) } />
+                    <span>"Continue on error"<small>"Log the failure and carry on."</small></span></label>
+                <label class="toggle"><input type="checkbox" prop:checked=move || is_script.get()
+                    prop:disabled=move || c.read_only()
+                    on:change=move |ev| {
+                        let v = event_target_checked(&ev);
+                        set(c, k, i, |a| if v { a.script = Some(String::new()); a.command = None; a.params.clear(); } else { a.script = None; })
+                    } />
+                    <span>"Inline PowerShell"<small>"Write the step yourself instead of picking a command."</small></span></label>
+            </div>
+            {body}
+            <div class="row-actions">
+                <button class="btn small" type="button" prop:disabled=move || { c.read_only() || i == 0 } on:click=move |_| mv(i - 1)>"Move up"</button>
+                <button class="btn small" type="button" prop:disabled=move || { c.read_only() || i + 1 >= len() } on:click=move |_| mv(i + 1)>"Move down"</button>
+                <span class="spacer"></span>
+                <button class="btn small" type="button" prop:disabled=move || c.read_only() on:click=move |_| {
+                    sel.set(None);
+                    c.edit(|p| { let l = p.actions_mut(k); if i < l.len() { l.remove(i); } });
+                }>"Delete step"</button>
+            </div>
+        </section>
+    }
+}
+
+fn value_text(v: &ParamValue) -> String {
+    match v {
+        ParamValue::Bool(b) => b.to_string(),
+        ParamValue::Int(n) => n.to_string(),
+        ParamValue::Float(f) => f.to_string(),
+        ParamValue::String(s) => s.clone(),
+        ParamValue::Array(a) => a.iter().map(value_text).collect::<Vec<_>>().join("\n"),
+    }
+}
+
+fn parse_value(info: Option<&ParamInfo>, text: &str) -> ParamValue {
+    let one = |t: &str| -> ParamValue {
+        match info {
+            Some(p) if p.is_integer() => t
+                .trim()
+                .parse()
+                .map(ParamValue::Int)
+                .unwrap_or_else(|_| t.into()),
+            _ => t.into(),
+        }
+    };
+    if info.is_some_and(|p| p.is_array) {
+        ParamValue::Array(
+            text.lines()
+                .filter(|l| !l.trim().is_empty())
+                .map(one)
+                .collect(),
+        )
+    } else {
+        one(text)
+    }
+}
+
+fn params(c: Ctx, k: DeploymentKind, i: usize, command: String) -> impl IntoView {
+    let command = StoredValue::new(command);
+    let names =
+        move || get(c, k, i, |a| a.params.keys().cloned().collect::<Vec<_>>()).unwrap_or_default();
+    let available = move || {
+        let have = names();
+        let cmd = command.get_value();
+        c.catalog.with(|cat| {
+            cat.as_ref()
+                .and_then(|cat| {
+                    cat.commands
+                        .iter()
+                        .find(|x| x.name.eq_ignore_ascii_case(&cmd))
+                })
+                .map(|x| {
+                    x.parameters
+                        .iter()
+                        .filter(|p| !have.iter().any(|h| h.eq_ignore_ascii_case(&p.name)))
+                        .map(|p| p.name.clone())
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default()
+        })
+    };
+    let row = move |name: String| {
+        let info = param_info(c, &command.get_value(), &name);
+        let n = StoredValue::new(name.clone());
+        let value = move || get(c, k, i, |a| a.params.get(&n.get_value()).cloned()).flatten();
+        let write = move |v: ParamValue| {
+            set(c, k, i, |a| {
+                a.params.insert(n.get_value(), v);
+            })
+        };
+        let input = match &info {
+            Some(p) if p.is_switch() || p.is_bool() => view! {
+                <input type="checkbox" aria-label=name.clone()
+                    prop:checked=move || matches!(value(), Some(ParamValue::Bool(true)))
+                    prop:disabled=move || c.read_only()
+                    on:change=move |ev| write(ParamValue::Bool(event_target_checked(&ev))) />
+            }
+            .into_any(),
+            Some(p) if p.validate_set.is_some() && !p.is_array => {
+                let set_values = p.validate_set.clone().unwrap_or_default();
+                view! {
+                    <select aria-label=name.clone() prop:disabled=move || c.read_only()
+                        on:change=move |ev| write(ParamValue::String(event_target_value(&ev)))>
+                        <option value="">"—"</option>
+                        {set_values.into_iter().map(|v| {
+                            let v2 = v.clone();
+                            let v1 = v.clone(); view! { <option value=v1 selected=move || value().and_then(|x| x.as_str().map(str::to_string)) == Some(v2.clone())>{v}</option> }
+                        }).collect_view()}
+                    </select>
+                }.into_any()
+            }
+            Some(p) if p.is_array => {
+                let info = info.clone();
+                view! {
+                    <textarea class="mono" rows="2" aria-label=name.clone() placeholder="one value per line" style="width:100%"
+                        prop:value=move || value().map(|v| value_text(&v)).unwrap_or_default()
+                        prop:readOnly=move || c.read_only()
+                        on:input=move |ev| write(parse_value(info.as_ref(), &event_target_value(&ev)))></textarea>
+                }.into_any()
+            }
+            _ => {
+                let info = info.clone();
+                view! {
+                    <input type="text" class="mono" aria-label=name.clone()
+                        prop:value=move || value().map(|v| value_text(&v)).unwrap_or_default()
+                        prop:readOnly=move || c.read_only()
+                        on:input=move |ev| write(parse_value(info.as_ref(), &event_target_value(&ev))) />
+                }.into_any()
+            }
+        };
+        let help = info
+            .as_ref()
+            .and_then(|p| p.help.clone())
+            .unwrap_or_default();
+        view! {
+            <span class="pn" title=help>{name.clone()}</span>
+            {input}
+            <button class="x" type="button" aria-label=format!("Remove {name}") prop:disabled=move || c.read_only()
+                on:click=move |_| set(c, k, i, |a| { a.params.shift_remove(&n.get_value()); })>"✕"</button>
+        }
+    };
+    view! {
+        <div class="params">
+            <For each=names key=|n| n.clone() children=row />
+        </div>
+        <div class="row-actions">
+            <select aria-label="Add parameter" prop:disabled=move || c.read_only()
+                on:change=move |ev| {
+                    let name = event_target_value(&ev);
+                    if name.is_empty() { return; }
+                    let info = param_info(c, &command.get_value(), &name);
+                    let v = match &info {
+                        Some(p) if p.is_switch() || p.is_bool() => ParamValue::Bool(true),
+                        Some(p) if p.is_array => ParamValue::Array(Vec::new()),
+                        _ => ParamValue::String(String::new()),
+                    };
+                    set(c, k, i, |a| { a.params.insert(name, v); });
+                }>
+                <option value="" selected=true>"+ Parameter…"</option>
+                {move || available().into_iter().map(|n| { let v = n.clone(); view! { <option value=v>{n}</option> } }).collect_view()}
+            </select>
+        </div>
+    }
+}
+
+fn ord(p: Phase) -> u8 {
+    match p {
+        Phase::Pre => 0,
+        Phase::Main => 1,
+        Phase::Post => 2,
+    }
+}

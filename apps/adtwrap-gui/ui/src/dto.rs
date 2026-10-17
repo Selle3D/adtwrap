@@ -1,0 +1,232 @@
+//! What the backend commands return, as far as the window reads it. Fields the window
+//! does not need are left out; settings and company changes go back as JSON patches, so
+//! nothing here has to mirror a type completely.
+
+use std::collections::BTreeMap;
+
+use adtwrap_types::{Arch, Diagnostic, Project};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct AppInfo {
+    pub settings: Settings,
+    pub settings_dir: String,
+    pub settings_error: Option<String>,
+    pub user: String,
+    pub machine: String,
+    pub cache_dir: String,
+    pub psadt_cached: Vec<String>,
+    pub psadt_local: Vec<String>,
+    pub version: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub companies: Vec<CompanyRef>,
+    pub active_company: Option<String>,
+    pub features: Features,
+    pub paths: Paths,
+    pub psadt: Psadt,
+    pub appearance: Appearance,
+    pub package_pattern: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct CompanyRef {
+    pub name: String,
+    pub root: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Default, Deserialize)]
+#[serde(default)]
+pub struct Features {
+    pub intune: bool,
+    pub sccm: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default)]
+pub struct Paths {
+    pub psadt_cache: Option<String>,
+    pub intune_win_app_util: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default)]
+pub struct Psadt {
+    pub source: String,
+    pub default_version: String,
+    pub check_for_updates: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default)]
+pub struct Appearance {
+    pub theme: String,
+    pub editor_font: String,
+    pub editor_font_size: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct CompanyView {
+    pub name: String,
+    pub root: String,
+    pub config: serde_json::Value,
+    pub templates: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Entry {
+    pub vendor: String,
+    pub app: String,
+    pub version: String,
+    pub status: String,
+    pub built: Option<String>,
+    pub packager: Option<String>,
+    #[serde(default)]
+    pub warnings: u32,
+    pub changed: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct IndexView {
+    pub company: String,
+    pub root: String,
+    pub entries: Vec<Entry>,
+    pub apps: usize,
+    pub ms: u64,
+    pub cached: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct LockInfo {
+    pub user: String,
+    pub machine: String,
+    pub since: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct PackageView {
+    pub dir: String,
+    pub project_dir: String,
+    pub entry: Entry,
+    pub icon: Option<String>,
+    pub revision: Option<String>,
+    pub handover: Option<String>,
+    pub lock: Option<LockInfo>,
+    pub lock_is_mine: bool,
+    pub documentation: Vec<String>,
+    pub documentation_dir: String,
+    pub project: Vec<String>,
+    pub release: Vec<String>,
+    pub versions: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct DocView {
+    pub name: String,
+    pub path: String,
+    pub size: u64,
+    pub text: Option<String>,
+    pub image: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct OpenView {
+    pub project_dir: String,
+    pub project: Project,
+    pub read_only: bool,
+    pub held_by: Option<LockInfo>,
+    pub files: Vec<String>,
+    pub icon: Option<String>,
+    pub notes: String,
+    pub changelog: Option<String>,
+    pub documentation: Vec<String>,
+    pub documentation_dir: String,
+    pub company: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Span {
+    pub id: String,
+    pub start: usize,
+    pub end: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Script {
+    pub text: String,
+    pub spans: Vec<Span>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Preview {
+    pub script: Option<Script>,
+    pub note: Option<String>,
+    pub diagnostics: Vec<Diagnostic>,
+    pub psadt_version: String,
+    pub template: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct BuildReport {
+    pub release: String,
+    pub package_name: String,
+    pub psadt_version: String,
+    pub psadt_source: String,
+    pub template: String,
+    pub warnings: Vec<Diagnostic>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Signature {
+    pub valid: bool,
+    pub signer: Option<String>,
+    pub status: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct InstallerInfo {
+    pub kind: String,
+    pub file_name: String,
+    pub size: u64,
+    pub framework: Option<serde_json::Value>,
+    pub signature: Option<Signature>,
+    pub template: Option<String>,
+    pub notes: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct InspectView {
+    pub path: String,
+    pub info: InstallerInfo,
+    pub vendor: String,
+    pub name: String,
+    pub version: String,
+    pub arch: Arch,
+    pub lang: String,
+    pub provenance: BTreeMap<String, String>,
+    pub missing: Vec<String>,
+    pub icon: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct NewPackage {
+    pub project_dir: String,
+    pub vendor: String,
+    pub app: String,
+    pub version: String,
+    pub notes: Vec<String>,
+}
+
+#[derive(Serialize)]
+pub struct NewReq {
+    pub installer: Option<String>,
+    pub vendor: String,
+    pub name: String,
+    pub version: String,
+    pub arch: Arch,
+    pub lang: String,
+    pub template: Option<String>,
+}

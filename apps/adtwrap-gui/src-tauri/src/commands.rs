@@ -1,0 +1,848 @@
+//! The commands the front end may call.
+//!
+//! Each one is a thin wrapper over `adtwrap-app` or the crates below it. Paths that come
+//! from the front end are canonicalised and must lie inside a registered company folder;
+//! nothing here starts a process except Explorer with a checked path.
+
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use adtwrap_app::{BuildOptions, BuildReport, Env, NewPackage, NewRequest, Preview};
+use adtwrap_core::ProjectDir;
+use adtwrap_types::{Arch, Catalog, Diagnostic, Project};
+use adtwrap_workspace::company::CompanyConfig;
+use adtwrap_workspace::index::{self, Entry, Index};
+use adtwrap_workspace::lock::{self, LockInfo};
+use adtwrap_workspace::{Company, PackagePath, Settings};
+use base64::Engine;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use tauri::{AppHandle, Emitter};
+use tauri_plugin_dialog::DialogExt;
+
+type R<T> = Result<T, String>;
+
+fn e(err: impl std::fmt::Display) -> String {
+    err.to_string()
+}
+
+pub struct State {
+    dir: PathBuf,
+    settings: Mutex<Settings>,
+    load_error: Option<String>,
+    /// The project folder whose lock this window holds.
+    open: Mutex<Option<PathBuf>>,
+}
+
+impl State {
+    pub fn load() -> Self {
+        let dir = std::env::var_os("ADTWRAP_SETTINGS_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(adtwrap_workspace::app_data);
+        let (settings, load_error) = match Settings::load(&dir) {
+            Ok(s) => (s, None),
+            Err(err) => (Settings::default(), Some(err.to_string())),
+        };
+        Self {
+            dir,
+            settings: Mutex::new(settings),
+            load_error,
+            open: Mutex::new(None),
+        }
+    }
+
+    fn settings(&self) -> Settings {
+        self.settings.lock().expect("settings lock").clone()
+    }
+
+    fn save_settings(&self, s: Settings) -> R<Settings> {
+        if self.load_error.is_some() {
+            return Err(
+                "settings.toml could not be read when adtwrap started; fix it before saving".into(),
+            );
+        }
+        s.save(&self.dir).map_err(e)?;
+        *self.settings.lock().expect("settings lock") = s.clone();
+        Ok(s)
+    }
+
+    fn active(&self) -> R<Company> {
+        let s = self.settings();
+        let c = s.active().ok_or("no company is selected")?;
+        Company::open(&c.name, &c.root).map_err(e)
+    }
+
+    /// The company whose folder holds `path`, and the canonical path.
+    fn guard(&self, path: &str) -> R<(Company, PathBuf)> {
+        let p = std::fs::canonicalize(path).map_err(|err| format!("{path}: {err}"))?;
+        let s = self.settings();
+        let c = adtwrap_app::company_for(&s, &p)
+            .ok_or_else(|| format!("{path} is not inside a registered company folder"))?;
+        // Both sides in the same canonical form, without the `\\?\` prefix, so the
+        // package path can be taken relative to the root.
+        let root = std::fs::canonicalize(&c.root).map_err(e)?;
+        let company = Company::open(&c.name, Path::new(&display(&root))).map_err(e)?;
+        Ok((company, PathBuf::from(display(&p))))
+    }
+
+    pub fn release(&self) {
+        if let Some(dir) = self.open.lock().expect("open lock").take() {
+            lock::release(&dir, &Env::current().lock_info());
+        }
+    }
+
+    fn holds(&self, dir: &Path) -> bool {
+        self.open.lock().expect("open lock").as_deref() == Some(dir)
+    }
+}
+
+fn data_url(path: &Path) -> Option<String> {
+    let mime = match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "ico" => "image/x-icon",
+        _ => return None,
+    };
+    let bytes = std::fs::read(path).ok()?;
+    Some(format!(
+        "data:{mime};base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    ))
+}
+
+fn png_url(bytes: &[u8]) -> String {
+    format!(
+        "data:image/png;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    )
+}
+
+/// Merges `patch` into `base`: objects key by key, everything else replaced.
+fn merge(base: &mut Value, patch: Value) {
+    match (base, patch) {
+        (Value::Object(b), Value::Object(p)) => {
+            for (k, v) in p {
+                match b.get_mut(&k) {
+                    Some(slot) if v.is_object() => merge(slot, v),
+                    _ => {
+                        if v.is_null() {
+                            b.remove(&k);
+                        } else {
+                            b.insert(k, v);
+                        }
+                    }
+                }
+            }
+        }
+        (b, p) => *b = p,
+    }
+}
+
+fn patched<T: Serialize + for<'de> Deserialize<'de>>(value: &T, patch: Value) -> R<T> {
+    let mut v = serde_json::to_value(value).map_err(e)?;
+    merge(&mut v, patch);
+    serde_json::from_value(v).map_err(e)
+}
+
+// ---------------------------------------------------------------- settings and companies
+
+#[derive(Serialize)]
+pub struct AppInfo {
+    settings: Settings,
+    settings_dir: String,
+    settings_error: Option<String>,
+    user: String,
+    machine: String,
+    cache_dir: String,
+    psadt_cached: Vec<String>,
+    psadt_local: Vec<String>,
+    version: &'static str,
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn app_info(state: tauri::State<'_, State>) -> R<AppInfo> {
+    let settings = state.settings();
+    let cache = adtwrap_app::cache_dir(&settings);
+    let env = Env::current();
+    Ok(AppInfo {
+        settings_dir: state.dir.display().to_string(),
+        settings_error: state.load_error.clone(),
+        user: env.user,
+        machine: env.machine,
+        cache_dir: cache.display().to_string(),
+        psadt_cached: adtwrap_psadt::cached_versions(&cache),
+        psadt_local: adtwrap_psadt::local_module_versions(),
+        version: env!("CARGO_PKG_VERSION"),
+        settings,
+    })
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn settings_update(state: tauri::State<'_, State>, patch: Value) -> R<Settings> {
+    let s = patched(&state.settings(), patch)?;
+    state.save_settings(s)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn company_add(state: tauri::State<'_, State>, name: String, root: String) -> R<Settings> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("give the company a name".into());
+    }
+    let root = PathBuf::from(root.trim());
+    Company::init(name, &root).map_err(e)?;
+    let mut s = state.settings();
+    s.add_company(name, &root).map_err(e)?;
+    if s.active_company.is_none() {
+        s.active_company = Some(name.into());
+    }
+    state.save_settings(s)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn company_remove(state: tauri::State<'_, State>, name: String) -> R<Settings> {
+    let mut s = state.settings();
+    s.remove_company(&name);
+    if s.active_company.as_deref() == Some(&name) {
+        s.active_company = s.companies.first().map(|c| c.name.clone());
+    }
+    state.save_settings(s)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn company_use(state: tauri::State<'_, State>, name: String) -> R<Settings> {
+    let mut s = state.settings();
+    if s.company(&name).is_none() {
+        return Err(format!("no company named {name}"));
+    }
+    s.active_company = Some(name);
+    state.release();
+    state.save_settings(s)
+}
+
+#[derive(Serialize)]
+pub struct CompanyView {
+    name: String,
+    root: String,
+    config: CompanyConfig,
+    templates: Vec<String>,
+}
+
+fn company_view(c: &Company) -> CompanyView {
+    CompanyView {
+        name: c.name.clone(),
+        root: c.root.display().to_string(),
+        config: c.config.clone(),
+        templates: c.templates(),
+    }
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn company_get(state: tauri::State<'_, State>, name: String) -> R<CompanyView> {
+    let s = state.settings();
+    let c = s
+        .company(&name)
+        .ok_or_else(|| format!("no company named {name}"))?;
+    Ok(company_view(&Company::open(&c.name, &c.root).map_err(e)?))
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn company_save(state: tauri::State<'_, State>, name: String, patch: Value) -> R<CompanyView> {
+    let s = state.settings();
+    let c = s
+        .company(&name)
+        .ok_or_else(|| format!("no company named {name}"))?;
+    let mut company = Company::open(&c.name, &c.root).map_err(e)?;
+    company.config = patched(&company.config, patch)?;
+    company.save().map_err(e)?;
+    Ok(company_view(&company))
+}
+
+// ---------------------------------------------------------------- packages
+
+#[derive(Serialize)]
+pub struct IndexView {
+    company: String,
+    root: String,
+    entries: Vec<Entry>,
+    apps: usize,
+    ms: u128,
+    /// Read from `index.json` rather than the folders.
+    cached: bool,
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn index(state: tauri::State<'_, State>, rescan: bool) -> R<IndexView> {
+    let company = state.active()?;
+    let t = std::time::Instant::now();
+    let (idx, cached) = match (rescan, Index::load(&company.root)) {
+        (false, Some(i)) => (i, true),
+        _ => {
+            let i = index::scan(&company.root).map_err(e)?;
+            let _ = i.save(&company.root);
+            (i, false)
+        }
+    };
+    Ok(IndexView {
+        company: company.name.clone(),
+        root: company.root.display().to_string(),
+        apps: idx.app_count(),
+        entries: idx.entries,
+        ms: t.elapsed().as_millis(),
+        cached,
+    })
+}
+
+fn names(dir: &Path, prefix: &str) -> Vec<String> {
+    let mut out: Vec<String> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
+        .map(|e| {
+            let n = e.file_name().to_string_lossy().into_owned();
+            if e.path().is_dir() {
+                format!("{prefix}{n}\\")
+            } else {
+                format!("{prefix}{n}")
+            }
+        })
+        .collect();
+    out.sort_by_key(|n| n.to_ascii_lowercase());
+    out
+}
+
+#[derive(Serialize)]
+pub struct PackageView {
+    dir: String,
+    project_dir: String,
+    entry: Entry,
+    icon: Option<String>,
+    revision: Option<String>,
+    handover: Option<String>,
+    lock: Option<LockInfo>,
+    lock_is_mine: bool,
+    documentation: Vec<String>,
+    documentation_dir: String,
+    project: Vec<String>,
+    release: Vec<String>,
+    versions: Vec<String>,
+}
+
+/// The text under the first heading that mentions "handover", up to the next heading.
+fn handover(notes: &str) -> Option<String> {
+    let mut lines = notes.lines().skip_while(|l| {
+        !(l.trim_start().starts_with('#') && l.to_ascii_lowercase().contains("handover"))
+    });
+    lines.next()?;
+    let text: Vec<&str> = lines
+        .take_while(|l| !l.trim_start().starts_with('#'))
+        .filter(|l| !l.trim_start().starts_with("<!--"))
+        .collect();
+    let text = text.join("\n").trim().to_string();
+    (!text.is_empty()).then_some(text)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn package(
+    state: tauri::State<'_, State>,
+    vendor: String,
+    app: String,
+    version: String,
+) -> R<PackageView> {
+    let company = state.active()?;
+    let p = PackagePath::new(&company.root, &vendor, &app, &version).map_err(e)?;
+    if !p.exists() {
+        return Err(format!("{} does not exist", p.dir().display()));
+    }
+    let project = ProjectDir::open(&p.project()).ok();
+    let icon = project
+        .as_ref()
+        .and_then(|pd| pd.project.app.icon.as_ref().map(|i| pd.root.join(i)))
+        .and_then(|i| data_url(&i));
+    let notes = std::fs::read_to_string(p.documentation().join(adtwrap_workspace::package::NOTES))
+        .unwrap_or_default();
+    let held = lock::read(&p.project());
+    let me = Env::current();
+    let mut release = Vec::new();
+    for sub in ["PSADT", "Intune", "Detection"] {
+        let d = p.release().join(sub);
+        if sub == "PSADT" {
+            if d.is_dir() {
+                release.push("PSADT\\".to_string());
+            }
+        } else {
+            release.extend(names(&d, &format!("{sub}\\")));
+        }
+    }
+    let mut project_files = vec![];
+    if p.project().join(adtwrap_types::PROJECT_FILE).is_file() {
+        project_files.push(adtwrap_types::PROJECT_FILE.to_string());
+    }
+    for sub in ["Files", "SupportFiles", "Assets"] {
+        let inner = names(&p.project().join(sub), &format!("{sub}\\"));
+        if inner.is_empty() {
+            project_files.push(format!("{sub}\\"));
+        } else {
+            project_files.extend(inner);
+        }
+    }
+    Ok(PackageView {
+        dir: p.dir().display().to_string(),
+        project_dir: p.project().display().to_string(),
+        entry: index::entry_for(&p),
+        icon,
+        revision: project.as_ref().map(|pd| pd.project.app.revision.clone()),
+        handover: handover(&notes),
+        lock_is_mine: held.as_ref().is_some_and(|h| {
+            h.user.eq_ignore_ascii_case(&me.user) && h.machine.eq_ignore_ascii_case(&me.machine)
+        }),
+        lock: held,
+        documentation: names(&p.documentation(), ""),
+        documentation_dir: p.documentation().display().to_string(),
+        project: project_files,
+        release,
+        versions: p.siblings(),
+    })
+}
+
+#[derive(Serialize)]
+pub struct DocView {
+    name: String,
+    path: String,
+    size: u64,
+    modified: Option<String>,
+    text: Option<String>,
+    image: Option<String>,
+}
+
+const TEXT_EXT: &[&str] = &[
+    "md", "txt", "log", "json", "toml", "ps1", "psd1", "xml", "csv",
+];
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn read_doc(state: tauri::State<'_, State>, path: String) -> R<DocView> {
+    let (_, p) = state.guard(&path)?;
+    let meta = std::fs::metadata(&p).map_err(e)?;
+    let ext = p
+        .extension()
+        .and_then(|x| x.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let text = if TEXT_EXT.contains(&ext.as_str()) && meta.len() < 4 * 1024 * 1024 {
+        Some(String::from_utf8_lossy(&std::fs::read(&p).map_err(e)?).into_owned())
+    } else {
+        None
+    };
+    Ok(DocView {
+        name: p
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+        modified: meta.modified().ok().map(|t| {
+            let secs = t
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            secs.to_string()
+        }),
+        size: meta.len(),
+        image: if meta.len() < 8 * 1024 * 1024 {
+            data_url(&p)
+        } else {
+            None
+        },
+        text,
+        path: display(&p),
+    })
+}
+
+/// A canonical path without the `\\?\` prefix Windows adds.
+fn display(p: &Path) -> String {
+    let s = p.display().to_string();
+    s.strip_prefix(r"\\?\UNC\")
+        .map(|r| format!(r"\\{r}"))
+        .or_else(|| s.strip_prefix(r"\\?\").map(str::to_string))
+        .unwrap_or(s)
+}
+
+// ---------------------------------------------------------------- the open project
+
+#[derive(Serialize)]
+pub struct OpenView {
+    project_dir: String,
+    project: Project,
+    read_only: bool,
+    /// Who else holds the package, when it was opened read-only because of them.
+    held_by: Option<LockInfo>,
+    files: Vec<String>,
+    icon: Option<String>,
+    notes: String,
+    changelog: Option<String>,
+    documentation: Vec<String>,
+    documentation_dir: String,
+    company: String,
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn open_project(
+    state: tauri::State<'_, State>,
+    project_dir: String,
+    mode: String,
+) -> R<OpenView> {
+    let (company, dir) = state.guard(&project_dir)?;
+    let pd = ProjectDir::open(&dir).map_err(e)?;
+    let package = PackagePath::from_project_dir(&company.root, &pd.root)
+        .ok_or("this is not a Project folder of a package")?;
+    state.release();
+    let me = Env::current().lock_info();
+    let (read_only, held_by) = match mode.as_str() {
+        "readonly" => (true, lock::read(&dir)),
+        "takeover" => {
+            lock::take_over(&dir, &me).map_err(e)?;
+            (false, None)
+        }
+        _ => match lock::acquire(&dir, &me) {
+            Ok(()) => (false, None),
+            Err(adtwrap_workspace::Error::Locked { .. }) => (true, lock::read(&dir)),
+            Err(err) => return Err(e(err)),
+        },
+    };
+    if !read_only {
+        *state.open.lock().expect("open lock") = Some(dir.clone());
+    }
+    let docs = package.documentation();
+    Ok(OpenView {
+        project_dir: display(&dir),
+        icon: pd
+            .project
+            .app
+            .icon
+            .as_ref()
+            .and_then(|i| data_url(&pd.root.join(i))),
+        files: pd.package_files(),
+        notes: std::fs::read_to_string(docs.join(adtwrap_workspace::package::NOTES))
+            .unwrap_or_default(),
+        changelog: std::fs::read_to_string(docs.join(adtwrap_workspace::package::CHANGELOG)).ok(),
+        documentation: names(&docs, ""),
+        documentation_dir: display(&docs),
+        company: company.name,
+        project: pd.project,
+        read_only,
+        held_by,
+    })
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn close_project(state: tauri::State<'_, State>) {
+    state.release();
+}
+
+fn writable(state: &State, project_dir: &str) -> R<(Company, PathBuf)> {
+    let (c, dir) = state.guard(project_dir)?;
+    if !state.holds(&dir) {
+        return Err("the package is open read-only".into());
+    }
+    Ok((c, dir))
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn save_project(
+    state: tauri::State<'_, State>,
+    project_dir: String,
+    project: Project,
+) -> R<Project> {
+    let (_, dir) = writable(&state, &project_dir)?;
+    adtwrap_app::save_project(&dir, &project).map_err(e)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn preview(
+    state: tauri::State<'_, State>,
+    project_dir: String,
+    project: Project,
+) -> R<Preview> {
+    let (company, dir) = state.guard(&project_dir)?;
+    adtwrap_app::preview(
+        &state.settings(),
+        Some(&company),
+        &dir,
+        &project,
+        &Env::current(),
+    )
+    .map_err(e)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn build(
+    app: AppHandle,
+    state: tauri::State<'_, State>,
+    project_dir: String,
+    note: Option<String>,
+) -> R<BuildReport> {
+    let (company, dir) = writable(&state, &project_dir)?;
+    let settings = state.settings();
+    let mut log = |line: &str| {
+        let _ = app.emit("build-log", line.to_string());
+    };
+    let opts = BuildOptions {
+        change_note: note.filter(|n| !n.trim().is_empty()),
+        ..Default::default()
+    };
+    adtwrap_app::build(&settings, &company, &dir, &opts, &Env::current(), &mut log).map_err(|err| {
+        match err {
+            adtwrap_app::Error::Invalid(n, diags) => {
+                let list: Vec<String> = diags.iter().map(Diagnostic::to_string).collect();
+                format!("{n} error(s):\n{}", list.join("\n"))
+            }
+            other => e(other),
+        }
+    })
+}
+
+// ---------------------------------------------------------------- installers
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn pick_file(app: AppHandle, kind: String) -> R<Option<String>> {
+    let d = app.dialog().file();
+    let d = match kind.as_str() {
+        "installer" => d.add_filter("Installers", &["msi", "exe"]),
+        "icon" => d.add_filter("Icons", &["png", "exe", "msi"]),
+        _ => d,
+    };
+    match d.blocking_pick_file() {
+        Some(f) => Ok(Some(f.into_path().map_err(e)?.display().to_string())),
+        None => Ok(None),
+    }
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn pick_folder(app: AppHandle) -> R<Option<String>> {
+    match app.dialog().file().blocking_pick_folder() {
+        Some(f) => Ok(Some(f.into_path().map_err(e)?.display().to_string())),
+        None => Ok(None),
+    }
+}
+
+#[derive(Serialize)]
+pub struct InspectView {
+    path: String,
+    info: adtwrap_inspect::InstallerInfo,
+    vendor: String,
+    name: String,
+    version: String,
+    arch: Arch,
+    lang: String,
+    provenance: adtwrap_inspect::Provenance,
+    missing: Vec<String>,
+    icon: Option<String>,
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn inspect(path: String) -> R<InspectView> {
+    let p = PathBuf::from(&path);
+    let info = adtwrap_inspect::inspect(&p).map_err(e)?;
+    let s = adtwrap_inspect::suggest(&info);
+    let app = &s.project.app;
+    Ok(InspectView {
+        path,
+        icon: info.icon_png.as_deref().map(png_url),
+        vendor: app.vendor.clone(),
+        name: app.name.clone(),
+        version: app.version.clone(),
+        arch: app.arch,
+        lang: app.lang.clone(),
+        provenance: s.provenance,
+        missing: s.missing,
+        info,
+    })
+}
+
+#[derive(Deserialize)]
+pub struct NewReq {
+    installer: Option<String>,
+    vendor: String,
+    name: String,
+    version: String,
+    arch: Arch,
+    lang: String,
+    template: Option<String>,
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn new_package(state: tauri::State<'_, State>, req: NewReq) -> R<NewPackage> {
+    let company = state.active()?;
+    let some = |s: String| Some(s).filter(|s| !s.trim().is_empty());
+    adtwrap_app::new_package(
+        &company,
+        &NewRequest {
+            installer: req.installer.map(PathBuf::from),
+            vendor: some(req.vendor),
+            name: some(req.name),
+            version: some(req.version),
+            arch: Some(req.arch),
+            lang: some(req.lang),
+            template: req.template.filter(|t| t != "builtin" && !t.is_empty()),
+        },
+        &Env::current(),
+    )
+    .map_err(e)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn new_version(
+    state: tauri::State<'_, State>,
+    project_dir: String,
+    version: String,
+    installer: Option<String>,
+) -> R<(String, Vec<String>)> {
+    let (company, dir) = state.guard(&project_dir)?;
+    let (next, notes) = adtwrap_app::new_version(
+        &company,
+        &dir,
+        version.trim(),
+        installer.as_deref().map(Path::new),
+    )
+    .map_err(e)?;
+    Ok((display(&next), notes))
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn import_installer(
+    state: tauri::State<'_, State>,
+    project_dir: String,
+    installer: String,
+) -> R<Vec<String>> {
+    let (_, dir) = writable(&state, &project_dir)?;
+    adtwrap_app::import_installer(&dir, Path::new(&installer)).map_err(e)
+}
+
+/// Replaces `Assets\AppIcon.png` from a PNG, or from the icon inside an EXE or MSI.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn set_icon(
+    state: tauri::State<'_, State>,
+    project_dir: String,
+    source: String,
+) -> R<String> {
+    let (_, dir) = writable(&state, &project_dir)?;
+    let src = PathBuf::from(&source);
+    let png = match src
+        .extension()
+        .and_then(|x| x.to_str())
+        .map(str::to_ascii_lowercase)
+    {
+        Some(x) if x == "png" => std::fs::read(&src).map_err(e)?,
+        _ => adtwrap_inspect::inspect(&src)
+            .map_err(e)?
+            .icon_png
+            .ok_or("no icon could be read from that file")?,
+    };
+    let dest = dir.join(adtwrap_core::ASSETS_DIR).join("AppIcon.png");
+    std::fs::create_dir_all(dest.parent().expect("has a parent")).map_err(e)?;
+    std::fs::write(&dest, &png).map_err(e)?;
+    Ok(png_url(&png))
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn notes_save(
+    state: tauri::State<'_, State>,
+    project_dir: String,
+    text: String,
+) -> R<()> {
+    let (company, dir) = writable(&state, &project_dir)?;
+    let p = PackagePath::from_project_dir(&company.root, &dir)
+        .ok_or("this is not a Project folder of a package")?;
+    std::fs::create_dir_all(p.documentation()).map_err(e)?;
+    std::fs::write(
+        p.documentation().join(adtwrap_workspace::package::NOTES),
+        text,
+    )
+    .map_err(e)
+}
+
+// ---------------------------------------------------------------- catalog and tools
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn catalog(state: tauri::State<'_, State>) -> R<Catalog> {
+    Ok(adtwrap_catalog::get_or_latest(&state.settings().psadt.default_version).clone())
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn complete(
+    state: tauri::State<'_, State>,
+    line: String,
+    col: usize,
+    files: Vec<String>,
+) -> R<Vec<adtwrap_catalog::Completion>> {
+    let cat = adtwrap_catalog::get_or_latest(&state.settings().psadt.default_version);
+    Ok(adtwrap_catalog::complete(cat, &line, col, &files))
+}
+
+fn explorer() -> PathBuf {
+    std::env::var_os("SystemRoot")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
+        .join("explorer.exe")
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn show_in_explorer(state: tauri::State<'_, State>, path: String) -> R<()> {
+    let (_, p) = state.guard(&path)?;
+    let mut cmd = std::process::Command::new(explorer());
+    if p.is_dir() {
+        cmd.arg(display(&p));
+    } else {
+        cmd.arg(format!("/select,{}", display(&p)));
+    }
+    cmd.spawn().map(|_| ()).map_err(e)
+}
+
+/// Opens a document in its default app. Only document types: Explorer would run anything
+/// else, an installer or a script included.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn open_default(state: tauri::State<'_, State>, path: String) -> R<()> {
+    let (_, p) = state.guard(&path)?;
+    let ext = p
+        .extension()
+        .and_then(|x| x.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    const DOCS: &[&str] = &[
+        "md", "txt", "log", "json", "csv", "png", "jpg", "jpeg", "gif", "pdf", "docx", "xlsx",
+    ];
+    if !p.is_file() || !DOCS.contains(&ext.as_str()) {
+        return Err(format!(
+            "adtwrap only opens documents ({})",
+            DOCS.join(", ")
+        ));
+    }
+    std::process::Command::new(explorer())
+        .arg(display(&p))
+        .spawn()
+        .map(|_| ())
+        .map_err(e)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn acquire_toolkit(state: tauri::State<'_, State>) -> R<String> {
+    let s = state.settings();
+    let source = match s.psadt.source {
+        adtwrap_workspace::settings::PsadtSource::Auto => adtwrap_psadt::Source::Auto,
+        adtwrap_workspace::settings::PsadtSource::LocalModule => adtwrap_psadt::Source::LocalModule,
+        adtwrap_workspace::settings::PsadtSource::Download => adtwrap_psadt::Source::Download,
+    };
+    let t = adtwrap_psadt::acquire(
+        &s.psadt.default_version,
+        source,
+        &adtwrap_app::cache_dir(&s),
+        &Env::current().date,
+    )
+    .map_err(e)?;
+    Ok(format!(
+        "PSAppDeployToolkit {} from the {}, signed by {}",
+        t.version,
+        t.source,
+        t.signer.as_deref().unwrap_or("unknown")
+    ))
+}
