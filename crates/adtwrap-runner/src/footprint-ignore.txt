@@ -1,0 +1,139 @@
+# What Windows changes on its own in a fresh Windows Sandbox while a package installs and
+# uninstalls, measured with packages that leave nothing of their own. Patterns as in a
+# company's .adtwrap\footprint-ignore.txt: `*` is any run of characters, a trailing `\*`
+# also covers the folder or key itself, and `file:`, `registry:`, `service:`, `task:`,
+# `firewall:` or `env:` limit a pattern to one kind.
+
+# Files
+file:C:\ProgramData\Microsoft\Network\Downloader\*
+file:C:\ProgramData\Microsoft\NetFramework\BreadcrumbStore\*
+file:C:\ProgramData\Microsoft\Windows Defender\*
+file:C:\ProgramData\Microsoft\Windows\WER\*
+file:C:\ProgramData\Microsoft\Windows\AppRepository\*
+file:C:\ProgramData\Microsoft\Windows\Caches\*
+file:C:\ProgramData\Microsoft\Windows\DeviceMetadataCache\*
+file:C:\ProgramData\Microsoft\Windows\wfp\*
+file:C:\ProgramData\Microsoft\Diagnosis\*
+file:C:\ProgramData\Microsoft\DiagnosticLogCSP\*
+file:C:\ProgramData\Microsoft\Windows\CapabilityAccessManager\*
+file:C:\ProgramData\Microsoft\Crypto\*
+file:C:\ProgramData\Microsoft\Search\*
+file:C:\ProgramData\Microsoft\SmsRouter\*
+file:C:\Program Files (x86)\Microsoft\EdgeUpdate\*
+file:C:\ProgramData\USOPrivate\*
+file:C:\ProgramData\USOShared\*
+file:C:\ProgramData\regid.1991-06.com.microsoft\*
+file:C:\ProgramData\Packages\*
+file:C:\Users\*\AppData\Local\Temp\*
+file:C:\Users\*\AppData\Local\Microsoft\Windows\*
+file:C:\Users\*\AppData\Local\Microsoft\CLR_v*\UsageLogs\*
+file:C:\Users\*\AppData\Local\Packages\*
+file:C:\Users\*\AppData\Local\ConnectedDevicesPlatform\*
+file:C:\Users\*\AppData\Local\D3DSCache\*
+file:C:\Users\*\AppData\Local\IconCache.db
+file:C:\Users\*\AppData\Local\*\DxCache\*
+file:C:\Users\*\AppData\Local\Microsoft\TokenBroker\*
+file:C:\Users\*\AppData\Roaming\Microsoft\Windows\Recent\*
+file:C:\Users\*\AppData\Roaming\Microsoft\Windows\PowerShell\PSReadLine\*
+
+# Machine registry
+registry:HKLM\SOFTWARE\Microsoft\Wbem\*
+registry:HKLM\SOFTWARE\Microsoft\Cryptography\*
+registry:HKLM\SOFTWARE\Microsoft\SystemCertificates\*
+registry:HKLM\SOFTWARE\Microsoft\EnterpriseCertificates\*
+registry:HKLM\SOFTWARE\Policies\Microsoft\SystemCertificates\*
+registry:HKLM\SOFTWARE\Policies\Microsoft\Cryptography\*
+registry:HKLM\SOFTWARE\Policies\Microsoft\Windows\BITS\*
+registry:HKLM\SOFTWARE\WOW6432Node\Microsoft\SystemCertificates\*
+registry:HKLM\SOFTWARE\WOW6432Node\Microsoft\EnterpriseCertificates\*
+registry:HKLM\SOFTWARE\WOW6432Node\Policies\Microsoft\SystemCertificates\*
+registry:HKLM\SOFTWARE\WOW6432Node\Policies\Microsoft\Cryptography\*
+registry:HKLM\SOFTWARE\WOW6432Node\Policies\Microsoft\Windows\BITS\*
+registry:HKLM\SOFTWARE\Microsoft\Security Center\*
+registry:HKLM\SOFTWARE\Microsoft\IdentityCRL\*
+registry:HKLM\SOFTWARE\Microsoft\RemovalTools\*
+registry:HKLM\SOFTWARE\Microsoft\Windows Defender\*
+registry:HKLM\SOFTWARE\Microsoft\Windows Search\*
+registry:HKLM\SOFTWARE\Microsoft\SQMClient\*
+registry:HKLM\SOFTWARE\Microsoft\Tracing\*
+registry:HKLM\SOFTWARE\Microsoft\Provisioning\*
+registry:HKLM\SOFTWARE\Microsoft\DiagnosticLogCSP\*
+registry:HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\*
+registry:HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Notifications\*
+registry:HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\VolatileNotifications\*
+registry:HKLM\SOFTWARE\Microsoft\Windows\DRMitigationMarker\*
+registry:HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer|GlobalAssocChangedCounter
+registry:HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\*
+registry:HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\*
+registry:HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Prefetcher\*
+# Performance counters, rebuilt by WMI when it starts
+registry:HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Perflib\*
+registry:HKLM\SOFTWARE\WOW6432Node\Microsoft\Windows NT\CurrentVersion\Perflib\*
+registry:HKLM\SYSTEM\CurrentControlSet\Services\WmiApRpl\*
+registry:HKLM\SYSTEM\CurrentControlSet\Services\*\Performance\*
+registry:HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Superfetch\*
+registry:HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\SoftwareProtectionPlatform\*
+registry:HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Appx\*
+registry:HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\BITS\*
+registry:HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\*
+registry:HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Diagnostics\*
+registry:HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartPage\*
+registry:HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Fcon\*
+registry:HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\OptimalLayout\*
+registry:HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\UFH\*
+registry:HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\VFUProvider\*
+registry:HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\*
+registry:HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\whesvc\*
+registry:HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\WINEVT\*
+registry:HKLM\SOFTWARE\Microsoft\Windows\Windows Error Reporting\*
+# Windows Installer's own bookkeeping folders, created empty on first use; a product left
+# registered below them is not ignored.
+registry:HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Installer\UserData
+registry:HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Installer\UserData\S-1-5-18
+registry:HKLM\SOFTWARE\Classes\Installer
+registry:HKLM\SYSTEM\CurrentControlSet\Services\BITS\*
+registry:HKLM\SYSTEM\CurrentControlSet\Services\VSS\Diag\*
+registry:HKLM\SYSTEM\CurrentControlSet\Services\rdyboost\*
+registry:HKLM\SYSTEM\CurrentControlSet\Services\IsolationSession\*
+registry:HKLM\SYSTEM\CurrentControlSet\Services\bam\*
+registry:HKLM\SYSTEM\CurrentControlSet\Services\TrustedInstaller\*
+registry:HKLM\SYSTEM\CurrentControlSet\Services\msiserver\*
+registry:HKLM\SYSTEM\CurrentControlSet\Services\EventLog\*
+registry:HKLM\SYSTEM\CurrentControlSet\Services\SharedAccess\Epoch\*
+registry:HKLM\SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\RestrictedServices\*
+registry:HKLM\SYSTEM\CurrentControlSet\Services\Tcpip\*
+registry:HKLM\SYSTEM\CurrentControlSet\Services\WinDefend\*
+
+# User registry: Explorer and shell state, caches
+registry:HKU\*\Software\Microsoft\Windows\CurrentVersion\Explorer\*
+registry:HKU\*\Software\Microsoft\Windows\CurrentVersion\CloudStore\*
+registry:HKU\*\Software\Microsoft\Windows\CurrentVersion\Search\*
+registry:HKU\*\Software\Microsoft\Windows\Shell\*
+registry:HKU\*\Software\Classes\Local Settings\*
+registry:HKU\*_Classes\Local Settings\*
+registry:HKU\*\Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\*
+registry:HKU\*\Software\Microsoft\Windows\CurrentVersion\Shell Extensions\Cached\*
+registry:HKU\*\Software\Microsoft\Windows\CurrentVersion\FileAssociations|*Reset*
+registry:HKU\*\Software\Microsoft\Windows\Winlogon\*
+# The sandbox desktop of a session: logon, Start, notifications
+registry:HKU\*\Software\Microsoft\Windows NT\CurrentVersion\Winlogon\*
+registry:HKU\*\Software\Microsoft\Windows\CurrentVersion\GameDVR\*
+registry:HKU\*\Software\Microsoft\Windows\CurrentVersion\Notifications\*
+registry:HKU\*\Software\Microsoft\Windows\CurrentVersion\RunNotification\*
+registry:HKU\*\Software\Microsoft\Windows\CurrentVersion\Security and Maintenance\*
+registry:HKU\*\Software\Microsoft\Windows\CurrentVersion\Start\*
+registry:HKU\*\Software\Microsoft\Windows\CurrentVersion\UFH\*
+registry:HKU\*\Software\Classes\NotificationData\*
+registry:HKU\*_Classes\NotificationData\*
+registry:HKU\*\System\GameConfigStore\*
+
+# Services, tasks
+service:BITS
+service:IsolationSession
+service:TrustedInstaller
+service:msiserver
+service:wuauserv
+service:UsoSvc
+task:\Microsoft\Windows\*
+task:\MicrosoftEdgeUpdate*
+registry:HKLM\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\*

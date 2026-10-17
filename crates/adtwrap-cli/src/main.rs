@@ -3,8 +3,9 @@
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use adtwrap_app::{BuildOptions, Env, NewRequest};
+use adtwrap_app::{BuildOptions, Env, NewRequest, SessionStep};
 use adtwrap_catalog::CatalogExt;
+use adtwrap_types::footprint::{Footprint, Verdict};
 use adtwrap_types::{Arch, Severity};
 use adtwrap_workspace::settings::PsadtSource;
 use adtwrap_workspace::{Company, Settings};
@@ -99,6 +100,13 @@ enum Command {
         /// Sandbox only: install this earlier built version first, to see this one replace it.
         #[arg(long, value_name = "VERSION")]
         previous: Option<String>,
+        /// Sandbox only: do not record what the steps change (faster; leftovers are not
+        /// checked).
+        #[arg(long)]
+        no_footprint: bool,
+        /// Sandbox only: scenarios to check as well, e.g. --check reinstall,launch.
+        #[arg(long, value_enum, value_delimiter = ',')]
+        check: Vec<CheckArg>,
     },
     /// Start a new version of a package from the previous one.
     NewVersion {
@@ -119,6 +127,9 @@ enum Command {
         filter: Option<String>,
     },
     /// The PSADT command catalog.
+    /// Work step by step in one Windows Sandbox that stays open between steps.
+    #[command(subcommand)]
+    Sandbox(SandboxCmd),
     #[command(subcommand)]
     Catalog(CatalogCmd),
     /// PSAppDeployToolkit versions available locally.
@@ -130,6 +141,67 @@ enum Command {
         #[arg(long, value_enum)]
         sccm: Option<OnOff>,
     },
+}
+
+#[derive(Subcommand)]
+enum SandboxCmd {
+    /// Start a session for a package: the sandbox opens with this build mapped and the
+    /// machine is recorded before the first step.
+    Start {
+        #[arg(default_value = ".")]
+        project: PathBuf,
+        /// An earlier built version to have at hand for `step install-previous`.
+        #[arg(long, value_name = "VERSION")]
+        previous: Option<String>,
+        /// Allow network access.
+        #[arg(long)]
+        network: bool,
+        /// Do not record what the steps change.
+        #[arg(long)]
+        no_footprint: bool,
+    },
+    /// Run one step in the session's sandbox.
+    Step {
+        #[arg(value_enum)]
+        step: SessionStepArg,
+        #[arg(long, default_value = "Silent")]
+        mode: String,
+    },
+    /// Record and show what differs from the start now, e.g. after trying the app.
+    Changes,
+    /// Put the package's current build into the sandbox for the next step.
+    Update,
+    /// Open the sandbox window again.
+    Connect,
+    /// Show the running session.
+    Status,
+    /// Close the sandbox and end the session.
+    End,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum CheckArg {
+    /// Uninstall before anything is installed.
+    UninstallMissing,
+    /// Install a second time over the installed copy.
+    Reinstall,
+    /// Remove the app's program, repair, expect it back.
+    Repair,
+    /// Start the app and expect it to keep running (with a screenshot).
+    Launch,
+    /// Start the app, install again, expect the install to close it.
+    CloseRunning,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum SessionStepArg {
+    InstallPrevious,
+    Install,
+    Uninstall,
+    Repair,
+    Detect,
+    /// Start the app on the sandbox desktop and take a screenshot.
+    Launch,
 }
 
 #[derive(Subcommand)]
@@ -202,6 +274,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
 
     match cli.command {
         Command::Company(cmd) => company_cmd(cmd, &mut settings, &settings_dir)?,
+        Command::Sandbox(cmd) => return sandbox_cmd(cmd, &settings, cli.company.as_deref(), &env),
         Command::New {
             from,
             vendor,
@@ -261,6 +334,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
             network,
             keep_open,
             previous,
+            no_footprint,
+            check,
         } => {
             let company = pick_company(&settings, cli.company.as_deref(), Some(&project))?;
             let steps = steps
@@ -284,13 +359,43 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 networking: network,
                 keep_open,
                 previous,
+                footprint: !no_footprint,
+                checks: check
+                    .into_iter()
+                    .map(|c| match c {
+                        CheckArg::UninstallMissing => adtwrap_app::Check::UninstallMissing,
+                        CheckArg::Reinstall => adtwrap_app::Check::Reinstall,
+                        CheckArg::Repair => adtwrap_app::Check::Repair,
+                        CheckArg::Launch => adtwrap_app::Check::Launch,
+                        CheckArg::CloseRunning => adtwrap_app::Check::CloseRunning,
+                    })
+                    .collect(),
             };
             let mut log = |line: &str| println!("  {line}");
             let runs = adtwrap_app::test(&settings, &company, &project, &opts, &env, &mut log)?;
+            let mut left_behind = false;
+            let mut failed_checks = 0;
             for r in &runs {
                 println!(
                     "{} {}: exit code {}, detection {}",
                     r.kind, r.mode, r.exit_code, r.detection
+                );
+                if let Some(c) = &r.check {
+                    print_check(c);
+                    failed_checks += usize::from(!c.passed);
+                }
+                if let Some(fp) = &r.footprint {
+                    print_footprint(fp);
+                    left_behind |= fp.verdict == Verdict::LeftBehind;
+                }
+            }
+            if failed_checks > 0 {
+                bail!("{failed_checks} check(s) failed");
+            }
+            if left_behind {
+                bail!(
+                    "the uninstall left something behind; add what may stay to [test] ignore in adtwrap.toml or to the company's .adtwrap\\{}",
+                    adtwrap_app::FOOTPRINT_IGNORE
                 );
             }
         }
@@ -527,4 +632,133 @@ fn on_off(b: bool) -> &'static str {
 
 fn serde_json_pretty<T: serde::Serialize>(v: &T) -> String {
     serde_json::to_string_pretty(v).unwrap_or_default()
+}
+
+/// A footprint as the test run prints it: the verdict, then the lines, at most 40.
+fn print_footprint(fp: &Footprint) {
+    match fp.verdict {
+        Verdict::Clean => println!("  clean: nothing left behind"),
+        Verdict::LeftBehind => println!("  LEFT BEHIND ({} entries):", fp.total),
+        Verdict::Changes if fp.lines.is_empty() => println!("  changed nothing"),
+        Verdict::Changes => println!("  changed {} entries:", fp.total),
+    }
+    for l in fp.lines.iter().take(40) {
+        let inside = if l.children > 0 {
+            format!(" (+{} inside)", l.children)
+        } else {
+            String::new()
+        };
+        println!(
+            "    {} {:<17} {}{inside}",
+            l.change.sign(),
+            l.category.label(),
+            l.item
+        );
+    }
+    let more = fp.lines.len().saturating_sub(40) + fp.more as usize;
+    if more > 0 {
+        println!("    … and {more} more (all of it: {})", fp.file);
+    }
+}
+
+fn sandbox_cmd(
+    cmd: SandboxCmd,
+    settings: &Settings,
+    company: Option<&str>,
+    env: &Env,
+) -> Result<ExitCode> {
+    let mut log = |line: &str| println!("  {line}");
+    let session_company = || -> Result<Company> {
+        let s = adtwrap_app::session_status(settings)
+            .context("no sandbox session; start one with `adtwrap sandbox start`")?;
+        pick_company(settings, company, Some(&s.session.project_dir))
+    };
+    let step = |step: SessionStep, mode: &str, log: &mut dyn FnMut(&str)| -> Result<ExitCode> {
+        let c = session_company()?;
+        let r = adtwrap_app::session_step(settings, &c, step, mode, log)?;
+        println!(
+            "{} {}: exit code {}, detection {}",
+            r.kind, r.mode, r.exit_code, r.detection
+        );
+        let mut code = ExitCode::SUCCESS;
+        if let Some(c) = &r.check {
+            print_check(c);
+            if !c.passed {
+                code = ExitCode::FAILURE;
+            }
+        }
+        if let Some(fp) = &r.footprint {
+            print_footprint(fp);
+            if fp.verdict == Verdict::LeftBehind {
+                code = ExitCode::FAILURE;
+            }
+        }
+        Ok(code)
+    };
+    match cmd {
+        SandboxCmd::Start {
+            project,
+            previous,
+            network,
+            no_footprint,
+        } => {
+            let c = pick_company(settings, company, Some(&project))?;
+            let opts = adtwrap_app::SessionOptions {
+                networking: network,
+                previous,
+                footprint: !no_footprint,
+            };
+            let s = adtwrap_app::session_start(settings, &c, &project, &opts, env, &mut log)?;
+            println!(
+                "session for {} in sandbox {}; next: `adtwrap sandbox step install`",
+                s.session.package, s.session.sandbox.id
+            );
+        }
+        SandboxCmd::Step { step: which, mode } => {
+            let which = match which {
+                SessionStepArg::InstallPrevious => SessionStep::InstallPrevious,
+                SessionStepArg::Install => SessionStep::Install,
+                SessionStepArg::Uninstall => SessionStep::Uninstall,
+                SessionStepArg::Repair => SessionStep::Repair,
+                SessionStepArg::Detect => SessionStep::Detect,
+                SessionStepArg::Launch => SessionStep::Launch,
+            };
+            return step(which, &mode, &mut log);
+        }
+        SandboxCmd::Changes => return step(SessionStep::Changes, "Silent", &mut log),
+        SandboxCmd::Update => {
+            let c = session_company()?;
+            adtwrap_app::session_update_package(settings, &c, &mut log)?;
+        }
+        SandboxCmd::Connect => adtwrap_app::session_connect(settings)?,
+        SandboxCmd::Status => match adtwrap_app::session_status(settings) {
+            Some(s) => println!(
+                "{} · sandbox {} ({}) · {} step(s) · started {}",
+                s.session.package,
+                s.session.sandbox.id,
+                if s.alive {
+                    "running"
+                } else {
+                    "gone; end the session"
+                },
+                s.session.sandbox.steps,
+                s.session.when
+            ),
+            None => println!("no sandbox session"),
+        },
+        SandboxCmd::End => {
+            adtwrap_app::session_end(settings)?;
+            println!("session ended; the sandbox is closed");
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn print_check(c: &adtwrap_app::CheckResult) {
+    println!(
+        "  {} {}: {}",
+        if c.passed { "passed" } else { "FAILED" },
+        c.name,
+        c.detail
+    );
 }

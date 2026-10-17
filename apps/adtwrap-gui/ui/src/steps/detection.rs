@@ -1,10 +1,15 @@
 //! 4 Detection: the rules a deployment tool uses to decide the app is installed. They go
 //! into `Release\Detection`; the deployment script does not change.
 
+use adtwrap_types::footprint::DetectionSuggestion;
 use adtwrap_types::{DetectionRule, FileCheck, RegistryCheck, VersionOp};
 use leptos::prelude::*;
+use leptos::task::spawn_local;
+use serde_json::json;
 
 use super::{diagnostics, head};
+use crate::api;
+use crate::dto::TestInfo;
 use crate::editor::CodeEditor;
 use crate::state::{Ctx, Step, ctx};
 use crate::widgets::{tag, untag};
@@ -291,5 +296,52 @@ pub fn view() -> impl IntoView {
                 path: String::new(), file: String::new(), check: FileCheck::Exists, value: None, wow6432: false })>"+ File"</button>
             <button class="btn" type="button" prop:disabled=move || c.read_only() on:click=add(DetectionRule::Script { script: String::new() })>"+ Script"</button>
         </div>
+        {suggestions(c)}
+    }
+}
+
+/// Rules the last sandbox test suggests from what the install added: its uninstall entry
+/// and its main program.
+fn suggestions(c: Ctx) -> impl IntoView {
+    let found = RwSignal::new(None::<(String, Vec<DetectionSuggestion>)>);
+    if let Some(dir) = c.project_dir() {
+        spawn_local(async move {
+            if let Ok(info) =
+                api::call::<TestInfo>("test_info", json!({ "project_dir": dir })).await
+            {
+                found.set(
+                    info.runs
+                        .into_iter()
+                        .rev()
+                        .find(|r| !r.suggestions.is_empty())
+                        .map(|r| (r.when, r.suggestions)),
+                );
+            }
+        });
+    }
+    let in_use = move |rule: &DetectionRule| {
+        c.project
+            .with(|p| p.as_ref().is_some_and(|p| p.detection.contains(rule)))
+    };
+    move || {
+        found.get().map(|(when, list)| {
+            view! {
+                <section class="group">
+                    <h3>"Suggested by the last test"</h3>
+                    <p class="note">{format!("What the install added in Windows Sandbox ({when}) points to these rules. Version rules match this version and newer.")}</p>
+                    <ul class="fp-ignored">{list.into_iter().map(|s| {
+                        let rule = s.rule.clone();
+                        let check = s.rule.clone();
+                        view! {
+                            <li><span class="badge kind">{s.rule.kind().to_uppercase()}</span><code>{s.title}</code>
+                                <button type="button" class="btn small"
+                                    prop:disabled=move || c.read_only() || in_use(&check)
+                                    on:click=move |_| { let r = rule.clone(); c.edit(|p| p.detection.push(r)); }>
+                                    {let check = s.rule.clone(); move || if in_use(&check) { "In use" } else { "Use as detection rule" }}</button></li>
+                        }
+                    }).collect_view()}</ul>
+                </section>
+            }
+        })
     }
 }

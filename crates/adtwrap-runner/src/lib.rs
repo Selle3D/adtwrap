@@ -16,6 +16,10 @@ use std::time::{Duration, Instant, SystemTime};
 
 use serde::{Deserialize, Serialize};
 
+use adtwrap_process::hidden;
+
+pub mod footprint;
+
 pub const LAUNCHER: &str = "Invoke-AppDeployToolkit.exe";
 
 #[derive(Debug, thiserror::Error)]
@@ -47,6 +51,13 @@ pub struct Step {
     /// Sandbox only: run the earlier version instead of this one.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub previous: bool,
+    /// Sandbox only: what the step checks besides its deployment. `repair` removes the
+    /// app's main program first and expects the repair to put it back; `close_running`
+    /// starts the program first and expects the step to close it; `launch` (with kind
+    /// `Launch`, which deploys nothing) starts it and expects it to keep running. Others
+    /// (`uninstall_missing`, `reinstall`) are judged from the result.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check: Option<String>,
 }
 
 impl Step {
@@ -55,6 +66,15 @@ impl Step {
             kind: kind.into(),
             mode: mode.into(),
             previous: false,
+            check: None,
+        }
+    }
+
+    /// A step with a check.
+    pub fn checked(kind: &str, mode: &str, check: &str) -> Self {
+        Self {
+            check: Some(check.into()),
+            ..Self::new(kind, mode)
         }
     }
 
@@ -68,7 +88,7 @@ impl Step {
 }
 
 /// What one step did.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StepResult {
     pub kind: String,
     pub mode: String,
@@ -81,6 +101,27 @@ pub struct StepResult {
     /// After a step of this version: whether the earlier version is still installed.
     #[serde(default)]
     pub previous_detection: Option<String>,
+    /// The step's number in the run or session, from 1 (sandbox only).
+    #[serde(default)]
+    pub number: u32,
+    /// How long the deployment took.
+    #[serde(default)]
+    pub seconds: Option<f64>,
+    /// The sandbox recorded what the step changed (`out\snap\<number>-*.tsv`).
+    #[serde(default)]
+    pub footprint: bool,
+    /// The step's check, as asked for in [`Step::check`].
+    #[serde(default)]
+    pub check: Option<String>,
+    /// What the sandbox found for a check it runs itself (`repair`, `close_running`,
+    /// `launch`).
+    #[serde(default)]
+    pub check_passed: Option<bool>,
+    #[serde(default)]
+    pub check_detail: Option<String>,
+    /// A screenshot of the sandbox desktop in the output folder (`launch`).
+    #[serde(default)]
+    pub screenshot: Option<String>,
 }
 
 /// Receives one line of progress or log at a time.
@@ -113,6 +154,7 @@ pub fn run_local(
             step.kind, step.mode
         ));
         let started = SystemTime::now();
+        let clock = Instant::now();
         let mut child = Command::new(&launcher)
             .args(["-DeploymentType", &step.kind, "-DeployMode", &step.mode])
             .current_dir(release)
@@ -141,22 +183,22 @@ pub fn run_local(
             detection,
             previous: false,
             previous_detection: None,
+            number: 0,
+            seconds: Some((clock.elapsed().as_secs_f64() * 10.0).round() / 10.0),
+            footprint: false,
+            check: None,
+            check_passed: None,
+            check_detail: None,
+            screenshot: None,
         });
     }
     Ok(out)
 }
 
-fn powershell() -> PathBuf {
-    std::env::var_os("SystemRoot")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
-        .join(r"System32\WindowsPowerShell\v1.0\powershell.exe")
-}
-
 /// Runs a detection script the way Intune does: installed when it writes something to
 /// standard output and exits 0.
 pub fn detect(script: &Path) -> Result<String> {
-    let out = Command::new(powershell())
+    let out = adtwrap_process::powershell_command()
         .args([
             "-NoProfile",
             "-NonInteractive",
@@ -285,11 +327,41 @@ pub fn sandbox_exe() -> Option<PathBuf> {
 
 /// Whether a Windows Sandbox is running; Windows allows only one.
 pub fn sandbox_running() -> bool {
-    Command::new("tasklist.exe")
+    !running_sandboxes().is_empty()
+}
+
+/// What is running: the ids `wsb list` reports (a sandbox it started has no window
+/// process), and `window` for a sandbox window it may not list.
+fn running_sandboxes() -> Vec<String> {
+    let mut out: Vec<String> = wsb_cli()
+        .and_then(|cli| wsb(&cli, &["list"]).ok())
+        .and_then(|v| {
+            v.get("WindowsSandboxEnvironments")?.as_array().map(|e| {
+                e.iter()
+                    .filter_map(|s| s.get("Id")?.as_str().map(str::to_string))
+                    .collect()
+            })
+        })
+        .unwrap_or_default();
+    let window = hidden(&mut Command::new("tasklist.exe"))
         .args(["/FI", "IMAGENAME eq WindowsSandboxRemoteSession.exe", "/NH"])
         .output()
-        .map(|o| String::from_utf8_lossy(&o.stdout).contains("WindowsSandboxRemoteSession"))
-        .unwrap_or(false)
+        .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("WindowsSandboxRemoteSession"));
+    if window && out.is_empty() {
+        out.push("window".into());
+    }
+    out
+}
+
+/// The error for a sandbox that is already running, with how to close it.
+fn already_open(ids: &[String]) -> Error {
+    let how = match ids.iter().find(|i| *i != "window") {
+        Some(id) => format!("close its window, or run `wsb stop --id {id}`"),
+        None => "close its window".into(),
+    };
+    Error::Other(format!(
+        "a Windows Sandbox is already open (Windows runs one at a time); {how}"
+    ))
 }
 
 /// A prepared sandbox run: `work\package` (the release), `work\run` (script and detection),
@@ -310,17 +382,20 @@ pub struct SandboxPlan {
 pub struct SandboxOptions {
     /// Leave the sandbox running after the steps.
     pub keep_open: bool,
-    /// Show the sandbox window (needed to see dialogs in an interactive run).
+    /// Show the sandbox window before the steps, for an interactive run whose dialogs need
+    /// a desktop.
     pub show: bool,
 }
 
 pub const RUN_PS1: &str = include_str!("run.ps1");
+pub const SNAPSHOT_PS1: &str = include_str!("snapshot.ps1");
 
 const RUN_COMMAND: &str =
     r"powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\adtwrap\run\run.ps1";
 
 /// Lays out a sandbox run in `work`, which must not exist yet. `previous` is an earlier
-/// version's release folder and detection script, mapped for steps marked `previous`.
+/// version's release folder and detection script, mapped for steps marked `previous`. With
+/// `footprint`, the sandbox records what every step changes.
 pub fn prepare_sandbox(
     release: &Path,
     detection_script: Option<&Path>,
@@ -328,6 +403,7 @@ pub fn prepare_sandbox(
     work: &Path,
     networking: bool,
     previous: Option<(&Path, Option<&Path>)>,
+    footprint: bool,
 ) -> Result<SandboxPlan> {
     if !release.join(LAUNCHER).is_file() {
         return Err(Error::NotBuilt(release.join(LAUNCHER)));
@@ -338,10 +414,10 @@ pub fn prepare_sandbox(
     copy_tree(release, &package)?;
     std::fs::create_dir_all(&run).map_err(io(&run))?;
     std::fs::create_dir_all(out.join("logs")).map_err(io(&out))?;
-    write(
-        &run.join("run.ps1"),
-        &RUN_PS1.replace('\n', "\r\n").replace("\r\r\n", "\r\n"),
-    )?;
+    write(&run.join("run.ps1"), &crlf(RUN_PS1))?;
+    if footprint {
+        write(&run.join("snapshot.ps1"), &crlf(SNAPSHOT_PS1))?;
+    }
     write(
         &run.join("steps.json"),
         &serde_json::to_string_pretty(steps).expect("steps serialise"),
@@ -380,6 +456,11 @@ pub fn prepare_sandbox(
         run,
         out,
     })
+}
+
+/// Windows PowerShell 5.1 reads scripts with Windows line ends most reliably.
+fn crlf(text: &str) -> String {
+    text.replace('\n', "\r\n").replace("\r\r\n", "\r\n")
 }
 
 fn write(path: &Path, text: &str) -> Result<()> {
@@ -436,7 +517,7 @@ pub fn wsb_cli() -> Option<PathBuf> {
 }
 
 fn wsb(cli: &Path, args: &[&str]) -> Result<serde_json::Value> {
-    let out = Command::new(cli)
+    let out = hidden(&mut Command::new(cli))
         .args(args)
         .arg("--raw")
         .output()
@@ -461,8 +542,10 @@ fn wsb(cli: &Path, args: &[&str]) -> Result<serde_json::Value> {
 /// Starts the sandbox and follows the run until `run.ps1` reports it is done.
 ///
 /// With `wsb.exe` the sandbox starts without a window, the steps run as SYSTEM (as a real
-/// deployment does) and the sandbox is stopped from outside afterwards. Without it, the
-/// sandbox window runs `run.ps1` at logon and shuts itself down.
+/// deployment does) and the sandbox is stopped from outside afterwards. Only an interactive
+/// run shows the sandbox window first (its dialogs need a desktop); "keep open" shows it
+/// when the run is done. Without `wsb.exe` the sandbox window runs `run.ps1` at logon and
+/// shuts itself down.
 pub fn run_sandbox(
     plan: &SandboxPlan,
     opts: SandboxOptions,
@@ -470,10 +553,9 @@ pub fn run_sandbox(
     log: Log<'_>,
 ) -> Result<Vec<StepResult>> {
     let exe = sandbox_exe().ok_or(Error::NoSandbox)?;
-    if sandbox_running() {
-        return Err(Error::Other(
-            "a Windows Sandbox is already open; close it first (Windows runs one at a time)".into(),
-        ));
+    let open = running_sandboxes();
+    if !open.is_empty() {
+        return Err(already_open(&open));
     }
     let Some(cli) = wsb_cli() else {
         if !opts.keep_open {
@@ -484,108 +566,390 @@ pub fn run_sandbox(
             .arg(&plan.wsb)
             .spawn()
             .map_err(io(&exe))?;
-        return follow_sandbox(plan, timeout, log);
+        return follow_sandbox(&plan.out, timeout, log, &mut || Watch::Running);
     };
 
     log("adtwrap: starting Windows Sandbox");
-    let started = wsb(&cli, &["start", "--config", &plan.config])?;
-    let id = started
-        .get("Id")
-        .and_then(|v| v.as_str())
-        .ok_or_else(|| Error::Other(format!("wsb start gave no id: {started}")))?
-        .to_string();
+    let id = start_wsb(&cli, &plan.config)?;
+    let connect = || connect_wsb(&cli, &id);
+    let mut exec = Exec::new(&cli, &id, &plan.out, "");
     let result = (|| {
         if opts.show {
-            Command::new(&cli)
-                .args(["connect", "--id", &id])
-                .spawn()
-                .map_err(io(&cli))?;
-            // Dialogs need the user's session; wait until it has logged on.
-            log("adtwrap: waiting for the sandbox desktop");
-            let start = Instant::now();
-            while wsb(
-                &cli,
-                &[
-                    "exec",
-                    "--id",
-                    &id,
-                    "-c",
-                    "cmd.exe /c exit 0",
-                    "-r",
-                    "ExistingLogin",
-                ],
-            )
-            .is_err()
-            {
-                if start.elapsed() > Duration::from_secs(300) {
-                    return Err(Error::Other("the sandbox desktop did not come up".into()));
-                }
-                std::thread::sleep(Duration::from_secs(3));
-            }
+            connect()?;
+            wait_for_desktop(&cli, &id, log)?;
         }
-        // The sandbox may still be booting: retry until the command is accepted.
-        let start = Instant::now();
-        let mut runner = loop {
-            let mut child = Command::new(&cli)
-                .args([
-                    "exec",
-                    "--id",
-                    &id,
-                    "-c",
-                    RUN_COMMAND,
-                    "-r",
-                    "System",
-                    "--raw",
-                ])
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .spawn()
-                .map_err(io(&cli))?;
-            std::thread::sleep(Duration::from_secs(5));
-            match child.try_wait().map_err(io(&cli))? {
-                Some(s) if !s.success() && !plan.out.join("transcript.log").exists() => {
-                    if start.elapsed() > Duration::from_secs(300) {
-                        return Err(Error::Other("the sandbox did not accept the run".into()));
-                    }
-                }
-                _ => break child,
-            }
-        };
         log("adtwrap: running the steps as SYSTEM");
-        let results = follow_sandbox(plan, timeout, log);
-        let _ = runner.wait();
-        results
+        follow_sandbox(&plan.out, timeout, log, &mut || exec.watch())
     })();
-    if !opts.keep_open {
+    exec.kill();
+    if opts.keep_open {
+        if !opts.show {
+            let _ = connect();
+        }
+        log(&format!(
+            "adtwrap: Windows Sandbox stays open; close its window (or `wsb stop --id {id}`) before the next test"
+        ));
+    } else {
         let _ = wsb(&cli, &["stop", "--id", &id]);
         log("adtwrap: Windows Sandbox closed");
     }
     result
 }
 
-/// Reads a sandbox run's output folder until `done` appears (or the time runs out).
+/// `wsb start` with a configuration; the new sandbox's id.
+fn start_wsb(cli: &Path, config: &str) -> Result<String> {
+    let started = wsb(cli, &["start", "--config", config])?;
+    started
+        .get("Id")
+        .and_then(|v| v.as_str())
+        .map(str::to_string)
+        .ok_or_else(|| Error::Other(format!("wsb start gave no id: {started}")))
+}
+
+/// Opens the sandbox's window.
+fn connect_wsb(cli: &Path, id: &str) -> Result<()> {
+    hidden(Command::new(cli).args(["connect", "--id", id]))
+        .spawn()
+        .map(|_| ())
+        .map_err(io(cli))
+}
+
+/// Waits until the sandbox user has logged on: dialogs need that desktop.
+fn wait_for_desktop(cli: &Path, id: &str, log: Log<'_>) -> Result<()> {
+    log("adtwrap: waiting for the sandbox desktop");
+    let start = Instant::now();
+    let probe = [
+        "exec",
+        "--id",
+        id,
+        "-c",
+        "cmd.exe /c exit 0",
+        "-r",
+        "ExistingLogin",
+    ];
+    while wsb(cli, &probe).is_err() {
+        if start.elapsed() > Duration::from_secs(180) {
+            return Err(Error::Other(
+                "the sandbox desktop did not come up within 3 minutes".into(),
+            ));
+        }
+        std::thread::sleep(Duration::from_secs(5));
+    }
+    Ok(())
+}
+
+/// How the process running `run.ps1` is doing, as [`follow_sandbox`] sees it.
+pub enum Watch {
+    Running,
+    /// It ended; whatever the run left behind is all there will be.
+    Ended,
+    Failed(String),
+}
+
+/// `wsb exec` running `run.ps1` as SYSTEM. A sandbox that is still booting refuses the
+/// command, so it is started again until `run.ps1` has begun (its transcript appears).
+struct Exec<'a> {
+    cli: &'a Path,
+    id: &'a str,
+    out: PathBuf,
+    command: String,
+    child: Option<std::process::Child>,
+    since: Instant,
+    last_try: Option<Instant>,
+}
+
+impl<'a> Exec<'a> {
+    /// How long a booting sandbox may take to accept the run.
+    const START_LIMIT: Duration = Duration::from_secs(300);
+
+    /// `run.ps1` with `args`, writing to `out` (whose `transcript.log` shows it has begun).
+    fn new(cli: &'a Path, id: &'a str, out: &Path, args: &str) -> Self {
+        Self {
+            cli,
+            id,
+            out: out.into(),
+            command: format!("{RUN_COMMAND}{args}"),
+            child: None,
+            since: Instant::now(),
+            last_try: None,
+        }
+    }
+
+    fn started(&self) -> bool {
+        self.out.join("transcript.log").exists()
+    }
+
+    fn watch(&mut self) -> Watch {
+        if let Some(child) = &mut self.child {
+            match child.try_wait() {
+                Ok(None) => return Watch::Running,
+                Ok(Some(_)) | Err(_) => self.child = None,
+            }
+            if self.started() {
+                return Watch::Ended;
+            }
+        }
+        if self.started() {
+            // Started by an earlier attempt whose wsb process has gone; the files tell.
+            return Watch::Ended;
+        }
+        if self.since.elapsed() > Self::START_LIMIT {
+            return Watch::Failed("the sandbox did not accept the run within 5 minutes".into());
+        }
+        if self
+            .last_try
+            .is_some_and(|t| t.elapsed() < Duration::from_secs(5))
+        {
+            return Watch::Running;
+        }
+        self.last_try = Some(Instant::now());
+        match hidden(Command::new(self.cli).args([
+            "exec",
+            "--id",
+            self.id,
+            "-c",
+            &self.command,
+            "-r",
+            "System",
+            "--raw",
+        ]))
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        {
+            Ok(c) => {
+                self.child = Some(c);
+                Watch::Running
+            }
+            Err(e) => Watch::Failed(format!("wsb exec: {e}")),
+        }
+    }
+
+    fn kill(&mut self) {
+        if let Some(mut c) = self.child.take() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+    }
+}
+
+/// How long a run may stay silent, once the process that ran it has ended, before it
+/// counts as stopped: whatever was still being copied out has landed by then.
+const QUIET_LIMIT: Duration = Duration::from_secs(60);
+
+/// Reads a sandbox run's output folder `out` until `done` appears, or the run has ended and
+/// its files stop changing, or the time runs out.
 pub fn follow_sandbox(
-    plan: &SandboxPlan,
+    out: &Path,
     timeout: Duration,
     log: Log<'_>,
+    watch: &mut dyn FnMut() -> Watch,
 ) -> Result<Vec<StepResult>> {
     let start = Instant::now();
     let since = SystemTime::now() - Duration::from_secs(3600);
-    let mut transcript = Tail::new(&plan.out, since);
-    let mut logs = Tail::new(&plan.out.join("logs"), since);
+    let mut transcript = Tail::new(out, since);
+    let mut logs = Tail::new(&out.join("logs"), since);
+    let mut size = 0;
+    let mut last_change = Instant::now();
     loop {
         transcript.poll(log);
         logs.poll(log);
-        if plan.out.join("done").is_file() {
+        if out.join("done").is_file() {
             transcript.poll(log);
             logs.poll(log);
-            return read_results(&plan.out);
+            return read_results(out);
+        }
+        let now_size = folder_size(out);
+        if now_size != size {
+            size = now_size;
+            last_change = Instant::now();
+        }
+        match watch() {
+            Watch::Running => {}
+            Watch::Failed(why) => return Err(Error::Other(why)),
+            Watch::Ended if last_change.elapsed() > QUIET_LIMIT => {
+                return Err(Error::Other(
+                    "the run inside the sandbox stopped before it finished; see transcript.log in the sandbox folder".into(),
+                ));
+            }
+            Watch::Ended => {}
         }
         if start.elapsed() > timeout {
             return Err(Error::Timeout(timeout.as_secs() / 60));
         }
         std::thread::sleep(Duration::from_secs(1));
     }
+}
+
+/// Total size of the files under a folder, to notice that a run is still writing.
+fn folder_size(dir: &Path) -> u64 {
+    walkdir::WalkDir::new(dir)
+        .into_iter()
+        .flatten()
+        .filter_map(|e| e.metadata().ok())
+        .filter(std::fs::Metadata::is_file)
+        .map(|m| m.len())
+        .sum()
+}
+
+// ---------------------------------------------------------------- sessions
+
+/// A Windows Sandbox kept running between steps, so a packager can go step by step and look
+/// around in between: install an earlier version, install this one, start the app by hand,
+/// uninstall. It is plain data: the caller keeps it, so a window that was closed can pick
+/// the session up again.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SandboxSession {
+    pub id: String,
+    /// The prepared folders (`package`, `run`, `out`).
+    pub work: PathBuf,
+    /// Steps run so far; step `n` writes to `out\step-<n>`.
+    pub steps: u32,
+}
+
+/// How long one session step may take.
+const STEP_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+
+impl SandboxSession {
+    /// Starts the sandbox for a session laid out by [`prepare_sandbox`] (its steps list is
+    /// not used), opens its window and records the machine before the first step.
+    pub fn start(plan: &SandboxPlan, log: Log<'_>) -> Result<Self> {
+        sandbox_exe().ok_or(Error::NoSandbox)?;
+        let cli = wsb_cli().ok_or_else(|| {
+            Error::Other(
+                "a sandbox session needs the Windows Sandbox command line (wsb.exe), which comes with Windows 11 24H2".into(),
+            )
+        })?;
+        let open = running_sandboxes();
+        if !open.is_empty() {
+            return Err(already_open(&open));
+        }
+        log("adtwrap: starting Windows Sandbox");
+        let id = start_wsb(&cli, &plan.config)?;
+        let mut session = Self {
+            id,
+            work: plan.work.clone(),
+            steps: 0,
+        };
+        let begun = (|| {
+            connect_wsb(&cli, &session.id)?;
+            wait_for_desktop(&cli, &session.id, log)?;
+            // Step 0 runs no deployment: it takes the machine's picture before anything.
+            session.run(&[], log).map(|_| ())
+        })();
+        if let Err(e) = begun {
+            let _ = wsb(&cli, &["stop", "--id", &session.id]);
+            return Err(e);
+        }
+        log("adtwrap: the session is ready; its sandbox stays open until you end it");
+        Ok(session)
+    }
+
+    /// Whether its sandbox is still running.
+    pub fn alive(&self) -> bool {
+        running_sandboxes().contains(&self.id)
+    }
+
+    /// Opens the sandbox window again.
+    pub fn connect(&self) -> Result<()> {
+        let cli = wsb_cli().ok_or(Error::NoSandbox)?;
+        connect_wsb(&cli, &self.id)
+    }
+
+    /// Runs one step in the running sandbox and returns what it did. `Detect` only checks
+    /// detection; `Snapshot` also records what differs from the start.
+    pub fn run_step(&mut self, step: &Step, log: Log<'_>) -> Result<StepResult> {
+        if !self.alive() {
+            return Err(Error::Other(
+                "the session's sandbox is no longer running; start a new session".into(),
+            ));
+        }
+        let mut results = self.run(std::slice::from_ref(step), log)?;
+        results
+            .pop()
+            .ok_or_else(|| Error::Other("the step gave no result".into()))
+    }
+
+    fn run(&mut self, steps: &[Step], log: Log<'_>) -> Result<Vec<StepResult>> {
+        let cli = wsb_cli().ok_or(Error::NoSandbox)?;
+        let n = if steps.is_empty() { 0 } else { self.steps + 1 };
+        let out = self.work.join("out").join(format!("step-{n}"));
+        if out.exists() {
+            std::fs::remove_dir_all(&out).map_err(io(&out))?;
+        }
+        // No steps: run\steps.json, written before the sandbox started, is empty.
+        let step = match steps {
+            [] => String::new(),
+            [s] => {
+                // These go on a command line: letters (and `_` in a check name) only.
+                let word = |w: &str| {
+                    !w.is_empty() && w.chars().all(|c| c.is_ascii_alphabetic() || c == '_')
+                };
+                let check = s.check.as_deref().unwrap_or("x");
+                if !word(&s.kind) || !word(&s.mode) || !word(check) {
+                    return Err(Error::Other(format!("not a step: {} ({})", s.kind, s.mode)));
+                }
+                let previous = if s.previous { " -Earlier" } else { "" };
+                let check = s
+                    .check
+                    .as_deref()
+                    .map(|c| format!(" -Check {c}"))
+                    .unwrap_or_default();
+                format!(" -Kind {} -Mode {}{previous}{check}", s.kind, s.mode)
+            }
+            _ => return Err(Error::Other("a session runs one step at a time".into())),
+        };
+        let args = format!(r"{step} -Out C:\adtwrap\out\step-{n} -First {}", n.max(1));
+        let mut exec = Exec::new(&cli, &self.id, &out, &args);
+        let results = follow_sandbox(&out, STEP_TIMEOUT, log, &mut || exec.watch());
+        exec.kill();
+        let results = results?;
+        if !steps.is_empty() {
+            self.steps = n;
+        }
+        Ok(results)
+    }
+
+    /// The output folder of step `n`.
+    pub fn out(&self, n: u32) -> PathBuf {
+        self.work.join("out").join(format!("step-{n}"))
+    }
+
+    /// Replaces the package the sandbox sees with a new build: the folder is mapped live,
+    /// so the next step runs it.
+    pub fn update_package(&self, release: &Path) -> Result<()> {
+        if !release.join(LAUNCHER).is_file() {
+            return Err(Error::NotBuilt(release.join(LAUNCHER)));
+        }
+        let package = self.work.join("package");
+        for entry in std::fs::read_dir(&package).map_err(io(&package))?.flatten() {
+            let p = entry.path();
+            let r = if p.is_dir() {
+                std::fs::remove_dir_all(&p)
+            } else {
+                std::fs::remove_file(&p)
+            };
+            r.map_err(io(&p))?;
+        }
+        copy_tree(release, &package)
+    }
+
+    /// Closes the sandbox.
+    pub fn end(self) -> Result<()> {
+        match wsb_cli() {
+            Some(cli) if self.alive() => wsb(&cli, &["stop", "--id", &self.id]).map(|_| ()),
+            _ => Ok(()),
+        }
+    }
+}
+
+/// What step `number` changed (`since_start` false) or what differs after it from before the
+/// first step (`since_start` true), as written in the sandbox; `None` when not recorded.
+pub fn step_difference(out: &Path, number: u32, since_start: bool) -> Option<(PathBuf, String)> {
+    let which = if since_start { "start" } else { "step" };
+    let path = out.join("snap").join(format!("{number}-{which}.tsv"));
+    let text = std::fs::read_to_string(&path).ok()?;
+    Some((path, text.trim_start_matches('\u{feff}').to_string()))
 }
 
 pub fn read_results(out: &Path) -> Result<Vec<StepResult>> {
@@ -667,10 +1031,12 @@ mod tests {
             &work,
             false,
             None,
+            true,
         )
         .unwrap();
         assert!(work.join("package").join("Files").join("a.msi").is_file());
         assert!(work.join("run").join("detect.ps1").is_file());
+        assert!(work.join("run").join("snapshot.ps1").is_file());
         let wsb = std::fs::read_to_string(&plan.wsb).unwrap();
         assert!(wsb.contains("<Networking>Disable</Networking>"));
         assert!(wsb.contains("work &amp; co"));
@@ -709,6 +1075,7 @@ mod tests {
             &work,
             false,
             Some((&old, Some(&old_detect))),
+            false,
         )
         .unwrap();
         assert!(work.join("previous").join(LAUNCHER).is_file());
@@ -724,7 +1091,15 @@ mod tests {
         assert!(written[0].previous && !written[1].previous);
 
         // Without an earlier version, steps that need one are refused.
-        let e = prepare_sandbox(&new, None, &steps, &tmp.path().join("w2"), false, None);
+        let e = prepare_sandbox(
+            &new,
+            None,
+            &steps,
+            &tmp.path().join("w2"),
+            false,
+            None,
+            false,
+        );
         assert!(e.is_err());
     }
 
@@ -750,7 +1125,7 @@ mod tests {
             "$e=$null; [void][System.Management.Automation.Language.Parser]::ParseFile('{}', [ref]$null, [ref]$e); $e.Count",
             f.display()
         );
-        let out = Command::new(powershell())
+        let out = adtwrap_process::powershell_command()
             .args(["-NoProfile", "-NonInteractive", "-Command", &check])
             .output()
             .unwrap();

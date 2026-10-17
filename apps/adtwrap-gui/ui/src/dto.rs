@@ -244,6 +244,43 @@ pub struct TestRun {
     pub mode: String,
     pub exit_code: i64,
     pub detection: String,
+    #[serde(default)]
+    pub seconds: Option<f64>,
+    #[serde(default)]
+    pub footprint: Option<adtwrap_types::footprint::Footprint>,
+    #[serde(default)]
+    pub check: Option<CheckResult>,
+    /// Relative to the package's Documentation folder.
+    #[serde(default)]
+    pub screenshot: Option<String>,
+    #[serde(default)]
+    pub suggestions: Vec<adtwrap_types::footprint::DetectionSuggestion>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct CheckResult {
+    pub name: String,
+    pub passed: bool,
+    pub detail: String,
+}
+
+/// A Windows Sandbox session kept open between steps.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct SessionInfo {
+    pub sandbox: SessionSandbox,
+    pub project_dir: String,
+    pub package: String,
+    #[serde(default)]
+    pub previous: Option<String>,
+    pub footprint: bool,
+    pub when: String,
+    pub alive: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct SessionSandbox {
+    pub id: String,
+    pub steps: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]

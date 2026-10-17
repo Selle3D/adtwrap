@@ -11,7 +11,6 @@
 //! GitHub publishes for the asset.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -304,10 +303,7 @@ fn from_local_module(psd1: &Path, dest: &Path) -> Result<()> {
         q(dest)
     );
     let encoded = encode_command(&script);
-    let ps = std::env::var_os("SystemRoot")
-        .map(|r| PathBuf::from(r).join("System32\\WindowsPowerShell\\v1.0\\powershell.exe"))
-        .unwrap_or_else(|| PathBuf::from("powershell.exe"));
-    let out = Command::new(ps)
+    let out = adtwrap_process::powershell_command()
         .args([
             "-NoProfile",
             "-NonInteractive",

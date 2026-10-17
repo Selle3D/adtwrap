@@ -1,0 +1,11 @@
+[package]
+name = "adtwrap-process"
+description = "Starting helper processes: Windows PowerShell by full path, without console windows."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lints]
+workspace = true

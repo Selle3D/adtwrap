@@ -43,6 +43,8 @@ pub struct Project {
     /// Earlier versions removed before the install steps run.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub upgrade: Vec<UpgradeRule>,
+    #[serde(default, skip_serializing_if = "TestConfig::is_empty")]
+    pub test: TestConfig,
 }
 
 fn schema() -> u32 {
@@ -65,6 +67,7 @@ impl Project {
             repair: Vec::new(),
             detection: Vec::new(),
             upgrade: Vec::new(),
+            test: TestConfig::default(),
         }
     }
 
@@ -248,6 +251,22 @@ impl Default for Deployment {
             install_name: None,
             install_title: None,
         }
+    }
+}
+
+/// How the package is tested.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct TestConfig {
+    /// Footprint entries that may stay after an uninstall or are not the package's doing,
+    /// in addition to the company's list: patterns as in `.adtwrap\footprint-ignore.txt`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub ignore: Vec<String>,
+}
+
+impl TestConfig {
+    pub fn is_empty(&self) -> bool {
+        self.ignore.is_empty()
     }
 }
 

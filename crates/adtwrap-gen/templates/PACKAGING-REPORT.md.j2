@@ -58,10 +58,41 @@ No installer was read for this package.
 ## Test runs
 
 {% if tests -%}
-| When | Where | Type | Mode | Exit code | Detection |
-|---|---|---|---|---|---|
+| When | Where | Type | Mode | Exit code | Detection | Footprint | Check |
+|---|---|---|---|---|---|---|---|
 {% for t in tests -%}
-| {{ t.when }} | {{ t.place }} | {{ t.kind }} | {{ t.mode }} | {{ t.exit_code }} | {{ t.detection }} |
+| {{ t.when }} | {{ t.place }} | {{ t.kind }} | {{ t.mode }} | {{ t.exit_code }} | {{ t.detection }} | {% if t.footprint %}{% if t.footprint.verdict == "clean" %}clean ✓{% elif t.footprint.verdict == "left_behind" %}left behind ✗{% else %}{{ t.footprint.total }} changes{% endif %}{% endif %} | {% if t.check %}{% if t.check.passed %}✓{% else %}✗{% endif %} {{ t.check.name }}: {{ t.check.detail }}{% endif %} |
+{% endfor %}
+{% for t in tests if t.screenshot %}
+{% if loop.first %}
+
+### Screenshots
+{% endif %}
+
+**{{ t.when }}, {{ t.kind }}**{% if t.check %}: {{ t.check.detail }}{% endif %}
+
+![{{ t.kind }}]({{ t.screenshot }})
+{% endfor %}
+{% set last = (tests|last).when %}
+{% for t in tests if t.when == last and t.footprint %}
+{% if loop.first %}
+
+### Footprint of the last run
+
+What each step changed (an uninstall: what is still there compared with before the first
+step). A folder or key stands for everything new beneath it. Entries Windows changes on its
+own, and those in the ignore lists, are left out.
+{% endif %}
+
+**{{ t.kind }} ({{ t.mode }})**{% if t.footprint.verdict == "clean" %}: clean, nothing left behind.{% elif not t.footprint.lines %}: nothing changed.{% else %}{% if t.footprint.verdict == "left_behind" %}: left behind{% endif %}
+
+{% for l in t.footprint.lines -%}
+- {% if l.change == "added" %}+{% elif l.change == "removed" %}−{% else %}~{% endif %} {{ l.category|replace("_", " ") }}: `{{ l.item }}`{% if l.children %} and {{ l.children }} more inside{% endif %}
+
+{% endfor -%}
+{% if t.footprint.more %}- … and {{ t.footprint.more }} more
+{% endif -%}
+{% endif %}
 {% endfor %}
 {%- else -%}
 No test runs are recorded yet.

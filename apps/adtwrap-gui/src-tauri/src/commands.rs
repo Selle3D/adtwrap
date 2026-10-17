@@ -907,6 +907,107 @@ pub async fn run_test(
     .map_err(e)
 }
 
+/// The running Windows Sandbox session, if any.
+#[tauri::command(rename_all = "snake_case")]
+pub fn session_status(state: tauri::State<'_, State>) -> Option<adtwrap_app::SessionStatus> {
+    adtwrap_app::session_status(&state.settings())
+}
+
+/// Starts a session for the open package: the sandbox opens and stays open between steps.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn session_start(
+    app: AppHandle,
+    state: tauri::State<'_, State>,
+    project_dir: String,
+    opts: adtwrap_app::SessionOptions,
+) -> R<adtwrap_app::SessionStatus> {
+    let (company, dir) = writable(&state, &project_dir)?;
+    let mut log = |line: &str| {
+        let _ = app.emit("test-log", line.to_string());
+    };
+    adtwrap_app::session_start(
+        &state.settings(),
+        &company,
+        &dir,
+        &opts,
+        &Env::current(),
+        &mut log,
+    )
+    .map_err(e)
+}
+
+/// The company and folder of the session's package, which must be the one open for editing.
+fn session_package(state: &State) -> R<(Company, PathBuf)> {
+    let s =
+        adtwrap_app::session_status(&state.settings()).ok_or("no sandbox session is running")?;
+    writable(state, &s.session.project_dir.display().to_string()).map_err(|_| {
+        format!(
+            "the session is for {}; open that package to continue it",
+            s.session.package
+        )
+    })
+}
+
+/// Runs one step in the session's sandbox.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn session_step(
+    app: AppHandle,
+    state: tauri::State<'_, State>,
+    step: adtwrap_app::SessionStep,
+    mode: String,
+) -> R<adtwrap_gen::docs::TestRun> {
+    let (company, _) = session_package(&state)?;
+    let mut log = |line: &str| {
+        let _ = app.emit("test-log", line.to_string());
+    };
+    adtwrap_app::session_step(&state.settings(), &company, step, &mode, &mut log).map_err(e)
+}
+
+/// Puts the package's current build into the session's sandbox.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn session_update(app: AppHandle, state: tauri::State<'_, State>) -> R<()> {
+    let (company, _) = session_package(&state)?;
+    let mut log = |line: &str| {
+        let _ = app.emit("test-log", line.to_string());
+    };
+    adtwrap_app::session_update_package(&state.settings(), &company, &mut log).map_err(e)
+}
+
+/// Opens the session's sandbox window again.
+#[tauri::command(rename_all = "snake_case")]
+pub fn session_connect(state: tauri::State<'_, State>) -> R<()> {
+    adtwrap_app::session_connect(&state.settings()).map_err(e)
+}
+
+/// Closes the session's sandbox.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn session_end(state: tauri::State<'_, State>) -> R<()> {
+    adtwrap_app::session_end(&state.settings()).map_err(e)
+}
+
+/// Adds a footprint pattern to the company's `.adtwrap\footprint-ignore.txt`, for entries
+/// that are noise for every package (something Windows itself changes).
+#[tauri::command(rename_all = "snake_case")]
+pub async fn ignore_for_company(
+    state: tauri::State<'_, State>,
+    project_dir: String,
+    pattern: String,
+) -> R<Vec<adtwrap_gen::docs::TestRun>> {
+    let (company, dir) = writable(&state, &project_dir)?;
+    adtwrap_app::ignore_for_company(&company, &pattern).map_err(e)?;
+    adtwrap_app::rejudge_tests(&company, &dir).map_err(e)
+}
+
+/// Applies the ignore lists as they are now to the recorded test runs (after "Ignore this").
+#[tauri::command(rename_all = "snake_case")]
+pub async fn rejudge_tests(
+    state: tauri::State<'_, State>,
+    project_dir: String,
+) -> R<Vec<adtwrap_gen::docs::TestRun>> {
+    let (company, dir) = writable(&state, &project_dir)?;
+    adtwrap_app::rejudge_tests(&company, &dir).map_err(e)
+}
+
 /// Stores the company's PFX password in Windows Credential Manager, or removes it.
 #[tauri::command(rename_all = "snake_case")]
 pub fn pfx_password(
@@ -969,11 +1070,7 @@ pub async fn publish_sccm(
     if !script.is_file() {
         return Err("build the package first (with Configuration Manager switched on)".into());
     }
-    let ps = std::env::var_os("SystemRoot")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
-        .join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
-    let mut cmd = std::process::Command::new(ps);
+    let mut cmd = adtwrap_process::powershell_command();
     cmd.args([
         "-NoProfile",
         "-NonInteractive",

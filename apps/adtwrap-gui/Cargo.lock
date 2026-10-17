@@ -17,6 +17,7 @@ dependencies = [
  "adtwrap-gen",
  "adtwrap-inspect",
  "adtwrap-intune",
+ "adtwrap-process",
  "adtwrap-psadt",
  "adtwrap-runner",
  "adtwrap-types",
@@ -71,6 +72,7 @@ dependencies = [
  "adtwrap-core",
  "adtwrap-gen",
  "adtwrap-inspect",
+ "adtwrap-process",
  "adtwrap-psadt",
  "adtwrap-runner",
  "adtwrap-types",
@@ -113,10 +115,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "adtwrap-process"
+version = "0.1.0"
+
+[[package]]
 name = "adtwrap-psadt"
 version = "0.1.0"
 dependencies = [
  "adtwrap-inspect",
+ "adtwrap-process",
  "serde",
  "serde_json",
  "sha2 0.11.1",
@@ -129,6 +136,8 @@ dependencies = [
 name = "adtwrap-runner"
 version = "0.1.0"
 dependencies = [
+ "adtwrap-process",
+ "adtwrap-types",
  "serde",
  "serde_json",
  "thiserror 2.0.21",

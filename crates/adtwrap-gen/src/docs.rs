@@ -61,6 +61,30 @@ pub struct TestRun {
     pub mode: String,
     pub exit_code: i64,
     pub detection: String,
+    /// How long the deployment took, in seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seconds: Option<f64>,
+    /// What the step changed on the machine (Windows Sandbox only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub footprint: Option<adtwrap_types::footprint::Footprint>,
+    /// A check the step made besides its deployment (Windows Sandbox only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check: Option<CheckResult>,
+    /// A screenshot of the sandbox desktop, relative to `Documentation`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub screenshot: Option<String>,
+    /// Detection rules suggested by what a first install added.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub suggestions: Vec<adtwrap_types::footprint::DetectionSuggestion>,
+}
+
+/// The outcome of a test step's check.
+#[derive(Debug, Clone, Serialize, serde::Deserialize, PartialEq, Eq)]
+pub struct CheckResult {
+    /// What was checked, e.g. "Uninstall when nothing is installed".
+    pub name: String,
+    pub passed: bool,
+    pub detail: String,
 }
 
 #[derive(Serialize)]

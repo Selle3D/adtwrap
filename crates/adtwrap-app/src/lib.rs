@@ -13,15 +13,24 @@ mod build;
 mod env;
 mod new;
 pub mod project;
+pub mod session;
 pub mod sign;
 pub mod test;
 
+pub use adtwrap_gen::docs::{CheckResult, TestRun};
 pub use adtwrap_runner::Step;
 pub use build::{BuildOptions, BuildReport, build};
 pub use env::Env;
 pub use new::{NewPackage, NewRequest, import_installer, new_package, new_version};
 pub use project::{Preview, preview, save_project};
-pub use test::{Place, TestOptions, built_versions, test, test_runs};
+pub use session::{
+    SessionOptions, SessionStatus, SessionStep, session_connect, session_end, session_start,
+    session_status, session_step, session_update_package,
+};
+pub use test::{
+    Check, FOOTPRINT_IGNORE, Place, TestOptions, built_versions, footprint_ignore,
+    footprint_summary, ignore_for_company, rejudge_tests, test, test_runs,
+};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -91,14 +100,6 @@ pub fn cache_dir(settings: &adtwrap_workspace::Settings) -> PathBuf {
         .psadt_cache
         .clone()
         .unwrap_or_else(adtwrap_psadt::default_cache)
-}
-
-/// Windows PowerShell 5.1, by its full path.
-pub(crate) fn powershell() -> PathBuf {
-    std::env::var_os("SystemRoot")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
-        .join(r"System32\WindowsPowerShell\v1.0\powershell.exe")
 }
 
 /// The built-in snippets followed by the company's own (`.adtwrap\snippets\*.toml`), and a

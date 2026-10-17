@@ -297,3 +297,18 @@ table.list td { padding: 6px 8px; border-bottom: 1px solid var(--line); vertical
   .params { grid-template-columns: minmax(0, 1fr) auto; }
   .params .pn { grid-column: 1 / -1; }
 }
+
+/* Test footprint */
+button.linkish { background: none; border: 0; padding: 0; cursor: pointer; color: inherit; font: inherit; }
+tr.fp-detail > td { background: var(--surface-2); }
+.fp .note { margin: 2px 0 4px; }
+.fp-lines, .fp-ignored { list-style: none; margin: 6px 0 0; padding: 0; max-height: 360px; overflow: auto; }
+.fp-ignored li { display: flex; align-items: center; gap: 8px; padding: 3px 0; border-bottom: 1px solid var(--line); }
+.fp-lines li { display: grid; grid-template-columns: 14px auto minmax(0, 1fr); align-items: start; column-gap: 8px; row-gap: 2px; padding: 5px 0; border-bottom: 1px solid var(--line); }
+.fp-lines code, .fp-ignored code { flex: 1; min-width: 0; overflow-wrap: anywhere; font-size: 12px; }
+.fp-lines .hint { grid-column: 3; }
+.fp-actions { grid-column: 3; display: flex; gap: 6px; justify-content: flex-end; }
+.fp-sign { width: 12px; font-weight: 700; color: var(--muted); }
+.checks { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 4px 16px; }
+figure.shot { margin: 6px 0 10px; }
+figure.shot img { max-width: 100%; max-height: 420px; border: 1px solid var(--line); border-radius: 6px; display: block; }

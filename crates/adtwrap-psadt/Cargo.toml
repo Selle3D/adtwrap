@@ -9,6 +9,7 @@ publish = false
 
 [dependencies]
 adtwrap-inspect.workspace = true
+adtwrap-process.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

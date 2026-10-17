@@ -6,7 +6,7 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, ChildStdin, Stdio};
 use std::sync::Mutex;
 
 use tauri::{AppHandle, Emitter, Manager};
@@ -67,11 +67,7 @@ pub fn lsp_start(app: AppHandle, lsp: tauri::State<'_, Lsp>) -> Result<bool, Str
         quote(&logs.join("pses.log")),
         quote(&logs.join("session.json")),
     );
-    let ps = std::env::var_os("SystemRoot")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
-        .join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
-    let mut cmd = Command::new(ps);
+    let mut cmd = adtwrap_process::powershell_command();
     cmd.args([
         "-NoLogo",
         "-NoProfile",
@@ -84,12 +80,6 @@ pub fn lsp_start(app: AppHandle, lsp: tauri::State<'_, Lsp>) -> Result<bool, Str
     .stdin(Stdio::piped())
     .stdout(Stdio::piped())
     .stderr(Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        // No console window for the server.
-        cmd.creation_flags(0x0800_0000);
-    }
     let mut child = cmd.spawn().map_err(|e| e.to_string())?;
     let stdin = child.stdin.take().ok_or("no stdin")?;
     let stdout = child.stdout.take().ok_or("no stdout")?;

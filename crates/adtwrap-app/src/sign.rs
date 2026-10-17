@@ -8,7 +8,7 @@
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use adtwrap_workspace::Company;
 use adtwrap_workspace::company::SigningMethod;
@@ -67,7 +67,7 @@ pub fn enabled(company: &Company) -> bool {
 /// Signs `files` with the company's certificate.
 pub fn sign(company: &Company, files: &[PathBuf], log: Log<'_>) -> Result<()> {
     let s = &company.config.signing;
-    let mut cmd = Command::new(crate::powershell());
+    let mut cmd = adtwrap_process::powershell_command();
     // Started from PowerShell 7, Windows PowerShell would inherit its module path and load
     // PowerShell 7's security module, which it cannot.
     cmd.env_remove("PSModulePath");

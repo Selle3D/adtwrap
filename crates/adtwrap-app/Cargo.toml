@@ -8,6 +8,7 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
+adtwrap-process.workspace = true
 adtwrap-types.workspace = true
 adtwrap-core.workspace = true
 adtwrap-catalog.workspace = true

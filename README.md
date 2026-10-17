@@ -28,6 +28,38 @@ Each package lives in `<company>\<Vendor>\<App>\<Version>\` with `Documentation\
 the next packager, the packaging report, the changelog and deployment notes), `Project\`
 (`adtwrap.toml`, `Files`, `SupportFiles`, `Assets`) and `Release\` (`PSADT`, `Intune`, `Detection`).
 
+### Testing in Windows Sandbox
+
+A test run starts a fresh Windows Sandbox, maps the release read-only and runs the steps as
+SYSTEM, as a real deployment does. The sandbox folder is `%USERPROFILE%\.adtwrap\sandbox`
+unless Settings → Paths names another one; it cannot be under AppData.
+
+- **Leftovers.** Before the first step and after every step the sandbox records its files
+  (Program Files, ProgramData, user profiles), registry (HKLM\SOFTWARE, services, every
+  user's hive), services, scheduled tasks, firewall rules and machine environment, which
+  takes about 15 seconds. An uninstall is compared with the machine before the first step:
+  anything still there fails the test. What Windows changes on its own is left out by a
+  built-in list. A company adds its own in `.adtwrap\footprint-ignore.txt`, and a package
+  adds its own under `[test] ignore` in `adtwrap.toml`. The window's "Ignore this" writes
+  there. `--no-footprint` turns the recording off.
+- **Checks.** `--check` adds scenarios: `uninstall-missing`, `reinstall`, `repair` (removes
+  the main program and expects the repair to restore it), `launch` (starts the app on the
+  sandbox desktop and saves a screenshot to `Documentation\screenshots`) and `close-running`
+  (installs while the app runs).
+- **Detection.** A first install suggests detection rules from what it added: the uninstall
+  entry and the main program's file version. The Detection step offers them.
+- **Sessions.** These commands keep one sandbox open between steps, so you can try the app by
+  hand in between:
+
+```powershell
+& $a sandbox start "D:\Packaging\Contoso\Igor Pavlov\7-Zip\25.01\Project" --previous 24.09
+& $a sandbox step install-previous
+& $a sandbox step install
+& $a sandbox changes          # what differs from the start now
+& $a sandbox step uninstall   # fails if something is left behind
+& $a sandbox end              # closes the sandbox
+```
+
 ### How the script is made
 
 `Invoke-AppDeployToolkit.ps1` is the toolkit's own script with three parts replaced: the

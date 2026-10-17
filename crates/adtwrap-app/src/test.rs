@@ -5,8 +5,10 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use adtwrap_core::ProjectDir;
-use adtwrap_gen::docs::{self, DocsInfo, TestRun};
-use adtwrap_runner::Step;
+use adtwrap_gen::docs::{self, CheckResult, DocsInfo, TestRun};
+use adtwrap_runner::footprint::{self, Ignore};
+use adtwrap_runner::{Step, StepResult};
+use adtwrap_types::footprint::{DetectionSuggestion, Footprint, Verdict};
 use adtwrap_workspace::{Company, PackagePath, Settings};
 use serde::{Deserialize, Serialize};
 
@@ -38,10 +40,361 @@ pub struct TestOptions {
     /// install first, so the run shows whether this version replaces it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub previous: Option<String>,
+    /// Sandbox only: record what every step changes, and fail an uninstall that leaves
+    /// something behind (on unless turned off).
+    #[serde(default = "yes")]
+    pub footprint: bool,
+    /// Sandbox only: scenarios to check besides the steps.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub checks: Vec<Check>,
+}
+
+fn yes() -> bool {
+    true
+}
+
+/// A scenario a sandbox run can check besides installing and uninstalling.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Check {
+    /// Uninstall before anything is installed: exit code 0 or 1605, no error, no hang.
+    UninstallMissing,
+    /// Install a second time over the installed copy: succeeds and loses nothing.
+    Reinstall,
+    /// Remove the app's main program, repair, and expect it back.
+    Repair,
+    /// Start the app on the sandbox desktop and expect it to keep running (with a
+    /// screenshot).
+    Launch,
+    /// Start the app, then install again: the install closes it.
+    CloseRunning,
+}
+
+impl Check {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::UninstallMissing => "uninstall_missing",
+            Self::Reinstall => "reinstall",
+            Self::Repair => "repair",
+            Self::Launch => "launch",
+            Self::CloseRunning => "close_running",
+        }
+    }
+
+    fn parse(name: &str) -> Option<Self> {
+        [
+            Self::UninstallMissing,
+            Self::Reinstall,
+            Self::Repair,
+            Self::Launch,
+            Self::CloseRunning,
+        ]
+        .into_iter()
+        .find(|c| c.name() == name)
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::UninstallMissing => "Uninstall when nothing is installed",
+            Self::Reinstall => "Install over an installed copy",
+            Self::Repair => "Repair puts a removed program back",
+            Self::Launch => "The app starts",
+            Self::CloseRunning => "Install closes the running app",
+        }
+    }
+
+    /// The step that makes the check.
+    fn step(self, mode: &str) -> Step {
+        let kind = match self {
+            Self::UninstallMissing => "Uninstall",
+            Self::Reinstall | Self::CloseRunning => "Install",
+            Self::Repair => "Repair",
+            Self::Launch => "Launch",
+        };
+        Step::checked(kind, mode, self.name())
+    }
+
+    /// Whether it needs the sandbox desktop (it starts the app there).
+    fn needs_desktop(self) -> bool {
+        matches!(self, Self::Launch | Self::CloseRunning)
+    }
+
+    /// Whether it needs the footprint (to find the app's main program).
+    fn needs_footprint(self) -> bool {
+        matches!(self, Self::Repair | Self::Launch | Self::CloseRunning)
+    }
+}
+
+/// The steps with the checks put in: an uninstall of nothing first; the others right after
+/// this version's first install, in a fixed order.
+pub(crate) fn with_checks(steps: &[Step], checks: &[Check], footprint: bool) -> Result<Vec<Step>> {
+    let mut out = steps.to_vec();
+    if checks.is_empty() {
+        return Ok(out);
+    }
+    if let Some(c) = checks.iter().find(|c| c.needs_footprint() && !footprint) {
+        return Err(Error::Other(format!(
+            "\"{}\" needs \"Check for leftovers\": it finds the app's program in what the install added",
+            c.title()
+        )));
+    }
+    let mode = steps
+        .first()
+        .map_or("Silent", |s| s.mode.as_str())
+        .to_string();
+    let order = [
+        Check::Reinstall,
+        Check::Repair,
+        Check::Launch,
+        Check::CloseRunning,
+    ];
+    let after: Vec<Step> = order
+        .into_iter()
+        .filter(|c| checks.contains(c))
+        .map(|c| c.step(&mode))
+        .collect();
+    if !after.is_empty() {
+        let at = out
+            .iter()
+            .position(|s| !s.previous && s.kind.eq_ignore_ascii_case("Install"))
+            .ok_or_else(|| {
+                Error::Other(
+                    "these checks need an Install step: choose \"Install, then uninstall\"".into(),
+                )
+            })?;
+        out.splice(at + 1..at + 1, after);
+    }
+    if checks.contains(&Check::UninstallMissing) {
+        out.insert(0, Check::UninstallMissing.step(&mode));
+    }
+    Ok(out)
+}
+
+/// A check's outcome: the sandbox's own finding, or judged here from the exit code and
+/// the footprint.
+fn judge_check(r: &StepResult, footprint: Option<&Footprint>) -> Option<CheckResult> {
+    let check = Check::parse(r.check.as_deref()?)?;
+    let ok_exit = matches!(r.exit_code, 0 | 1641 | 3010);
+    let (passed, detail) = match check {
+        Check::UninstallMissing => {
+            let passed = matches!(r.exit_code, 0 | 1605);
+            let detail = if passed {
+                format!("exit code {}: nothing to remove, no error", r.exit_code)
+            } else {
+                format!("exit code {} although nothing was installed", r.exit_code)
+            };
+            (passed, detail)
+        }
+        Check::Reinstall => {
+            let lost = footprint.map_or(0, |f| {
+                f.lines
+                    .iter()
+                    .filter(|l| l.change == adtwrap_types::footprint::Change::Removed)
+                    .count()
+            });
+            match (ok_exit, lost) {
+                (false, _) => (
+                    false,
+                    format!("the second install ended with exit code {}", r.exit_code),
+                ),
+                (true, 0) => (
+                    true,
+                    "the second install succeeded and removed nothing".into(),
+                ),
+                (true, n) => (
+                    false,
+                    format!("the second install removed {n} entries; see its footprint"),
+                ),
+            }
+        }
+        Check::Repair | Check::Launch | Check::CloseRunning => {
+            let passed = r.check_passed.unwrap_or(false) && (check == Check::Launch || ok_exit);
+            let mut detail = r.check_detail.clone().unwrap_or_else(|| "no result".into());
+            if check != Check::Launch && !ok_exit {
+                detail = format!("exit code {}; {detail}", r.exit_code);
+            }
+            (passed, detail)
+        }
+    };
+    Some(CheckResult {
+        name: check.title().into(),
+        passed,
+        detail,
+    })
 }
 
 /// How long a sandbox run may take, boot included.
 const SANDBOX_TIMEOUT: Duration = Duration::from_secs(60 * 60);
+
+/// The package a test runs: its project, folders, release and detection script.
+pub(crate) struct Target {
+    pub pd: ProjectDir,
+    pub package: PackagePath,
+    pub release: PathBuf,
+    pub detect: Option<PathBuf>,
+}
+
+impl Target {
+    pub fn open(company: &Company, project_dir: &Path, log: Log<'_>) -> Result<Self> {
+        let pd = ProjectDir::open(project_dir)?;
+        let package = PackagePath::from_project_dir(&company.root, &pd.root).ok_or_else(|| {
+            Error::Other(format!(
+                "{} is not a Project folder inside {}",
+                pd.root.display(),
+                company.root.display()
+            ))
+        })?;
+        let release = package.release_psadt();
+        let detect = detection_script(&package.release_detection());
+        if detect.is_none() {
+            log("adtwrap: no detection script in Release\\Detection; detection is not checked");
+        }
+        Ok(Self {
+            pd,
+            package,
+            release,
+            detect,
+        })
+    }
+
+    /// An earlier built version of the same app: its release and detection script.
+    pub fn earlier(&self, version: &str) -> Result<(PathBuf, Option<PathBuf>)> {
+        let p = PackagePath {
+            version: version.to_string(),
+            ..self.package.clone()
+        };
+        if p.version == self.package.version {
+            return Err(Error::Other("the earlier version is this version".into()));
+        }
+        let rel = p.release_psadt();
+        if !rel.join(adtwrap_runner::LAUNCHER).is_file() {
+            return Err(Error::Other(format!(
+                "{version} has not been built; build it first to install it before this version"
+            )));
+        }
+        Ok((rel, detection_script(&p.release_detection())))
+    }
+
+    /// Lays out a sandbox folder for this package under the sandbox root.
+    pub fn prepare_sandbox(
+        &self,
+        settings: &Settings,
+        steps: &[Step],
+        earlier: Option<&(PathBuf, Option<PathBuf>)>,
+        (networking, footprint): (bool, bool),
+        env: &Env,
+        log: Log<'_>,
+    ) -> Result<adtwrap_runner::SandboxPlan> {
+        if adtwrap_runner::sandbox_exe().is_none() {
+            return Err(adtwrap_runner::Error::NoSandbox.into());
+        }
+        let name = adtwrap_gen::package_name("{name}_{version}", &self.pd.project.app);
+        let work = sandbox_root(settings)?.join(format!("{name}-{}", env.epoch));
+        let plan = adtwrap_runner::prepare_sandbox(
+            &self.release,
+            self.detect.as_deref(),
+            steps,
+            &work,
+            networking,
+            earlier.map(|(r, d)| (r.as_path(), d.as_deref())),
+            footprint,
+        )?;
+        log(&format!(
+            "adtwrap: sandbox files in {}",
+            plan.work.display()
+        ));
+        Ok(plan)
+    }
+
+    /// Adds runs to `Documentation\test-runs.json` and rewrites the report.
+    pub fn record(&self, runs: &[TestRun]) -> Result<()> {
+        record(&self.package, runs)?;
+        refresh_report(&self.pd, &self.package)
+    }
+}
+
+/// How a run is dated in the record: `2026-10-17 10:00`.
+pub(crate) fn when(env: &Env) -> String {
+    env.datetime
+        .get(..16)
+        .unwrap_or(&env.datetime)
+        .replace('T', " ")
+}
+
+/// A step's result as recorded: an earlier version named, its footprint read from `out`
+/// (the sandbox output folder of the run or session step).
+pub(crate) struct Recording<'a> {
+    /// The earlier version's name, for steps that ran it.
+    pub earlier: Option<&'a str>,
+    pub when: &'a str,
+    pub place: &'a str,
+    /// The sandbox output folder of the run or session step.
+    pub out: Option<&'a Path>,
+    pub ignore: &'a Ignore,
+    /// The package's `Documentation` folder; screenshots are copied there.
+    pub docs: &'a Path,
+}
+
+pub(crate) fn to_run(r: StepResult, rec: &Recording<'_>, log: Log<'_>) -> TestRun {
+    let (footprint, suggestions) = match rec
+        .out
+        .filter(|_| r.footprint)
+        .and_then(|out| step_footprint(out, &r, rec.ignore))
+    {
+        Some((f, s)) => (Some(f), s),
+        None => (None, Vec::new()),
+    };
+    let check = judge_check(&r, footprint.as_ref());
+    if let Some(c) = &check {
+        log(&format!(
+            "adtwrap: {}: {} ({})",
+            c.name,
+            if c.passed { "passed" } else { "FAILED" },
+            c.detail
+        ));
+    }
+    let screenshot = match (rec.out, &r.screenshot) {
+        (Some(out), Some(name)) => keep_screenshot(&out.join(name), rec, r.number),
+        _ => None,
+    };
+    let earlier = rec.earlier.unwrap_or("earlier version");
+    let kind = if r.previous {
+        format!("{} {earlier} (earlier version)", r.kind)
+    } else {
+        r.kind
+    };
+    let detection = match &r.previous_detection {
+        Some(d) => format!("{}; {earlier} {d}", r.detection),
+        None => r.detection,
+    };
+    if let Some(fp) = &footprint {
+        log(&footprint_summary(&kind, fp));
+    }
+    TestRun {
+        when: rec.when.into(),
+        place: rec.place.into(),
+        kind,
+        mode: r.mode,
+        exit_code: r.exit_code,
+        detection,
+        seconds: r.seconds,
+        footprint,
+        check,
+        screenshot,
+        suggestions,
+    }
+}
+
+/// Copies a screenshot from the sandbox output into `Documentation\screenshots`, named by
+/// the run's time and the step; the path returned is relative to `Documentation`.
+fn keep_screenshot(from: &Path, rec: &Recording<'_>, number: u32) -> Option<String> {
+    let stamp: String = rec.when.chars().filter(char::is_ascii_digit).collect();
+    let name = format!("test-{stamp}-{number}.png");
+    let dir = rec.docs.join("screenshots");
+    std::fs::create_dir_all(&dir).ok()?;
+    std::fs::copy(from, dir.join(&name)).ok()?;
+    Some(format!("screenshots/{name}"))
+}
 
 /// Runs the steps against `Release\PSADT`, records them and refreshes the report.
 pub fn test(
@@ -52,89 +405,66 @@ pub fn test(
     env: &Env,
     log: Log<'_>,
 ) -> Result<Vec<TestRun>> {
-    let pd = ProjectDir::open(project_dir)?;
-    let package = PackagePath::from_project_dir(&company.root, &pd.root).ok_or_else(|| {
-        Error::Other(format!(
-            "{} is not a Project folder inside {}",
-            pd.root.display(),
-            company.root.display()
-        ))
-    })?;
-    let release = package.release_psadt();
-    let detect = detection_script(&package.release_detection());
-    if detect.is_none() {
-        log("adtwrap: no detection script in Release\\Detection; detection is not checked");
-    }
-
-    let mut previous_version: Option<String> = None;
+    let t = Target::open(company, project_dir, log)?;
+    let ignore = footprint_ignore(company, &t.pd.project);
     if opts.previous.is_some() && opts.place == Place::Local {
         return Err(Error::Other(
             "an earlier version can only be installed first in Windows Sandbox".into(),
         ));
     }
+    let mut previous_version: Option<String> = None;
+    let mut out_dir: Option<PathBuf> = None;
     let (results, place) = match opts.place {
         Place::Local => {
             let log_dir = PathBuf::from(
-                config_value(company, &pd.project, "Toolkit", "LogPath")
+                config_value(company, &t.pd.project, "Toolkit", "LogPath")
                     .unwrap_or_else(|| r"C:\Windows\Logs\Software".into()),
             );
-            let r =
-                adtwrap_runner::run_local(&release, detect.as_deref(), &opts.steps, &log_dir, log)?;
+            let r = adtwrap_runner::run_local(
+                &t.release,
+                t.detect.as_deref(),
+                &opts.steps,
+                &log_dir,
+                log,
+            )?;
             (r, "this machine")
         }
         Place::Sandbox => {
-            if adtwrap_runner::sandbox_exe().is_none() {
-                return Err(adtwrap_runner::Error::NoSandbox.into());
+            if crate::session::session_status(settings).is_some_and(|s| s.alive) {
+                return Err(Error::Other(
+                    "a sandbox session is running; end it first (Windows runs one sandbox at a time)"
+                        .into(),
+                ));
             }
-            let name = adtwrap_gen::package_name("{name}_{version}", &pd.project.app);
-            let root = sandbox_root(settings)?;
-            let work = root.join(format!("{name}-{}", env.epoch));
-            let mut steps = opts.steps.clone();
+            let mut steps = with_checks(&opts.steps, &opts.checks, opts.footprint)?;
             let earlier = match opts.previous.as_deref().filter(|v| !v.trim().is_empty()) {
                 Some(v) => {
-                    let p = PackagePath {
-                        version: v.to_string(),
-                        ..package.clone()
-                    };
-                    if p.version == package.version {
-                        return Err(Error::Other("the earlier version is this version".into()));
-                    }
-                    let rel = p.release_psadt();
-                    if !rel.join(adtwrap_runner::LAUNCHER).is_file() {
-                        return Err(Error::Other(format!(
-                            "{v} has not been built; build it first to install it before this version"
-                        )));
-                    }
+                    let e = t.earlier(v)?;
                     let mode = steps
                         .first()
                         .map_or("Silent".to_string(), |s| s.mode.clone());
                     steps.insert(0, Step::previous("Install", &mode));
                     log(&format!("adtwrap: {v} is installed first"));
-                    Some((rel, detection_script(&p.release_detection()), v.to_string()))
+                    previous_version = Some(v.to_string());
+                    Some(e)
                 }
                 None => None,
             };
-            let plan = adtwrap_runner::prepare_sandbox(
-                &release,
-                detect.as_deref(),
+            let plan = t.prepare_sandbox(
+                settings,
                 &steps,
-                &work,
-                opts.networking,
-                earlier
-                    .as_ref()
-                    .map(|(r, d, _)| (r.as_path(), d.as_deref())),
+                earlier.as_ref(),
+                (opts.networking, opts.footprint),
+                env,
+                log,
             )?;
-            log(&format!(
-                "adtwrap: sandbox files in {}",
-                plan.work.display()
-            ));
-            // Dialogs only show when someone can see them.
-            let show = opts.keep_open
-                || opts
-                    .steps
-                    .iter()
-                    .any(|s| !s.mode.eq_ignore_ascii_case("Silent"));
-            previous_version = earlier.map(|(_, _, v)| v);
+            // Dialogs need the sandbox desktop, and so does starting the app; a silent run
+            // does not.
+            let show = opts
+                .steps
+                .iter()
+                .any(|s| !s.mode.eq_ignore_ascii_case("Silent"))
+                || opts.checks.iter().any(|c| c.needs_desktop());
             let r = adtwrap_runner::run_sandbox(
                 &plan,
                 adtwrap_runner::SandboxOptions {
@@ -144,41 +474,124 @@ pub fn test(
                 SANDBOX_TIMEOUT,
                 log,
             )?;
+            out_dir = Some(plan.out.clone());
             (r, "Windows Sandbox")
         }
     };
 
-    let when = env
-        .datetime
-        .get(..16)
-        .unwrap_or(&env.datetime)
-        .replace('T', " ");
-    let runs: Vec<TestRun> = results
-        .into_iter()
-        .map(|r| {
-            let earlier = previous_version.as_deref().unwrap_or("earlier version");
-            let kind = if r.previous {
-                format!("{} {earlier} (earlier version)", r.kind)
-            } else {
-                r.kind
-            };
-            let detection = match &r.previous_detection {
-                Some(d) => format!("{}; {earlier} {d}", r.detection),
-                None => r.detection,
-            };
-            TestRun {
-                when: when.clone(),
-                place: place.into(),
-                kind,
-                mode: r.mode,
-                exit_code: r.exit_code,
-                detection,
-            }
-        })
-        .collect();
-    record(&package, &runs)?;
+    if opts.place == Place::Local && !opts.checks.is_empty() {
+        log("adtwrap: the extra checks run in Windows Sandbox only; skipped");
+    }
+    let when = when(env);
+    let docs = t.package.documentation();
+    let rec = Recording {
+        earlier: previous_version.as_deref(),
+        when: &when,
+        place,
+        out: out_dir.as_deref(),
+        ignore: &ignore,
+        docs: &docs,
+    };
+    let runs: Vec<TestRun> = results.into_iter().map(|r| to_run(r, &rec, log)).collect();
+    t.record(&runs)?;
+    Ok(runs)
+}
+
+/// The company's footprint ignore list (`.adtwrap\footprint-ignore.txt`).
+pub const FOOTPRINT_IGNORE: &str = "footprint-ignore.txt";
+
+/// What a footprint leaves out: what Windows changes on its own, the company's list and the
+/// package's `[test] ignore`.
+pub fn footprint_ignore(company: &Company, project: &adtwrap_types::Project) -> Ignore {
+    let mut ignore = Ignore::builtin();
+    if let Ok(text) = std::fs::read_to_string(company.meta_dir().join(FOOTPRINT_IGNORE)) {
+        ignore.add(&text);
+    }
+    for p in &project.test.ignore {
+        ignore.add_pattern(p);
+    }
+    ignore
+}
+
+/// An uninstall is judged against the machine before the first step: anything still there
+/// is left behind. A snapshot shows what differs from the start; other steps what they
+/// changed themselves.
+/// A first install of this version also suggests detection rules from what it added.
+fn step_footprint(
+    out: &Path,
+    r: &StepResult,
+    ignore: &Ignore,
+) -> Option<(Footprint, Vec<DetectionSuggestion>)> {
+    let judge = r.kind.eq_ignore_ascii_case("Uninstall");
+    let since_start = judge || r.kind.eq_ignore_ascii_case("Snapshot");
+    let (path, text) = adtwrap_runner::step_difference(out, r.number, since_start)?;
+    let entries = footprint::parse(&text);
+    let mut fp = footprint::build(&entries, ignore, judge);
+    fp.file = path.display().to_string();
+    let first_install = r.kind.eq_ignore_ascii_case("Install") && !r.previous && r.check.is_none();
+    let suggestions = if first_install {
+        footprint::suggest_detection(&entries)
+    } else {
+        Vec::new()
+    };
+    Some((fp, suggestions))
+}
+
+/// Adds a pattern to the company's footprint ignore list, unless it is there already.
+pub fn ignore_for_company(company: &Company, pattern: &str) -> Result<()> {
+    let pattern = pattern.trim();
+    if pattern.is_empty() || pattern.contains(['\r', '\n']) {
+        return Err(Error::Other("not an ignore pattern".into()));
+    }
+    let path = company.meta_dir().join(FOOTPRINT_IGNORE);
+    let mut text = std::fs::read_to_string(&path).unwrap_or_else(|_| {
+        "# Footprint entries adtwrap leaves out for every package of this company (Windows\n# noise, shared runtimes). One pattern per line; see [test] ignore in adtwrap.toml.\n".into()
+    });
+    if text.lines().any(|l| l.trim().eq_ignore_ascii_case(pattern)) {
+        return Ok(());
+    }
+    if !text.is_empty() && !text.ends_with('\n') {
+        text.push('\n');
+    }
+    text.push_str(pattern);
+    text.push('\n');
+    std::fs::create_dir_all(company.meta_dir()).map_err(io(company.meta_dir()))?;
+    write_text(&path, &text)
+}
+
+/// Applies the ignore lists as they are now to the recorded runs' footprints, so an entry
+/// marked "ignore" no longer counts against an uninstall, and refreshes the report.
+pub fn rejudge_tests(company: &Company, project_dir: &Path) -> Result<Vec<TestRun>> {
+    let pd = ProjectDir::open(project_dir)?;
+    let package = PackagePath::from_project_dir(&company.root, &pd.root)
+        .ok_or_else(|| Error::Other(format!("{} is not a Project folder", pd.root.display())))?;
+    let ignore = footprint_ignore(company, &pd.project);
+    let mut runs = read_tests(&package);
+    for fp in runs.iter_mut().filter_map(|r| r.footprint.as_mut()) {
+        footprint::refilter(fp, &ignore);
+    }
+    write_text(
+        &package.documentation().join(TEST_RUNS),
+        &serde_json::to_string_pretty(&runs).expect("test runs serialise"),
+    )?;
     refresh_report(&pd, &package)?;
     Ok(runs)
+}
+
+/// One line for the log: "Uninstall: clean" or "Install: 3 files, 2 registry".
+pub fn footprint_summary(kind: &str, fp: &Footprint) -> String {
+    let counts = fp
+        .counts
+        .iter()
+        .map(|(c, n)| format!("{n} {}", c.label().to_lowercase()))
+        .collect::<Vec<_>>()
+        .join(", ");
+    match fp.verdict {
+        Verdict::Clean => format!("adtwrap: {kind}: clean, nothing left behind"),
+        Verdict::LeftBehind => format!("adtwrap: {kind}: left behind: {counts}"),
+        Verdict::Changes if counts.is_empty() => format!("adtwrap: {kind}: changed nothing"),
+        Verdict::Changes => format!("adtwrap: {kind}: changed {counts}"),
+    }
 }
 
 /// `%USERPROFILE%\.adtwrap\sandbox`, unless Settings → Paths names another folder.
@@ -332,16 +745,147 @@ mod tests {
             mode: "Silent".into(),
             exit_code: 0,
             detection: "installed".into(),
+            seconds: Some(12.5),
+            footprint: None,
+            check: None,
+            screenshot: None,
+            suggestions: Vec::new(),
         };
         record(&p, std::slice::from_ref(&run)).unwrap();
-        record(&p, &[run]).unwrap();
+        let left = "+\tF\tC:\\ProgramData\\Leftover\\x.txt\t1|2\n";
+        let uninstall = TestRun {
+            kind: "Uninstall".into(),
+            detection: "not installed".into(),
+            footprint: Some(footprint::build(
+                &footprint::parse(left),
+                &Ignore::builtin(),
+                true,
+            )),
+            ..run.clone()
+        };
+        record(&p, &[run, uninstall]).unwrap();
         refresh_report(&pd, &p).unwrap();
-        assert_eq!(test_runs(&pd.root, &company).len(), 2);
+        assert_eq!(test_runs(&pd.root, &company).len(), 3);
         let report =
             std::fs::read_to_string(p.documentation().join("PACKAGING-REPORT.md")).unwrap();
         assert!(
             report.contains("| Windows Sandbox | Install | Silent | 0 | installed |"),
             "{report}"
+        );
+        assert!(
+            report.contains("| Uninstall | Silent | 0 | not installed | left behind ✗ |"),
+            "{report}"
+        );
+        assert!(
+            report.contains(r"- + files: `C:\ProgramData\Leftover\x.txt`"),
+            "{report}"
+        );
+    }
+
+    #[test]
+    fn checks_go_into_the_steps() {
+        let base = [
+            Step::previous("Install", "Silent"),
+            Step::new("Install", "Silent"),
+            Step::new("Uninstall", "Silent"),
+        ];
+        let all = [
+            Check::CloseRunning,
+            Check::UninstallMissing,
+            Check::Launch,
+            Check::Repair,
+            Check::Reinstall,
+        ];
+        let steps = with_checks(&base, &all, true).unwrap();
+        let names: Vec<String> = steps
+            .iter()
+            .map(|s| format!("{}:{}", s.kind, s.check.as_deref().unwrap_or("")))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "Uninstall:uninstall_missing",
+                "Install:",
+                "Install:",
+                "Install:reinstall",
+                "Repair:repair",
+                "Launch:launch",
+                "Install:close_running",
+                "Uninstall:",
+            ]
+        );
+        assert!(steps[1].previous && !steps[2].previous);
+        // Checks that look for the app's program need the footprint; others need an install.
+        assert!(with_checks(&base, &[Check::Launch], false).is_err());
+        assert!(
+            with_checks(
+                &[Step::new("Uninstall", "Silent")],
+                &[Check::Reinstall],
+                true
+            )
+            .is_err()
+        );
+        assert_eq!(
+            with_checks(
+                &[Step::new("Uninstall", "Silent")],
+                &[Check::UninstallMissing],
+                false
+            )
+            .unwrap()
+            .len(),
+            2
+        );
+    }
+
+    #[test]
+    fn checks_are_judged() {
+        let result = |check: &str, exit_code: i64| StepResult {
+            kind: "Uninstall".into(),
+            mode: "Silent".into(),
+            exit_code,
+            detection: "not installed".into(),
+            previous: false,
+            previous_detection: None,
+            number: 1,
+            seconds: None,
+            footprint: false,
+            check: Some(check.into()),
+            check_passed: None,
+            check_detail: None,
+            screenshot: None,
+        };
+        assert!(
+            judge_check(&result("uninstall_missing", 1605), None)
+                .unwrap()
+                .passed
+        );
+        assert!(
+            !judge_check(&result("uninstall_missing", 60001), None)
+                .unwrap()
+                .passed
+        );
+        assert!(judge_check(&result("reinstall", 0), None).unwrap().passed);
+        let mut repair = result("repair", 0);
+        assert!(
+            !judge_check(&repair, None).unwrap().passed,
+            "no finding is a failure"
+        );
+        repair.check_passed = Some(true);
+        repair.check_detail = Some("the repair put it back".into());
+        let c = judge_check(&repair, None).unwrap();
+        assert!(c.passed);
+        assert_eq!(c.name, "Repair puts a removed program back");
+        repair.exit_code = 1603;
+        assert!(!judge_check(&repair, None).unwrap().passed);
+        assert!(
+            judge_check(
+                &StepResult {
+                    check: None,
+                    ..repair
+                },
+                None
+            )
+            .is_none()
         );
     }
 
