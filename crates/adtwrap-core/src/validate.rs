@@ -240,7 +240,7 @@ mod tests {
         p.uninstall.push(
             Action::command(Phase::Main, "Start-ADTMsiProcess", "x")
                 .with("Action", "Uninstall")
-                .with("FilePath", "{23170F69-40C1-2702-2409-000001000000}"),
+                .with("ProductCode", "{23170F69-40C1-2702-2409-000001000000}"),
         );
         p.detection.push(DetectionRule::Msi {
             product_code: "{23170F69-40C1-2702-2409-000001000000}".into(),
