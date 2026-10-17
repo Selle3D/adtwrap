@@ -96,6 +96,9 @@ enum Command {
         /// Sandbox only: leave it open after the run.
         #[arg(long)]
         keep_open: bool,
+        /// Sandbox only: install this earlier built version first, to see this one replace it.
+        #[arg(long, value_name = "VERSION")]
+        previous: Option<String>,
     },
     /// Start a new version of a package from the previous one.
     NewVersion {
@@ -257,6 +260,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             mode,
             network,
             keep_open,
+            previous,
         } => {
             let company = pick_company(&settings, cli.company.as_deref(), Some(&project))?;
             let steps = steps
@@ -279,6 +283,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 steps,
                 networking: network,
                 keep_open,
+                previous,
             };
             let mut log = |line: &str| println!("  {line}");
             let runs = adtwrap_app::test(&settings, &company, &project, &opts, &env, &mut log)?;

@@ -250,6 +250,8 @@ pub struct TestRun {
 pub struct TestInfo {
     pub sandbox: bool,
     pub runs: Vec<TestRun>,
+    #[serde(default)]
+    pub built_versions: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]

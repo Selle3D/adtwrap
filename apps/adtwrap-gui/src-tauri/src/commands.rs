@@ -871,6 +871,8 @@ pub async fn acquire_toolkit(state: tauri::State<'_, State>) -> R<String> {
 pub struct TestInfo {
     sandbox: bool,
     runs: Vec<adtwrap_gen::docs::TestRun>,
+    /// Other built versions of the app, to install before this one.
+    built_versions: Vec<String>,
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -879,6 +881,7 @@ pub async fn test_info(state: tauri::State<'_, State>, project_dir: String) -> R
     Ok(TestInfo {
         sandbox: adtwrap_runner::sandbox_exe().is_some(),
         runs: adtwrap_app::test_runs(&dir, &company),
+        built_versions: adtwrap_app::built_versions(&dir, &company),
     })
 }
 

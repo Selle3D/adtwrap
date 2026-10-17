@@ -44,6 +44,9 @@ fn io(what: impl AsRef<Path>) -> impl FnOnce(std::io::Error) -> Error {
 pub struct Step {
     pub kind: String,
     pub mode: String,
+    /// Sandbox only: run the earlier version instead of this one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub previous: bool,
 }
 
 impl Step {
@@ -51,6 +54,15 @@ impl Step {
         Self {
             kind: kind.into(),
             mode: mode.into(),
+            previous: false,
+        }
+    }
+
+    /// A step of the earlier version.
+    pub fn previous(kind: &str, mode: &str) -> Self {
+        Self {
+            previous: true,
+            ..Self::new(kind, mode)
         }
     }
 }
@@ -63,6 +75,12 @@ pub struct StepResult {
     pub exit_code: i64,
     /// `installed`, `not installed` or `not checked`.
     pub detection: String,
+    /// The step ran the earlier version.
+    #[serde(default)]
+    pub previous: bool,
+    /// After a step of this version: whether the earlier version is still installed.
+    #[serde(default)]
+    pub previous_detection: Option<String>,
 }
 
 /// Receives one line of progress or log at a time.
@@ -79,6 +97,11 @@ pub fn run_local(
     log_dir: &Path,
     log: Log<'_>,
 ) -> Result<Vec<StepResult>> {
+    if steps.iter().any(|s| s.previous) {
+        return Err(Error::Other(
+            "an earlier version can only be installed first in Windows Sandbox".into(),
+        ));
+    }
     let launcher = release.join(LAUNCHER);
     if !launcher.is_file() {
         return Err(Error::NotBuilt(launcher));
@@ -116,6 +139,8 @@ pub fn run_local(
             mode: step.mode.clone(),
             exit_code,
             detection,
+            previous: false,
+            previous_detection: None,
         });
     }
     Ok(out)
@@ -292,13 +317,15 @@ pub const RUN_PS1: &str = include_str!("run.ps1");
 const RUN_COMMAND: &str =
     r"powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\adtwrap\run\run.ps1";
 
-/// Lays out a sandbox run in `work`, which must not exist yet.
+/// Lays out a sandbox run in `work`, which must not exist yet. `previous` is an earlier
+/// version's release folder and detection script, mapped for steps marked `previous`.
 pub fn prepare_sandbox(
     release: &Path,
     detection_script: Option<&Path>,
     steps: &[Step],
     work: &Path,
     networking: bool,
+    previous: Option<(&Path, Option<&Path>)>,
 ) -> Result<SandboxPlan> {
     if !release.join(LAUNCHER).is_file() {
         return Err(Error::NotBuilt(release.join(LAUNCHER)));
@@ -320,12 +347,34 @@ pub fn prepare_sandbox(
     if let Some(d) = detection_script {
         std::fs::copy(d, run.join("detect.ps1")).map_err(io(d))?;
     }
+    let previous_dir = match previous {
+        Some((rel, detect)) => {
+            if !rel.join(LAUNCHER).is_file() {
+                return Err(Error::NotBuilt(rel.join(LAUNCHER)));
+            }
+            let dir = work.join("previous");
+            copy_tree(rel, &dir)?;
+            if let Some(d) = detect {
+                std::fs::copy(d, run.join("detect-previous.ps1")).map_err(io(d))?;
+            }
+            Some(dir)
+        }
+        None => {
+            if steps.iter().any(|s| s.previous) {
+                return Err(Error::Other(
+                    "a step needs the earlier version, but none was given".into(),
+                ));
+            }
+            None
+        }
+    };
     let wsb = work.join("adtwrap.wsb");
-    write(&wsb, &wsb_xml(&package, &run, &out, networking, true))?;
+    let p = previous_dir.as_deref();
+    write(&wsb, &wsb_xml(&package, &run, &out, p, networking, true))?;
     Ok(SandboxPlan {
         work: work.into(),
         wsb,
-        config: wsb_xml(&package, &run, &out, networking, false),
+        config: wsb_xml(&package, &run, &out, p, networking, false),
         run,
         out,
     })
@@ -343,8 +392,16 @@ fn xml(s: &str) -> String {
 }
 
 /// The sandbox configuration: the package and the script read-only, the output writable,
-/// no network unless asked for, and, with `logon`, `run.ps1` started at logon.
-pub fn wsb_xml(package: &Path, run: &Path, out: &Path, networking: bool, logon: bool) -> String {
+/// no network unless asked for, an earlier version read-only when given, and, with `logon`,
+/// `run.ps1` started at logon.
+pub fn wsb_xml(
+    package: &Path,
+    run: &Path,
+    out: &Path,
+    previous: Option<&Path>,
+    networking: bool,
+    logon: bool,
+) -> String {
     let folder = |host: &Path, inside: &str, ro: bool| {
         format!(
             "    <MappedFolder>\r\n      <HostFolder>{}</HostFolder>\r\n      <SandboxFolder>{inside}</SandboxFolder>\r\n      <ReadOnly>{ro}</ReadOnly>\r\n    </MappedFolder>\r\n",
@@ -357,11 +414,14 @@ pub fn wsb_xml(package: &Path, run: &Path, out: &Path, networking: bool, logon: 
         String::new()
     };
     format!(
-        "<Configuration>\r\n  <Networking>{}</Networking>\r\n  <ClipboardRedirection>Disable</ClipboardRedirection>\r\n  <PrinterRedirection>Disable</PrinterRedirection>\r\n  <MappedFolders>\r\n{}{}{}  </MappedFolders>\r\n{logon}</Configuration>\r\n",
+        "<Configuration>\r\n  <Networking>{}</Networking>\r\n  <ClipboardRedirection>Disable</ClipboardRedirection>\r\n  <PrinterRedirection>Disable</PrinterRedirection>\r\n  <MappedFolders>\r\n{}{}{}{}  </MappedFolders>\r\n{logon}</Configuration>\r\n",
         if networking { "Default" } else { "Disable" },
         folder(package, r"C:\adtwrap\package", true),
         folder(run, r"C:\adtwrap\run", true),
         folder(out, r"C:\adtwrap\out", false),
+        previous
+            .map(|p| folder(p, r"C:\adtwrap\previous", true))
+            .unwrap_or_default(),
     )
 }
 
@@ -604,6 +664,7 @@ mod tests {
             ],
             &work,
             false,
+            None,
         )
         .unwrap();
         assert!(work.join("package").join("Files").join("a.msi").is_file());
@@ -619,6 +680,50 @@ mod tests {
         )
         .unwrap();
         assert_eq!(steps[1].kind, "Uninstall");
+    }
+
+    #[test]
+    fn earlier_version_is_mapped_for_its_steps() {
+        let tmp = tempfile::tempdir().unwrap();
+        let make = |name: &str| {
+            let r = tmp.path().join(name).join("PSADT");
+            std::fs::create_dir_all(&r).unwrap();
+            std::fs::write(r.join(LAUNCHER), b"").unwrap();
+            let d = tmp.path().join(name).join("Detect.ps1");
+            std::fs::write(&d, "'Installed'").unwrap();
+            (r, d)
+        };
+        let (new, new_detect) = make("25.01");
+        let (old, old_detect) = make("24.09");
+        let steps = [
+            Step::previous("Install", "Silent"),
+            Step::new("Install", "Silent"),
+        ];
+        let work = tmp.path().join("work");
+        let plan = prepare_sandbox(
+            &new,
+            Some(&new_detect),
+            &steps,
+            &work,
+            false,
+            Some((&old, Some(&old_detect))),
+        )
+        .unwrap();
+        assert!(work.join("previous").join(LAUNCHER).is_file());
+        assert!(work.join("run").join("detect-previous.ps1").is_file());
+        assert!(
+            plan.config
+                .contains(r"<SandboxFolder>C:\adtwrap\previous</SandboxFolder>")
+        );
+        let written: Vec<Step> = serde_json::from_str(
+            &std::fs::read_to_string(work.join("run").join("steps.json")).unwrap(),
+        )
+        .unwrap();
+        assert!(written[0].previous && !written[1].previous);
+
+        // Without an earlier version, steps that need one are refused.
+        let e = prepare_sandbox(&new, None, &steps, &tmp.path().join("w2"), false, None);
+        assert!(e.is_err());
     }
 
     #[test]

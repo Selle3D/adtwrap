@@ -34,6 +34,10 @@ pub struct TestOptions {
     /// Sandbox only: leave it open after the run to look around (it closes by default).
     #[serde(default)]
     pub keep_open: bool,
+    /// Sandbox only: an earlier built version of the same app (its version folder) to
+    /// install first, so the run shows whether this version replaces it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous: Option<String>,
 }
 
 /// How long a sandbox run may take, boot included.
@@ -62,6 +66,12 @@ pub fn test(
         log("adtwrap: no detection script in Release\\Detection; detection is not checked");
     }
 
+    let mut previous_version: Option<String> = None;
+    if opts.previous.is_some() && opts.place == Place::Local {
+        return Err(Error::Other(
+            "an earlier version can only be installed first in Windows Sandbox".into(),
+        ));
+    }
     let (results, place) = match opts.place {
         Place::Local => {
             let log_dir = PathBuf::from(
@@ -79,12 +89,40 @@ pub fn test(
             let name = adtwrap_gen::package_name("{name}_{version}", &pd.project.app);
             let root = sandbox_root(settings)?;
             let work = root.join(format!("{name}-{}", env.epoch));
+            let mut steps = opts.steps.clone();
+            let earlier = match opts.previous.as_deref().filter(|v| !v.trim().is_empty()) {
+                Some(v) => {
+                    let p = PackagePath {
+                        version: v.to_string(),
+                        ..package.clone()
+                    };
+                    if p.version == package.version {
+                        return Err(Error::Other("the earlier version is this version".into()));
+                    }
+                    let rel = p.release_psadt();
+                    if !rel.join(adtwrap_runner::LAUNCHER).is_file() {
+                        return Err(Error::Other(format!(
+                            "{v} has not been built; build it first to install it before this version"
+                        )));
+                    }
+                    let mode = steps
+                        .first()
+                        .map_or("Silent".to_string(), |s| s.mode.clone());
+                    steps.insert(0, Step::previous("Install", &mode));
+                    log(&format!("adtwrap: {v} is installed first"));
+                    Some((rel, detection_script(&p.release_detection()), v.to_string()))
+                }
+                None => None,
+            };
             let plan = adtwrap_runner::prepare_sandbox(
                 &release,
                 detect.as_deref(),
-                &opts.steps,
+                &steps,
                 &work,
                 opts.networking,
+                earlier
+                    .as_ref()
+                    .map(|(r, d, _)| (r.as_path(), d.as_deref())),
             )?;
             log(&format!(
                 "adtwrap: sandbox files in {}",
@@ -96,6 +134,7 @@ pub fn test(
                     .steps
                     .iter()
                     .any(|s| !s.mode.eq_ignore_ascii_case("Silent"));
+            previous_version = earlier.map(|(_, _, v)| v);
             let r = adtwrap_runner::run_sandbox(
                 &plan,
                 adtwrap_runner::SandboxOptions {
@@ -116,13 +155,25 @@ pub fn test(
         .replace('T', " ");
     let runs: Vec<TestRun> = results
         .into_iter()
-        .map(|r| TestRun {
-            when: when.clone(),
-            place: place.into(),
-            kind: r.kind,
-            mode: r.mode,
-            exit_code: r.exit_code,
-            detection: r.detection,
+        .map(|r| {
+            let earlier = previous_version.as_deref().unwrap_or("earlier version");
+            let kind = if r.previous {
+                format!("{} {earlier} (earlier version)", r.kind)
+            } else {
+                r.kind
+            };
+            let detection = match &r.previous_detection {
+                Some(d) => format!("{}; {earlier} {d}", r.detection),
+                None => r.detection,
+            };
+            TestRun {
+                when: when.clone(),
+                place: place.into(),
+                kind,
+                mode: r.mode,
+                exit_code: r.exit_code,
+                detection,
+            }
         })
         .collect();
     record(&package, &runs)?;
@@ -184,6 +235,26 @@ fn detection_script(dir: &Path) -> Option<PathBuf> {
                 .and_then(|n| n.to_str())
                 .is_some_and(|n| n.starts_with("Detect-") && n.ends_with(".ps1"))
         })
+}
+
+/// Other versions of the same app that have been built, newest first: the candidates to
+/// install before this one.
+pub fn built_versions(project_dir: &Path, company: &Company) -> Vec<String> {
+    let Some(p) = PackagePath::from_project_dir(&company.root, project_dir) else {
+        return Vec::new();
+    };
+    p.siblings()
+        .into_iter()
+        .filter(|v| {
+            PackagePath {
+                version: v.clone(),
+                ..p.clone()
+            }
+            .release_psadt()
+            .join(adtwrap_runner::LAUNCHER)
+            .is_file()
+        })
+        .collect()
 }
 
 /// The recorded runs, oldest first.

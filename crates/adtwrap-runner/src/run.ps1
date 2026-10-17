@@ -15,27 +15,42 @@ $copier = Start-Job -ScriptBlock {
     }
 } -ArgumentList $logs
 
+# Detection scripts: installed when they write something and exit 0.
+function Test-Detection([string]$Script) {
+    if (-not (Test-Path -LiteralPath $Script)) { return 'not checked' }
+    $said = & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $Script
+    if ($LASTEXITCODE -eq 0 -and "$said".Trim()) { 'installed' } else { 'not installed' }
+}
+
 $steps = Get-Content -LiteralPath 'C:\adtwrap\run\steps.json' -Raw | ConvertFrom-Json
+$checkPrevious = Test-Path -LiteralPath 'C:\adtwrap\run\detect-previous.ps1'
 $results = @()
 foreach ($step in $steps) {
-    Write-Output "adtwrap: $($step.kind) ($($step.mode)) in Windows Sandbox"
-    $p = Start-Process -FilePath 'C:\adtwrap\package\Invoke-AppDeployToolkit.exe' `
+    # A step marked `previous` runs the earlier version mapped at C:\adtwrap\previous.
+    $previous = [bool]$step.previous
+    $dir = if ($previous) { 'C:\adtwrap\previous' } else { 'C:\adtwrap\package' }
+    $which = if ($previous) { 'the earlier version' } else { 'this version' }
+    Write-Output "adtwrap: $($step.kind) ($($step.mode)) of $which in Windows Sandbox"
+    $p = Start-Process -FilePath (Join-Path $dir 'Invoke-AppDeployToolkit.exe') `
         -ArgumentList @('-DeploymentType', $step.kind, '-DeployMode', $step.mode) `
-        -WorkingDirectory 'C:\adtwrap\package' -Wait -PassThru
+        -WorkingDirectory $dir -Wait -PassThru
     Write-Output "adtwrap: exit code $($p.ExitCode)"
 
-    $detection = 'not checked'
-    if (Test-Path -LiteralPath 'C:\adtwrap\run\detect.ps1') {
-        $said = & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File 'C:\adtwrap\run\detect.ps1'
-        if ($LASTEXITCODE -eq 0 -and "$said".Trim()) { $detection = 'installed' } else { $detection = 'not installed' }
-    }
+    $detection = if ($previous) { Test-Detection 'C:\adtwrap\run\detect-previous.ps1' } else { Test-Detection 'C:\adtwrap\run\detect.ps1' }
     Write-Output "adtwrap: detection says $detection"
+    $previousDetection = $null
+    if ($checkPrevious -and -not $previous) {
+        $previousDetection = Test-Detection 'C:\adtwrap\run\detect-previous.ps1'
+        Write-Output "adtwrap: the earlier version is $previousDetection"
+    }
 
     $results += [pscustomobject]@{
-        kind      = [string]$step.kind
-        mode      = [string]$step.mode
-        exit_code = [long]$p.ExitCode
-        detection = $detection
+        kind               = [string]$step.kind
+        mode               = [string]$step.mode
+        exit_code          = [long]$p.ExitCode
+        detection          = $detection
+        previous           = $previous
+        previous_detection = $previousDetection
     }
     ConvertTo-Json -InputObject @($results) | Set-Content -LiteralPath (Join-Path $out 'results.json') -Encoding UTF8
 }

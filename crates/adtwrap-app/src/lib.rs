@@ -21,7 +21,7 @@ pub use build::{BuildOptions, BuildReport, build};
 pub use env::Env;
 pub use new::{NewPackage, NewRequest, import_installer, new_package, new_version};
 pub use project::{Preview, preview, save_project};
-pub use test::{Place, TestOptions, test, test_runs};
+pub use test::{Place, TestOptions, built_versions, test, test_runs};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
