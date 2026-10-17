@@ -20,6 +20,7 @@ $a = ".\target\release\adtwrap.exe"
 & $a build    "D:\Packaging\Contoso\Igor Pavlov\7-Zip\24.09\Project"
 & $a new-version "D:\Packaging\Contoso\Igor Pavlov\7-Zip\24.09\Project" 25.01 --from .\7z2501-x64.msi
 & $a test "D:\Packaging\Contoso\Igor Pavlov\7-Zip\24.09\Project"   # install + uninstall in Windows Sandbox
+& $a test "D:\Packaging\Contoso\Igor Pavlov\7-Zip\25.01\Project" --previous 24.09   # does 25.01 replace 24.09?
 & $a index                                          # every package of the company
 ```
 
