@@ -248,3 +248,18 @@ pub struct TestInfo {
     pub sandbox: bool,
     pub runs: Vec<TestRun>,
 }
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Snippet {
+    pub title: String,
+    #[serde(default)]
+    pub group: String,
+    #[serde(flatten)]
+    pub action: adtwrap_types::Action,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Snippets {
+    pub snippets: Vec<Snippet>,
+    pub problems: Vec<String>,
+}

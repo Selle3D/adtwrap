@@ -100,3 +100,43 @@ pub(crate) fn powershell() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
         .join(r"System32\WindowsPowerShell\v1.0\powershell.exe")
 }
+
+/// The built-in snippets followed by the company's own (`.adtwrap\snippets\*.toml`), and a
+/// line for each company file that could not be read.
+pub fn snippets(
+    company: Option<&adtwrap_workspace::Company>,
+) -> (Vec<adtwrap_gen::snippets::Snippet>, Vec<String>) {
+    let mut list = adtwrap_gen::snippets::builtin();
+    let mut problems = Vec::new();
+    if let Some(c) = company {
+        let dir = c.meta_dir().join("snippets");
+        let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                p.extension()
+                    .is_some_and(|x| x.eq_ignore_ascii_case("toml"))
+            })
+            .collect();
+        files.sort();
+        for f in files {
+            match std::fs::read_to_string(&f)
+                .map_err(|e| e.to_string())
+                .and_then(|t| adtwrap_gen::snippets::parse(&t))
+            {
+                Ok(mut more) => {
+                    for s in &mut more {
+                        if s.group.is_empty() {
+                            s.group = c.name.clone();
+                        }
+                    }
+                    list.extend(more);
+                }
+                Err(e) => problems.push(format!("{}: {e}", f.display())),
+            }
+        }
+    }
+    (list, problems)
+}

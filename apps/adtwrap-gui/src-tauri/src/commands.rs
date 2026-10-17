@@ -614,6 +614,7 @@ pub async fn pick_file(app: AppHandle, kind: String) -> R<Option<String>> {
     let d = match kind.as_str() {
         "installer" => d.add_filter("Installers", &["msi", "exe"]),
         "icon" => d.add_filter("Icons", &["png", "exe", "msi"]),
+        "reg" => d.add_filter("Registry files", &["reg"]),
         _ => d,
     };
     match d.blocking_pick_file() {
@@ -978,4 +979,34 @@ pub async fn publish_sccm(
             out.status.code().unwrap_or(-1)
         ))
     }
+}
+
+// ---------------------------------------------------------------- snippets and script builder
+
+#[derive(Serialize)]
+pub struct Snippets {
+    snippets: Vec<adtwrap_gen::snippets::Snippet>,
+    problems: Vec<String>,
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn snippets(state: tauri::State<'_, State>) -> R<Snippets> {
+    let company = state.active().ok();
+    let (snippets, problems) = adtwrap_app::snippets(company.as_ref());
+    Ok(Snippets { snippets, problems })
+}
+
+/// Turns a `.reg` file the packager picked into PowerShell.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn reg_to_powershell(path: String) -> R<String> {
+    let p = PathBuf::from(&path);
+    if !p.extension().is_some_and(|x| x.eq_ignore_ascii_case("reg")) {
+        return Err("pick a .reg file".into());
+    }
+    let meta = std::fs::metadata(&p).map_err(e)?;
+    if meta.len() > 8 * 1024 * 1024 {
+        return Err("the .reg file is larger than 8 MB".into());
+    }
+    let text = adtwrap_gen::reg::decode(&std::fs::read(&p).map_err(e)?);
+    adtwrap_gen::reg::to_powershell(&text).map_err(|err| format!("{path}: {err}"))
 }

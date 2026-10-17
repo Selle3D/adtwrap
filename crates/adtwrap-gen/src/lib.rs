@@ -7,8 +7,10 @@ pub mod detect;
 pub mod docs;
 pub mod ps;
 pub mod psd1;
+pub mod reg;
 pub mod sccm;
 pub mod script;
+pub mod snippets;
 
 pub use script::{Script, ScriptOptions, Span};
 

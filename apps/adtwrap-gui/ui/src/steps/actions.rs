@@ -2,8 +2,12 @@
 
 use adtwrap_types::{Action, DeploymentKind, ParamInfo, ParamValue, Phase};
 use leptos::prelude::*;
+use leptos::task::spawn_local;
+use serde_json::json;
 
 use super::{diagnostics, head};
+use crate::api;
+use crate::dto::{Snippet, Snippets};
 use crate::editor::CodeEditor;
 use crate::state::{Ctx, Step, ctx};
 
@@ -137,10 +141,105 @@ pub fn view() -> impl IntoView {
     });
     let editor = move || current.get().map(|(k, i)| action_editor(c, k, i, sel));
 
+    // Snippets and the .reg import add a step to the deployment type on screen.
+    let snippets = RwSignal::new(Vec::<Snippet>::new());
+    spawn_local(async move {
+        match api::call::<Snippets>("snippets", api::None {}).await {
+            Ok(s) => {
+                for p in &s.problems {
+                    c.say(p.clone());
+                }
+                snippets.set(s.snippets);
+            }
+            Err(e) => c.say(e),
+        }
+    });
+    let insert = move |action: Action| {
+        let k = kind.get_untracked();
+        let phase = action.phase;
+        let mut at = 0;
+        c.edit(|p| {
+            let list = p.actions_mut(k);
+            at = list.iter().rposition(|a| a.phase == phase).map_or_else(
+                || {
+                    list.iter()
+                        .position(|a| ord(a.phase) > ord(phase))
+                        .unwrap_or(list.len())
+                },
+                |i| i + 1,
+            );
+            list.insert(at, action);
+        });
+        sel.set(Some(at));
+    };
+    let pick_snippet = move |ev: leptos::ev::Event| {
+        let v = event_target_value(&ev);
+        if let Ok(i) = v.parse::<usize>()
+            && let Some(s) = snippets.with_untracked(|l| l.get(i).cloned())
+        {
+            insert(s.action);
+        }
+    };
+    let import_reg = move |_| {
+        spawn_local(async move {
+            let Ok(Some(path)) =
+                api::call::<Option<String>>("pick_file", json!({ "kind": "reg" })).await
+            else {
+                return;
+            };
+            match api::call::<String>("reg_to_powershell", json!({ "path": path.clone() })).await {
+                Ok(script) => {
+                    let name = path.rsplit(['\\', '/']).next().unwrap_or(&path).to_string();
+                    insert(Action {
+                        description: Some(format!("Registry settings from {name}")),
+                        phase: Phase::Post,
+                        script: Some(script),
+                        ..Action::default()
+                    });
+                }
+                Err(e) => c.say(e),
+            }
+        });
+    };
+    let groups = move || {
+        snippets.with(|list| {
+            let mut names: Vec<String> = Vec::new();
+            for s in list {
+                if !names.contains(&s.group) {
+                    names.push(s.group.clone());
+                }
+            }
+            names
+                .into_iter()
+                .map(|g| {
+                    let items: Vec<(usize, String)> = list
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, s)| s.group == g)
+                        .map(|(i, s)| (i, s.title.clone()))
+                        .collect();
+                    view! {
+                        <optgroup label=g>
+                            {items.into_iter().map(|(i, t)| view! { <option value=i.to_string()>{t}</option> }).collect_view()}
+                        </optgroup>
+                    }
+                })
+                .collect_view()
+        })
+    };
+
     view! {
         {head("Actions", "Each deployment type runs its Pre, Main and Post steps in order. Pick a step to edit it; the script on the right marks its lines.")}
         {diagnostics(Step::Actions)}
-        <div class="seg" role="group" aria-label="Deployment type" style="margin-bottom:12px">{tabs}</div>
+        <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:12px">
+            <div class="seg" role="group" aria-label="Deployment type">{tabs}</div>
+            <span class="spacer"></span>
+            <select aria-label="Insert a snippet" prop:disabled=move || c.read_only() prop:value="" on:change=pick_snippet>
+                <option value="" selected=true>"Insert snippet…"</option>
+                {groups}
+            </select>
+            <button class="btn" type="button" prop:disabled=move || c.read_only() on:click=import_reg>"Import .reg…"</button>
+        </div>
         <datalist id="adt-commands">
             {move || c.catalog.with(|cat| cat.as_ref().map(|cat| cat.commands.iter().map(|k| {
                 view! { <option value=k.name.clone()>{k.synopsis.clone()}</option> }

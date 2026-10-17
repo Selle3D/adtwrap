@@ -46,6 +46,8 @@ fn main() {
             commands::pfx_password,
             commands::publish_info,
             commands::publish_sccm,
+            commands::snippets,
+            commands::reg_to_powershell,
         ])
         .on_window_event(|window, event| match event {
             tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) => {
