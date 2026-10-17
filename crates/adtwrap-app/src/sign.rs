@@ -23,11 +23,19 @@ pub fn pfx_secret(company: &str) -> String {
 const SCRIPT: &str = r#"
 $ErrorActionPreference = 'Stop'
 try {
+# Set-AuthenticodeSignature lives here; it is not always loaded on its own.
+Import-Module Microsoft.PowerShell.Security
 switch ($env:ADTWRAP_SIGN_METHOD) {
     'thumbprint' {
         $t = $env:ADTWRAP_SIGN_THUMBPRINT -replace '[^0-9A-Fa-f]', ''
-        $cert = Get-ChildItem -Path Cert:\CurrentUser\My, Cert:\LocalMachine\My |
-            Where-Object { $_.Thumbprint -eq $t } | Select-Object -First 1
+        $cert = $null
+        foreach ($location in 'CurrentUser', 'LocalMachine') {
+            $store = New-Object System.Security.Cryptography.X509Certificates.X509Store('My', $location)
+            $store.Open('ReadOnly')
+            $cert = $store.Certificates | Where-Object { $_.Thumbprint -eq $t } | Select-Object -First 1
+            $store.Close()
+            if ($cert) { break }
+        }
         if (-not $cert) { throw "No certificate with thumbprint $t in CurrentUser\My or LocalMachine\My." }
     }
     'pfx' {
