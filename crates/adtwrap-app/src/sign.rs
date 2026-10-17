@@ -68,6 +68,9 @@ pub fn enabled(company: &Company) -> bool {
 pub fn sign(company: &Company, files: &[PathBuf], log: Log<'_>) -> Result<()> {
     let s = &company.config.signing;
     let mut cmd = Command::new(crate::powershell());
+    // Started from PowerShell 7, Windows PowerShell would inherit its module path and load
+    // PowerShell 7's security module, which it cannot.
+    cmd.env_remove("PSModulePath");
     cmd.args([
         "-NoProfile",
         "-NonInteractive",
