@@ -7,6 +7,7 @@ mod detection;
 mod docs;
 mod general;
 mod source;
+mod upgrade;
 
 use adtwrap_types::Severity;
 use leptos::prelude::*;
@@ -50,7 +51,6 @@ pub fn Rail() -> impl IntoView {
                 }
             }).collect_view()}
             <h4>"Later"</h4>
-            <button class="step later" type="button" disabled>"Upgrade"</button>
             <button class="step later" type="button" disabled>"Signing"</button>
             <button class="step later" type="button" disabled data-feature="publish">"Publish"</button>
         </nav>
@@ -65,6 +65,7 @@ pub fn StepPanel() -> impl IntoView {
         Step::Source => source::view().into_any(),
         Step::Actions => actions::view().into_any(),
         Step::Detection => detection::view().into_any(),
+        Step::Upgrade => upgrade::view().into_any(),
         Step::Behaviour => behaviour::behaviour().into_any(),
         Step::Configuration => behaviour::configuration().into_any(),
         Step::Documentation => docs::view().into_any(),

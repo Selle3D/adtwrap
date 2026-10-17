@@ -132,6 +132,12 @@ function Install-ADTDeployment
 
     Show-ADTInstallationProgress
 
+    ## Remove 7-Zip 23.01
+    Uninstall-ADTApplication -ProductCode '{23170F69-40C1-2702-2301-000001000000}'
+
+    ## Remove versions of 7-Zip older than 24.09
+    Uninstall-ADTApplication -Name '7-Zip' -NameMatch 'Contains' -ApplicationType 'MSI' -FilterScript { try { [System.Version]$_.DisplayVersion -lt [System.Version]'24.09' } catch { $false } }
+
     ## Remove EXE-installed 7-Zip
     try
     {

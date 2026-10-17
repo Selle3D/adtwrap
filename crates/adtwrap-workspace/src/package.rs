@@ -195,7 +195,20 @@ pub fn new_version_from(previous: &PackagePath, version: &str) -> Result<Package
 
     let file = next.project().join(PROJECT_FILE);
     let mut ed = Editor::open(&file)?;
+    let (_, old) = ed.finish()?;
     ed.set(&["app", "version"], Some(&version))?;
+    // "Remove versions older than the one being installed" moves along with the version.
+    for (i, rule) in old.upgrade.iter().enumerate() {
+        if let adtwrap_types::UpgradeRule::Name { older_than, .. } = rule
+            && older_than.as_deref() == Some(old.app.version.as_str())
+        {
+            let mut moved = rule.clone();
+            if let adtwrap_types::UpgradeRule::Name { older_than, .. } = &mut moved {
+                *older_than = Some(version.to_string());
+            }
+            ed.replace("upgrade", i, &moved)?;
+        }
+    }
     ed.set::<String>(&["app", "revision"], None)?;
     ed.set::<String>(&["source"], None)?;
     ed.save()?;
@@ -213,6 +226,14 @@ mod tests {
         let p = PackagePath::new(dir.path(), "Igor Pavlov", "7-Zip", "24.09").unwrap();
         let mut project = Project::new(App::new("Igor Pavlov", "7-Zip", "24.09"));
         project.app.revision = "03".into();
+        project.upgrade.push(adtwrap_types::UpgradeRule::Name {
+            name: "7-Zip".into(),
+            name_match: Default::default(),
+            application_type: Default::default(),
+            older_than: Some("24.09".into()),
+            exe_arguments: None,
+            description: None,
+        });
         project.source = Some(adtwrap_types::SourceInfo {
             file: "7z2409-x64.msi".into(),
             ..Default::default()
@@ -262,6 +283,10 @@ mod tests {
         assert!(!next.release().join("old.txt").exists());
         let pd = ProjectDir::open(&next.project()).unwrap();
         assert_eq!(pd.project.app.version, "25.01");
+        assert!(matches!(
+            &pd.project.upgrade[0],
+            adtwrap_types::UpgradeRule::Name { older_than: Some(v), .. } if v == "25.01"
+        ));
         assert_eq!(pd.project.app.revision, "01");
         assert!(pd.project.source.is_none());
 

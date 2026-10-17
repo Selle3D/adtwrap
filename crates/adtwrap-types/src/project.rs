@@ -40,6 +40,9 @@ pub struct Project {
     pub repair: Vec<Action>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub detection: Vec<DetectionRule>,
+    /// Earlier versions removed before the install steps run.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub upgrade: Vec<UpgradeRule>,
 }
 
 fn schema() -> u32 {
@@ -61,6 +64,7 @@ impl Project {
             uninstall: Vec::new(),
             repair: Vec::new(),
             detection: Vec::new(),
+            upgrade: Vec::new(),
         }
     }
 
@@ -571,6 +575,74 @@ pub enum DetectionRule {
     },
     Script {
         script: String,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NameMatch {
+    #[default]
+    Contains,
+    Exact,
+    Wildcard,
+    Regex,
+}
+
+impl NameMatch {
+    pub fn psadt(self) -> &'static str {
+        match self {
+            Self::Contains => "Contains",
+            Self::Exact => "Exact",
+            Self::Wildcard => "Wildcard",
+            Self::Regex => "Regex",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ApplicationType {
+    #[default]
+    All,
+    Msi,
+    Exe,
+}
+
+impl ApplicationType {
+    pub fn psadt(self) -> &'static str {
+        match self {
+            Self::All => "All",
+            Self::Msi => "MSI",
+            Self::Exe => "EXE",
+        }
+    }
+}
+
+/// An earlier version to remove before installing, with `Uninstall-ADTApplication`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "kebab-case", deny_unknown_fields)]
+pub enum UpgradeRule {
+    /// One MSI product by its code.
+    ProductCode {
+        product_code: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        description: Option<String>,
+    },
+    /// Every installed application whose display name matches.
+    Name {
+        name: String,
+        #[serde(default)]
+        name_match: NameMatch,
+        #[serde(default)]
+        application_type: ApplicationType,
+        /// Only versions below this one (the version being installed, usually).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        older_than: Option<String>,
+        /// Arguments for an EXE uninstaller, e.g. `/S`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        exe_arguments: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        description: Option<String>,
     },
 }
 

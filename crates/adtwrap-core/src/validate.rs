@@ -5,7 +5,7 @@ use std::path::Path;
 
 use adtwrap_catalog::validate_action;
 use adtwrap_types::{
-    Catalog, DeploymentKind, DetectionRule, Diagnostic, FileCheck, ParamValue, Project,
+    Catalog, DeploymentKind, DetectionRule, Diagnostic, FileCheck, ParamValue, Project, UpgradeRule,
 };
 
 /// Parameters whose value names a file the package should carry.
@@ -82,6 +82,7 @@ pub fn validate(
     }
 
     validate_detection(project, &mut out);
+    validate_upgrade(project, &mut out);
     out
 }
 
@@ -98,6 +99,36 @@ fn file_names(value: &ParamValue) -> Vec<&str> {
             .filter(|s| plain(s))
             .collect(),
         _ => Vec::new(),
+    }
+}
+
+fn validate_upgrade(project: &Project, out: &mut Vec<Diagnostic>) {
+    for (i, rule) in project.upgrade.iter().enumerate() {
+        let at = format!("upgrade[{i}]");
+        match rule {
+            UpgradeRule::ProductCode { product_code, .. } => {
+                if !is_guid(product_code) {
+                    out.push(Diagnostic::error(
+                        &at,
+                        format!("`{product_code}` is not a product code like {{XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX}}"),
+                    ));
+                }
+            }
+            UpgradeRule::Name {
+                name, older_than, ..
+            } => {
+                if name.trim().is_empty() {
+                    // An empty name with Contains would match every application.
+                    out.push(Diagnostic::error(&at, "the name to remove is empty"));
+                }
+                if older_than.as_deref().is_some_and(|v| !is_version(v)) {
+                    out.push(Diagnostic::warning(
+                        &at,
+                        "`older than` is not a version like 1.2.3; nothing will match it",
+                    ));
+                }
+            }
+        }
     }
 }
 
@@ -268,5 +299,28 @@ mod tests {
         assert!(is_guid("{23170F69-40C1-2702-2409-000001000000}"));
         assert!(!is_guid("23170F69-40C1-2702-2409-000001000000"));
         assert!(is_version("24.09.00.0") && !is_version("24.09b"));
+    }
+
+    #[test]
+    fn upgrade_rules_are_checked() {
+        let mut p = project();
+        p.upgrade = vec![
+            UpgradeRule::ProductCode {
+                product_code: "{nope}".into(),
+                description: None,
+            },
+            UpgradeRule::Name {
+                name: " ".into(),
+                name_match: Default::default(),
+                application_type: Default::default(),
+                older_than: Some("24.x".into()),
+                exe_arguments: None,
+                description: None,
+            },
+        ];
+        let d = run(&p, &["7z.msi"]);
+        let at = |loc: &str| d.iter().filter(|x| x.location == loc).count();
+        assert_eq!(at("upgrade[0]"), 1);
+        assert_eq!(at("upgrade[1]"), 2);
     }
 }

@@ -5,7 +5,10 @@
 //! Initialization and Invocation sections stay exactly as the PSADT version (or the
 //! company template) wrote them, so the script always matches the toolkit it ships with.
 
-use adtwrap_types::{Action, Behaviour, Catalog, DeployMode, DeploymentKind, Phase, Project};
+use adtwrap_types::{
+    Action, ApplicationType, Behaviour, Catalog, DeployMode, DeploymentKind, Phase, Project,
+    UpgradeRule,
+};
 use serde::Serialize;
 
 use crate::Error;
@@ -263,6 +266,9 @@ fn deployment_function(kind: DeploymentKind, p: &Project, catalog: &Catalog) -> 
         }));
         if phase == Phase::Pre {
             out.extend(pre_behaviour(kind, &p.behaviour));
+            if kind == DeploymentKind::Install {
+                out.extend(upgrade(&p.upgrade));
+            }
         }
         for (i, action) in p
             .actions(kind)
@@ -282,6 +288,67 @@ fn deployment_function(kind: DeploymentKind, p: &Project, catalog: &Catalog) -> 
         }
     }
     out.push(line("}"));
+    out
+}
+
+/// Removes earlier versions, after the welcome dialog has closed the applications.
+fn upgrade(rules: &[UpgradeRule]) -> Vec<Line> {
+    let mut out = Vec::new();
+    for (i, rule) in rules.iter().enumerate() {
+        let id = format!("upgrade[{i}]");
+        let (description, call) = match rule {
+            UpgradeRule::ProductCode {
+                product_code,
+                description,
+            } => (
+                description
+                    .clone()
+                    .unwrap_or_else(|| format!("Remove the earlier version {product_code}")),
+                format!(
+                    "    Uninstall-ADTApplication -ProductCode {}",
+                    quote(product_code)
+                ),
+            ),
+            UpgradeRule::Name {
+                name,
+                name_match,
+                application_type,
+                older_than,
+                exe_arguments,
+                description,
+            } => {
+                let mut call = format!(
+                    "    Uninstall-ADTApplication -Name {} -NameMatch '{}'",
+                    quote(name),
+                    name_match.psadt()
+                );
+                if *application_type != ApplicationType::All {
+                    call.push_str(&format!(" -ApplicationType '{}'", application_type.psadt()));
+                }
+                if let Some(args) = exe_arguments.as_deref().filter(|a| !a.trim().is_empty()) {
+                    call.push_str(&format!(" -ArgumentList {}", quote(args)));
+                }
+                if let Some(v) = older_than.as_deref().filter(|v| !v.trim().is_empty()) {
+                    // A display version that is not a version string is left alone.
+                    call.push_str(&format!(
+                        " -FilterScript {{ try {{ [System.Version]$_.DisplayVersion -lt [System.Version]{} }} catch {{ $false }} }}",
+                        quote(v)
+                    ));
+                }
+                let what = match older_than.as_deref().filter(|v| !v.trim().is_empty()) {
+                    Some(v) => format!("Remove versions of {name} older than {v}"),
+                    None => format!("Remove installed versions of {name}"),
+                };
+                (description.clone().unwrap_or(what), call)
+            }
+        };
+        out.push(tagged(&id, String::new()));
+        out.push(tagged(
+            &id,
+            format!("    ## {}", description.replace('\n', " ")),
+        ));
+        out.push(tagged(&id, call));
+    }
     out
 }
 

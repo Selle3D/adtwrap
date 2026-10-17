@@ -15,7 +15,7 @@ use serde_json::Value;
 use crate::{Env, Error, Result, io};
 
 /// Top-level keys written as `[[array]]` tables.
-const TABLE_ARRAYS: &[&str] = &["install", "uninstall", "repair", "detection"];
+const TABLE_ARRAYS: &[&str] = &["install", "uninstall", "repair", "detection", "upgrade"];
 
 /// Writes `project` into the project file at `project_dir`, touching only the keys whose
 /// value changed, so comments and layout around everything else stay as they were.
@@ -224,6 +224,11 @@ mod tests {
             .push(Action::command(Phase::Post, "Remove-ADTFile", "tidy"));
         assert_eq!(save_project(tmp.path(), &project).unwrap(), project);
         project.install.clear();
+        assert_eq!(save_project(tmp.path(), &project).unwrap(), project);
+        project.upgrade.push(adtwrap_types::UpgradeRule::ProductCode {
+            product_code: "{23170F69-40C1-2702-2301-000001000000}".into(),
+            description: None,
+        });
         assert_eq!(save_project(tmp.path(), &project).unwrap(), project);
     }
 }

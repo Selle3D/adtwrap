@@ -3,7 +3,8 @@
 use std::collections::BTreeMap;
 
 use adtwrap_types::{
-    Action, App, Arch, DetectionRule, Phase, ProcessToClose, Project, SourceInfo, VersionOp,
+    Action, App, ApplicationType, Arch, DetectionRule, NameMatch, Phase, ProcessToClose, Project,
+    SourceInfo, UpgradeRule, VersionOp,
 };
 use serde::Serialize;
 
@@ -192,6 +193,18 @@ fn msi_actions(info: &InstallerInfo, project: &mut Project, prov: &mut Provenanc
             version: info.product_version.clone(),
             op: VersionOp::GreaterThanOrEqual,
         });
+        project.upgrade.push(UpgradeRule::Name {
+            name: project.app.name.clone(),
+            name_match: NameMatch::Contains,
+            application_type: ApplicationType::Msi,
+            older_than: Some(project.app.version.clone()),
+            exe_arguments: None,
+            description: None,
+        });
+        prov.insert(
+            "upgrade[0]".into(),
+            "MSI ProductName and ProductVersion".into(),
+        );
         prov.insert("uninstall[0]".into(), "MSI ProductCode".into());
         prov.insert(
             "detection[0]".into(),

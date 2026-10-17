@@ -24,6 +24,7 @@ pub enum Step {
     Source,
     Actions,
     Detection,
+    Upgrade,
     Behaviour,
     Configuration,
     Documentation,
@@ -31,11 +32,12 @@ pub enum Step {
 }
 
 impl Step {
-    pub const ALL: [Step; 8] = [
+    pub const ALL: [Step; 9] = [
         Step::General,
         Step::Source,
         Step::Actions,
         Step::Detection,
+        Step::Upgrade,
         Step::Behaviour,
         Step::Configuration,
         Step::Documentation,
@@ -48,6 +50,7 @@ impl Step {
             Step::Source => "Source",
             Step::Actions => "Actions",
             Step::Detection => "Detection",
+            Step::Upgrade => "Upgrade",
             Step::Behaviour => "Behaviour",
             Step::Configuration => "Configuration",
             Step::Documentation => "Documentation",
@@ -63,6 +66,7 @@ impl Step {
             Step::Source => head == "source",
             Step::Actions => matches!(head, "install" | "uninstall" | "repair"),
             Step::Detection => head == "detection",
+            Step::Upgrade => head == "upgrade",
             Step::Behaviour => head == "behaviour",
             Step::Configuration => head == "config",
             Step::Documentation | Step::Build => false,

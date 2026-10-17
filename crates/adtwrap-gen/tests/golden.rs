@@ -25,6 +25,20 @@ fn project() -> Project {
     p.behaviour.custom_message = Some("Save your archives first.".into());
     p.behaviour.restart_prompt = true;
     p.behaviour.restart_countdown = Some(600);
+    p.upgrade = vec![
+        UpgradeRule::ProductCode {
+            product_code: "{23170F69-40C1-2702-2301-000001000000}".into(),
+            description: Some("Remove 7-Zip 23.01".into()),
+        },
+        UpgradeRule::Name {
+            name: "7-Zip".into(),
+            name_match: NameMatch::Contains,
+            application_type: ApplicationType::Msi,
+            older_than: Some("24.09".into()),
+            exe_arguments: None,
+            description: None,
+        },
+    ];
     let mut pre = Action::command(
         Phase::Pre,
         "Uninstall-ADTApplication",
