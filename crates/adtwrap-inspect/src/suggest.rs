@@ -181,12 +181,12 @@ fn msi_actions(info: &InstallerInfo, project: &mut Project, prov: &mut Provenanc
                 "Uninstall by product code",
             )
             .with("Action", "Uninstall")
-            .with("FilePath", code.as_str()),
+            .with("ProductCode", code.as_str()),
         );
         project.repair.push(
             Action::command(Phase::Main, "Start-ADTMsiProcess", "Repair by product code")
                 .with("Action", "Repair")
-                .with("FilePath", code.as_str()),
+                .with("ProductCode", code.as_str()),
         );
         project.detection.push(DetectionRule::Msi {
             product_code: code.clone(),

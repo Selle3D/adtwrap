@@ -256,6 +256,15 @@ pub fn sandbox_exe() -> Option<PathBuf> {
     p.is_file().then_some(p)
 }
 
+/// Whether a Windows Sandbox is running; Windows allows only one.
+pub fn sandbox_running() -> bool {
+    Command::new("tasklist.exe")
+        .args(["/FI", "IMAGENAME eq WindowsSandboxRemoteSession.exe", "/NH"])
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).contains("WindowsSandboxRemoteSession"))
+        .unwrap_or(false)
+}
+
 /// A prepared sandbox run: `work\package` (the release), `work\run` (script and detection),
 /// `work\out` (written by the sandbox) and `work\adtwrap.wsb`.
 #[derive(Debug, Clone)]
@@ -274,6 +283,7 @@ pub fn prepare_sandbox(
     steps: &[Step],
     work: &Path,
     networking: bool,
+    keep_open: bool,
 ) -> Result<SandboxPlan> {
     if !release.join(LAUNCHER).is_file() {
         return Err(Error::NotBuilt(release.join(LAUNCHER)));
@@ -294,6 +304,9 @@ pub fn prepare_sandbox(
     )?;
     if let Some(d) = detection_script {
         std::fs::copy(d, run.join("detect.ps1")).map_err(io(d))?;
+    }
+    if keep_open {
+        write(&run.join("keep-open"), "")?;
     }
     let wsb = work.join("adtwrap.wsb");
     write(&wsb, &wsb_xml(&package, &run, &out, networking))?;
@@ -336,6 +349,11 @@ pub fn wsb_xml(package: &Path, run: &Path, out: &Path, networking: bool) -> Stri
 /// Starts the sandbox and follows the run until `run.ps1` reports it is done.
 pub fn run_sandbox(plan: &SandboxPlan, timeout: Duration, log: Log<'_>) -> Result<Vec<StepResult>> {
     let exe = sandbox_exe().ok_or(Error::NoSandbox)?;
+    if sandbox_running() {
+        return Err(Error::Other(
+            "a Windows Sandbox is already open; close it first (Windows runs one at a time)".into(),
+        ));
+    }
     log("adtwrap: starting Windows Sandbox; the first start takes a minute");
     Command::new(&exe)
         .arg(&plan.wsb)
@@ -447,10 +465,12 @@ mod tests {
             ],
             &work,
             false,
+            true,
         )
         .unwrap();
         assert!(work.join("package").join("Files").join("a.msi").is_file());
         assert!(work.join("run").join("detect.ps1").is_file());
+        assert!(work.join("run").join("keep-open").is_file());
         let wsb = std::fs::read_to_string(&plan.wsb).unwrap();
         assert!(wsb.contains("<Networking>Disable</Networking>"));
         assert!(wsb.contains("work &amp; co"));

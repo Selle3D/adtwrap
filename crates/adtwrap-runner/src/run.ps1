@@ -44,3 +44,10 @@ Stop-Job -Job $copier
 Copy-Item -Path 'C:\Windows\Logs\Software\*' -Destination $logs -Force -ErrorAction SilentlyContinue
 Stop-Transcript | Out-Null
 Set-Content -LiteralPath (Join-Path $out 'done') -Value 'done'
+
+# Close the sandbox: results and logs are on the host, and Windows allows only one sandbox
+# at a time. adtwrap leaves `keep-open` in the run folder when asked to keep it.
+if (-not (Test-Path -LiteralPath 'C:\adtwrap\run\keep-open')) {
+    Start-Sleep -Seconds 3
+    & shutdown.exe /s /t 0
+}

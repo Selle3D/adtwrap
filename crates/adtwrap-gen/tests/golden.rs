@@ -77,7 +77,7 @@ fn project() -> Project {
             "Uninstall by product code",
         )
         .with("Action", "Uninstall")
-        .with("FilePath", "{23170F69-40C1-2702-2409-000001000000}"),
+        .with("ProductCode", "{23170F69-40C1-2702-2409-000001000000}"),
     );
     p
 }

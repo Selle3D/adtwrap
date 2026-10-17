@@ -93,6 +93,9 @@ enum Command {
         /// Sandbox only: allow network access.
         #[arg(long)]
         network: bool,
+        /// Sandbox only: leave it open after the run.
+        #[arg(long)]
+        keep_open: bool,
     },
     /// Start a new version of a package from the previous one.
     NewVersion {
@@ -253,6 +256,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             steps,
             mode,
             network,
+            keep_open,
         } => {
             let company = pick_company(&settings, cli.company.as_deref(), Some(&project))?;
             let steps = steps
@@ -274,6 +278,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 },
                 steps,
                 networking: network,
+                keep_open,
             };
             let mut log = |line: &str| println!("  {line}");
             let runs = adtwrap_app::test(&company, &project, &opts, &env, &mut log)?;

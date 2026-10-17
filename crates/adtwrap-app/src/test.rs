@@ -31,6 +31,9 @@ pub struct TestOptions {
     /// Sandbox only: give it network access (off by default).
     #[serde(default)]
     pub networking: bool,
+    /// Sandbox only: leave it open after the run to look around (it closes by default).
+    #[serde(default)]
+    pub keep_open: bool,
 }
 
 /// How long a sandbox run may take, boot included.
@@ -80,6 +83,7 @@ pub fn test(
                 &opts.steps,
                 &work,
                 opts.networking,
+                opts.keep_open,
             )?;
             log(&format!(
                 "adtwrap: sandbox files in {}",
@@ -111,13 +115,14 @@ pub fn test(
     Ok(runs)
 }
 
-/// `%LOCALAPPDATA%\adtwrap\sandbox`: sandbox folders must be local, and a package may live
-/// on a share.
+/// `%USERPROFILE%\.adtwrap\sandbox`. Sandbox folders must be local (a package may live on a
+/// share), and not under AppData: the Windows Sandbox app cannot map folders from there and
+/// fails to start with "file not found".
 pub fn sandbox_root() -> PathBuf {
-    std::env::var_os("LOCALAPPDATA")
+    std::env::var_os("USERPROFILE")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir)
-        .join("adtwrap")
+        .join(".adtwrap")
         .join("sandbox")
 }
 

@@ -197,7 +197,7 @@ function Uninstall-ADTDeployment
     $adtSession.InstallPhase = $adtSession.DeploymentType
 
     ## Uninstall by product code
-    Start-ADTMsiProcess -Action 'Uninstall' -FilePath '{23170F69-40C1-2702-2409-000001000000}'
+    Start-ADTMsiProcess -Action 'Uninstall' -ProductCode '{23170F69-40C1-2702-2409-000001000000}'
 
     ##================================================
     ## MARK: Post-Uninstallation

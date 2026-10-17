@@ -122,6 +122,7 @@ fn test_section() -> impl IntoView {
     let sequence = RwSignal::new("Install,Uninstall".to_string());
     let mode = RwSignal::new("Silent".to_string());
     let network = RwSignal::new(false);
+    let keep_open = RwSignal::new(false);
     let running = RwSignal::new(false);
     let load = move || {
         let Some(dir) = c.project_dir() else { return };
@@ -143,7 +144,7 @@ fn test_section() -> impl IntoView {
             .split(',')
             .map(|k| json!({ "kind": k, "mode": mode.get_untracked() }))
             .collect();
-        let opts = json!({ "place": place.get_untracked(), "steps": steps, "networking": network.get_untracked() });
+        let opts = json!({ "place": place.get_untracked(), "steps": steps, "networking": network.get_untracked(), "keep_open": keep_open.get_untracked() });
         running.set(true);
         c.test_log.set(Vec::new());
         spawn_local(async move {
@@ -217,6 +218,8 @@ fn test_section() -> impl IntoView {
             <Show when=move || place.get() == "sandbox">
                 <label class="toggle" style="margin-top:10px"><input type="checkbox" prop:checked=network on:change=move |ev| network.set(event_target_checked(&ev)) />
                     <span>"Network access"<small>"Off by default, so the package proves it needs nothing from the network."</small></span></label>
+                <label class="toggle" style="margin-top:6px"><input type="checkbox" prop:checked=keep_open on:change=move |ev| keep_open.set(event_target_checked(&ev)) />
+                    <span>"Keep the sandbox open"<small>"Look around after the run. Windows runs one sandbox at a time, so close it before the next test."</small></span></label>
             </Show>
             <Show when=move || place.get() == "local">
                 <p class="warn-text" style="margin:10px 0 0">"This installs on this computer, with administrator rights. Prefer Windows Sandbox or a test machine."</p>

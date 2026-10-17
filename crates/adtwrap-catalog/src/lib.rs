@@ -137,6 +137,16 @@ pub fn validate_action(catalog: &Catalog, location: &str, action: &Action) -> Ve
             continue;
         };
         out.extend(check_value(&at, param, value));
+        // PSADT 4.1 rejects a product code in -FilePath at run time.
+        if param.name == "FilePath"
+            && cmd.param("ProductCode").is_some()
+            && value.as_str().is_some_and(looks_like_guid)
+        {
+            out.push(Diagnostic::error(
+                at,
+                "a product code goes in `-ProductCode`, not `-FilePath`",
+            ));
+        }
     }
 
     if let Some(missing) = missing_mandatory(cmd, action) {
@@ -236,6 +246,11 @@ fn missing_mandatory(cmd: &CommandInfo, action: &Action) -> Option<Vec<String>> 
 }
 
 /// The mandatory parameters of a command's default parameter set, for a new action.
+fn looks_like_guid(s: &str) -> bool {
+    let s = s.trim();
+    s.len() == 38 && s.starts_with('{') && s.ends_with('}') && s.matches('-').count() == 4
+}
+
 pub fn required_params(cmd: &CommandInfo) -> Vec<&str> {
     cmd.default_set()
         .map(|s| {
@@ -331,5 +346,27 @@ mod tests {
         let mut a = Action::command(Phase::Main, "Start-ADTProcess", "x");
         a.script = Some("Write-Host".into());
         assert!(validate_action(cat(), "i", &a)[0].is_error());
+    }
+
+    #[test]
+    fn product_code_in_file_path_is_an_error() {
+        let cat = get_or_latest(LATEST);
+        let a = Action::command(Phase::Main, "Start-ADTMsiProcess", "x")
+            .with("Action", "Uninstall")
+            .with("FilePath", "{23170F69-40C1-2702-2409-000001000000}");
+        let d = validate_action(cat, "uninstall[0]", &a);
+        assert!(
+            d.iter()
+                .any(|d| d.is_error() && d.message.contains("-ProductCode")),
+            "{d:?}"
+        );
+        let ok = Action::command(Phase::Main, "Start-ADTMsiProcess", "x")
+            .with("Action", "Uninstall")
+            .with("ProductCode", "{23170F69-40C1-2702-2409-000001000000}");
+        assert!(
+            validate_action(cat, "uninstall[0]", &ok)
+                .iter()
+                .all(|d| !d.is_error())
+        );
     }
 }
