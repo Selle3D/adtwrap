@@ -53,6 +53,10 @@ pub struct Paths {
     pub psadt_cache: Option<PathBuf>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub intune_win_app_util: Option<PathBuf>,
+    /// Where Windows Sandbox runs are prepared; defaults to `%USERPROFILE%.adtwrapsandbox`.
+    /// Must be a local folder outside AppData.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sandbox: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]

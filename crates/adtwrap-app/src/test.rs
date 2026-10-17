@@ -7,7 +7,7 @@ use std::time::Duration;
 use adtwrap_core::ProjectDir;
 use adtwrap_gen::docs::{self, DocsInfo, TestRun};
 use adtwrap_runner::Step;
-use adtwrap_workspace::{Company, PackagePath};
+use adtwrap_workspace::{Company, PackagePath, Settings};
 use serde::{Deserialize, Serialize};
 
 use crate::build::{REPORT_INFO, config_value, read_tests, write_text};
@@ -41,6 +41,7 @@ const SANDBOX_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 
 /// Runs the steps against `Release\PSADT`, records them and refreshes the report.
 pub fn test(
+    settings: &Settings,
     company: &Company,
     project_dir: &Path,
     opts: &TestOptions,
@@ -76,20 +77,34 @@ pub fn test(
                 return Err(adtwrap_runner::Error::NoSandbox.into());
             }
             let name = adtwrap_gen::package_name("{name}_{version}", &pd.project.app);
-            let work = sandbox_root().join(format!("{name}-{}", env.epoch));
+            let root = sandbox_root(settings)?;
+            let work = root.join(format!("{name}-{}", env.epoch));
             let plan = adtwrap_runner::prepare_sandbox(
                 &release,
                 detect.as_deref(),
                 &opts.steps,
                 &work,
                 opts.networking,
-                opts.keep_open,
             )?;
             log(&format!(
                 "adtwrap: sandbox files in {}",
                 plan.work.display()
             ));
-            let r = adtwrap_runner::run_sandbox(&plan, SANDBOX_TIMEOUT, log)?;
+            // Dialogs only show when someone can see them.
+            let show = opts.keep_open
+                || opts
+                    .steps
+                    .iter()
+                    .any(|s| !s.mode.eq_ignore_ascii_case("Silent"));
+            let r = adtwrap_runner::run_sandbox(
+                &plan,
+                adtwrap_runner::SandboxOptions {
+                    keep_open: opts.keep_open,
+                    show,
+                },
+                SANDBOX_TIMEOUT,
+                log,
+            )?;
             (r, "Windows Sandbox")
         }
     };
@@ -115,15 +130,48 @@ pub fn test(
     Ok(runs)
 }
 
-/// `%USERPROFILE%\.adtwrap\sandbox`. Sandbox folders must be local (a package may live on a
-/// share), and not under AppData: the Windows Sandbox app cannot map folders from there and
-/// fails to start with "file not found".
-pub fn sandbox_root() -> PathBuf {
+/// `%USERPROFILE%\.adtwrap\sandbox`, unless Settings → Paths names another folder.
+pub fn default_sandbox_root() -> PathBuf {
     std::env::var_os("USERPROFILE")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir)
         .join(".adtwrap")
         .join("sandbox")
+}
+
+/// Where sandbox runs are prepared. It must be a local folder (a package may live on a share)
+/// and not under AppData: the Windows Sandbox app cannot map folders from there and fails to
+/// start with "path not found" or "file not found".
+pub fn sandbox_root(settings: &Settings) -> Result<PathBuf> {
+    let root = settings
+        .paths
+        .sandbox
+        .clone()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(default_sandbox_root);
+    check_sandbox_root(&root)?;
+    Ok(root)
+}
+
+pub fn check_sandbox_root(root: &Path) -> Result<()> {
+    let text = root.display().to_string();
+    let lower = text.to_ascii_lowercase().replace('/', "\\");
+    if !root.is_absolute() {
+        return Err(Error::Other(format!(
+            "the sandbox folder {text} is not a full path"
+        )));
+    }
+    if lower.starts_with("\\\\") {
+        return Err(Error::Other(format!(
+            "the sandbox folder {text} is on a network share; Windows Sandbox needs a local folder"
+        )));
+    }
+    if lower.contains("\\appdata\\") || lower.ends_with("\\appdata") {
+        return Err(Error::Other(format!(
+            "the sandbox folder {text} is under AppData, which Windows Sandbox cannot map; pick another folder under Settings → Paths"
+        )));
+    }
+    Ok(())
 }
 
 fn detection_script(dir: &Path) -> Option<PathBuf> {
@@ -223,6 +271,26 @@ mod tests {
         assert!(
             report.contains("| Windows Sandbox | Install | Silent | 0 | installed |"),
             "{report}"
+        );
+    }
+
+    #[test]
+    fn sandbox_folder_rules() {
+        assert!(check_sandbox_root(Path::new(r"D:\Sandbox")).is_ok());
+        assert!(check_sandbox_root(Path::new(r"C:\Users\a\.adtwrap\sandbox")).is_ok());
+        for bad in [
+            r"C:\Users\a\AppData\Local\adtwrap",
+            r"\server\share\sandbox",
+            r"relative\folder",
+        ] {
+            assert!(check_sandbox_root(Path::new(bad)).is_err(), "{bad}");
+        }
+        let mut s = Settings::default();
+        assert_eq!(sandbox_root(&s).unwrap(), default_sandbox_root());
+        s.paths.sandbox = Some(r"E:\adtwrap-sandbox".into());
+        assert_eq!(
+            sandbox_root(&s).unwrap(),
+            PathBuf::from(r"E:\adtwrap-sandbox")
         );
     }
 }

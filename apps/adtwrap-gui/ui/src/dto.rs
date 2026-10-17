@@ -15,6 +15,8 @@ pub struct AppInfo {
     pub user: String,
     pub machine: String,
     pub cache_dir: String,
+    #[serde(default)]
+    pub sandbox_default: String,
     pub psadt_cached: Vec<String>,
     pub psadt_local: Vec<String>,
     pub version: String,
@@ -50,6 +52,7 @@ pub struct Features {
 pub struct Paths {
     pub psadt_cache: Option<String>,
     pub intune_win_app_util: Option<String>,
+    pub sandbox: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]

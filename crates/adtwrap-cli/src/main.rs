@@ -281,7 +281,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 keep_open,
             };
             let mut log = |line: &str| println!("  {line}");
-            let runs = adtwrap_app::test(&company, &project, &opts, &env, &mut log)?;
+            let runs = adtwrap_app::test(&settings, &company, &project, &opts, &env, &mut log)?;
             for r in &runs {
                 println!(
                     "{} {}: exit code {}, detection {}",

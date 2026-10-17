@@ -155,6 +155,7 @@ pub struct AppInfo {
     user: String,
     machine: String,
     cache_dir: String,
+    sandbox_default: String,
     psadt_cached: Vec<String>,
     psadt_local: Vec<String>,
     version: &'static str,
@@ -171,6 +172,9 @@ pub async fn app_info(state: tauri::State<'_, State>) -> R<AppInfo> {
         user: env.user,
         machine: env.machine,
         cache_dir: cache.display().to_string(),
+        sandbox_default: adtwrap_app::test::default_sandbox_root()
+            .display()
+            .to_string(),
         psadt_cached: adtwrap_psadt::cached_versions(&cache),
         psadt_local: adtwrap_psadt::local_module_versions(),
         version: env!("CARGO_PKG_VERSION"),
@@ -181,6 +185,14 @@ pub async fn app_info(state: tauri::State<'_, State>) -> R<AppInfo> {
 #[tauri::command(rename_all = "snake_case")]
 pub fn settings_update(state: tauri::State<'_, State>, patch: Value) -> R<Settings> {
     let s = patched(&state.settings(), patch)?;
+    if let Some(dir) = s
+        .paths
+        .sandbox
+        .as_deref()
+        .filter(|p| !p.as_os_str().is_empty())
+    {
+        adtwrap_app::test::check_sandbox_root(dir).map_err(e)?;
+    }
     state.save_settings(s)
 }
 
@@ -881,7 +893,15 @@ pub async fn run_test(
     let mut log = |line: &str| {
         let _ = app.emit("test-log", line.to_string());
     };
-    adtwrap_app::test(&company, &dir, &opts, &Env::current(), &mut log).map_err(e)
+    adtwrap_app::test(
+        &state.settings(),
+        &company,
+        &dir,
+        &opts,
+        &Env::current(),
+        &mut log,
+    )
+    .map_err(e)
 }
 
 /// Stores the company's PFX password in Windows Credential Manager, or removes it.

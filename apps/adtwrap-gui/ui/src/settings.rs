@@ -16,6 +16,14 @@ pub fn SettingsView() -> impl IntoView {
         c.info.with(|i| i.as_ref().map(f).unwrap_or_default())
     };
     let fetching = RwSignal::new(false);
+    let set_sandbox = move |v: String| {
+        let value = if v.trim().is_empty() {
+            serde_json::Value::Null
+        } else {
+            v.trim().into()
+        };
+        c.patch_settings(json!({ "paths": { "sandbox": value } }));
+    };
 
     let remove = move |name: String| {
         spawn_local(async move {
@@ -153,6 +161,22 @@ pub fn SettingsView() -> impl IntoView {
                             <input type="text" class="mono" aria-label="IntuneWinAppUtil.exe"
                                 prop:value=move || s().paths.intune_win_app_util.unwrap_or_default()
                                 on:change=move |ev| { let v = event_target_value(&ev); c.patch_settings(json!({ "paths": { "intune_win_app_util": if v.trim().is_empty() { serde_json::Value::Null } else { v.into() } } })) } /></div>
+                        <div class="field wide"><label>"Windows Sandbox work folder"</label>
+                            <div style="display:flex;gap:8px">
+                                <input type="text" class="mono" aria-label="Windows Sandbox work folder" style="flex:1"
+                                    placeholder=move || info(|i| i.sandbox_default.clone())
+                                    prop:value=move || s().paths.sandbox.unwrap_or_default()
+                                    on:change=move |ev| { let v = event_target_value(&ev); set_sandbox(v) } />
+                                <button class="btn" type="button" on:click=move |_| {
+                                    spawn_local(async move {
+                                        if let Ok(Some(p)) = api::call::<Option<String>>("pick_folder", api::None {}).await {
+                                            set_sandbox(p);
+                                        }
+                                    });
+                                }>"Browse…"</button>
+                            </div>
+                            <span class="inherit">"Each test run copies the package here. A local folder outside AppData: Windows Sandbox cannot map folders from AppData or a network share. Empty means the default shown."</span>
+                        </div>
                     </div>
                 </section>
 

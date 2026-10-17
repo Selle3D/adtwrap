@@ -270,11 +270,27 @@ pub fn sandbox_running() -> bool {
 #[derive(Debug, Clone)]
 pub struct SandboxPlan {
     pub work: PathBuf,
+    /// For `WindowsSandbox.exe`: starts `run.ps1` at logon.
     pub wsb: PathBuf,
+    /// For `wsb.exe start`: the same folders, no logon command.
+    pub config: String,
+    pub run: PathBuf,
     pub out: PathBuf,
 }
 
+/// How to run a prepared sandbox.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SandboxOptions {
+    /// Leave the sandbox running after the steps.
+    pub keep_open: bool,
+    /// Show the sandbox window (needed to see dialogs in an interactive run).
+    pub show: bool,
+}
+
 pub const RUN_PS1: &str = include_str!("run.ps1");
+
+const RUN_COMMAND: &str =
+    r"powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\adtwrap\run\run.ps1";
 
 /// Lays out a sandbox run in `work`, which must not exist yet.
 pub fn prepare_sandbox(
@@ -283,7 +299,6 @@ pub fn prepare_sandbox(
     steps: &[Step],
     work: &Path,
     networking: bool,
-    keep_open: bool,
 ) -> Result<SandboxPlan> {
     if !release.join(LAUNCHER).is_file() {
         return Err(Error::NotBuilt(release.join(LAUNCHER)));
@@ -305,14 +320,13 @@ pub fn prepare_sandbox(
     if let Some(d) = detection_script {
         std::fs::copy(d, run.join("detect.ps1")).map_err(io(d))?;
     }
-    if keep_open {
-        write(&run.join("keep-open"), "")?;
-    }
     let wsb = work.join("adtwrap.wsb");
-    write(&wsb, &wsb_xml(&package, &run, &out, networking))?;
+    write(&wsb, &wsb_xml(&package, &run, &out, networking, true))?;
     Ok(SandboxPlan {
         work: work.into(),
         wsb,
+        config: wsb_xml(&package, &run, &out, networking, false),
+        run,
         out,
     })
 }
@@ -329,16 +343,21 @@ fn xml(s: &str) -> String {
 }
 
 /// The sandbox configuration: the package and the script read-only, the output writable,
-/// no network unless asked for, and `run.ps1` started at logon.
-pub fn wsb_xml(package: &Path, run: &Path, out: &Path, networking: bool) -> String {
+/// no network unless asked for, and, with `logon`, `run.ps1` started at logon.
+pub fn wsb_xml(package: &Path, run: &Path, out: &Path, networking: bool, logon: bool) -> String {
     let folder = |host: &Path, inside: &str, ro: bool| {
         format!(
             "    <MappedFolder>\r\n      <HostFolder>{}</HostFolder>\r\n      <SandboxFolder>{inside}</SandboxFolder>\r\n      <ReadOnly>{ro}</ReadOnly>\r\n    </MappedFolder>\r\n",
             xml(&host.display().to_string())
         )
     };
+    let logon = if logon {
+        format!("  <LogonCommand>\r\n    <Command>{RUN_COMMAND}</Command>\r\n  </LogonCommand>\r\n")
+    } else {
+        String::new()
+    };
     format!(
-        "<Configuration>\r\n  <Networking>{}</Networking>\r\n  <ClipboardRedirection>Disable</ClipboardRedirection>\r\n  <PrinterRedirection>Disable</PrinterRedirection>\r\n  <MappedFolders>\r\n{}{}{}  </MappedFolders>\r\n  <LogonCommand>\r\n    <Command>powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\\adtwrap\\run\\run.ps1</Command>\r\n  </LogonCommand>\r\n</Configuration>\r\n",
+        "<Configuration>\r\n  <Networking>{}</Networking>\r\n  <ClipboardRedirection>Disable</ClipboardRedirection>\r\n  <PrinterRedirection>Disable</PrinterRedirection>\r\n  <MappedFolders>\r\n{}{}{}  </MappedFolders>\r\n{logon}</Configuration>\r\n",
         if networking { "Default" } else { "Disable" },
         folder(package, r"C:\adtwrap\package", true),
         folder(run, r"C:\adtwrap\run", true),
@@ -346,20 +365,140 @@ pub fn wsb_xml(package: &Path, run: &Path, out: &Path, networking: bool) -> Stri
     )
 }
 
+/// `wsb.exe`, the command line of the Windows Sandbox app, when installed.
+pub fn wsb_cli() -> Option<PathBuf> {
+    let p = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)?
+        .join(r"Microsoft\WindowsApps\wsb.exe");
+    p.exists().then_some(p)
+}
+
+fn wsb(cli: &Path, args: &[&str]) -> Result<serde_json::Value> {
+    let out = Command::new(cli)
+        .args(args)
+        .arg("--raw")
+        .output()
+        .map_err(io(cli))?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let value = serde_json::from_str(text.trim()).unwrap_or(serde_json::Value::Null);
+    if out.status.success() {
+        Ok(value)
+    } else {
+        Err(Error::Other(format!(
+            "wsb {}: {}",
+            args.first().unwrap_or(&""),
+            value
+                .get("Message")
+                .and_then(|m| m.as_str())
+                .map(str::to_string)
+                .unwrap_or_else(|| text.trim().to_string())
+        )))
+    }
+}
+
 /// Starts the sandbox and follows the run until `run.ps1` reports it is done.
-pub fn run_sandbox(plan: &SandboxPlan, timeout: Duration, log: Log<'_>) -> Result<Vec<StepResult>> {
+///
+/// With `wsb.exe` the sandbox starts without a window, the steps run as SYSTEM (as a real
+/// deployment does) and the sandbox is stopped from outside afterwards. Without it, the
+/// sandbox window runs `run.ps1` at logon and shuts itself down.
+pub fn run_sandbox(
+    plan: &SandboxPlan,
+    opts: SandboxOptions,
+    timeout: Duration,
+    log: Log<'_>,
+) -> Result<Vec<StepResult>> {
     let exe = sandbox_exe().ok_or(Error::NoSandbox)?;
     if sandbox_running() {
         return Err(Error::Other(
             "a Windows Sandbox is already open; close it first (Windows runs one at a time)".into(),
         ));
     }
-    log("adtwrap: starting Windows Sandbox; the first start takes a minute");
-    Command::new(&exe)
-        .arg(&plan.wsb)
-        .spawn()
-        .map_err(io(&exe))?;
-    follow_sandbox(plan, timeout, log)
+    let Some(cli) = wsb_cli() else {
+        if !opts.keep_open {
+            write(&plan.run.join("self-close"), "")?;
+        }
+        log("adtwrap: starting Windows Sandbox; the first start takes a minute");
+        Command::new(&exe)
+            .arg(&plan.wsb)
+            .spawn()
+            .map_err(io(&exe))?;
+        return follow_sandbox(plan, timeout, log);
+    };
+
+    log("adtwrap: starting Windows Sandbox");
+    let started = wsb(&cli, &["start", "--config", &plan.config])?;
+    let id = started
+        .get("Id")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| Error::Other(format!("wsb start gave no id: {started}")))?
+        .to_string();
+    let result = (|| {
+        if opts.show {
+            Command::new(&cli)
+                .args(["connect", "--id", &id])
+                .spawn()
+                .map_err(io(&cli))?;
+            // Dialogs need the user's session; wait until it has logged on.
+            log("adtwrap: waiting for the sandbox desktop");
+            let start = Instant::now();
+            while wsb(
+                &cli,
+                &[
+                    "exec",
+                    "--id",
+                    &id,
+                    "-c",
+                    "cmd.exe /c exit 0",
+                    "-r",
+                    "ExistingLogin",
+                ],
+            )
+            .is_err()
+            {
+                if start.elapsed() > Duration::from_secs(300) {
+                    return Err(Error::Other("the sandbox desktop did not come up".into()));
+                }
+                std::thread::sleep(Duration::from_secs(3));
+            }
+        }
+        // The sandbox may still be booting: retry until the command is accepted.
+        let start = Instant::now();
+        let mut runner = loop {
+            let mut child = Command::new(&cli)
+                .args([
+                    "exec",
+                    "--id",
+                    &id,
+                    "-c",
+                    RUN_COMMAND,
+                    "-r",
+                    "System",
+                    "--raw",
+                ])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .map_err(io(&cli))?;
+            std::thread::sleep(Duration::from_secs(5));
+            match child.try_wait().map_err(io(&cli))? {
+                Some(s) if !s.success() && !plan.out.join("transcript.log").exists() => {
+                    if start.elapsed() > Duration::from_secs(300) {
+                        return Err(Error::Other("the sandbox did not accept the run".into()));
+                    }
+                }
+                _ => break child,
+            }
+        };
+        log("adtwrap: running the steps as SYSTEM");
+        let results = follow_sandbox(plan, timeout, log);
+        let _ = runner.wait();
+        results
+    })();
+    if !opts.keep_open {
+        let _ = wsb(&cli, &["stop", "--id", &id]);
+        log("adtwrap: Windows Sandbox closed");
+    }
+    result
 }
 
 /// Reads a sandbox run's output folder until `done` appears (or the time runs out).
@@ -465,16 +604,16 @@ mod tests {
             ],
             &work,
             false,
-            true,
         )
         .unwrap();
         assert!(work.join("package").join("Files").join("a.msi").is_file());
         assert!(work.join("run").join("detect.ps1").is_file());
-        assert!(work.join("run").join("keep-open").is_file());
         let wsb = std::fs::read_to_string(&plan.wsb).unwrap();
         assert!(wsb.contains("<Networking>Disable</Networking>"));
         assert!(wsb.contains("work &amp; co"));
         assert_eq!(wsb.matches("<ReadOnly>true</ReadOnly>").count(), 2);
+        assert!(wsb.contains("<LogonCommand>"));
+        assert!(!plan.config.contains("<LogonCommand>"));
         let steps: Vec<Step> = serde_json::from_str(
             &std::fs::read_to_string(work.join("run").join("steps.json")).unwrap(),
         )
