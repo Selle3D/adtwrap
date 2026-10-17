@@ -260,6 +260,32 @@ pub fn build(
         ));
     }
 
+    // 7c. The Configuration Manager script, when SCCM is in use.
+    let sccm_dir = package.release().join("SCCM");
+    if sccm_dir.exists() {
+        std::fs::remove_dir_all(&sccm_dir).map_err(io(&sccm_dir))?;
+    }
+    if settings.features.sccm {
+        std::fs::create_dir_all(&sccm_dir).map_err(io(&sccm_dir))?;
+        let s = &company.config.sccm;
+        write_text(
+            &sccm_dir.join("Publish-SCCM.ps1"),
+            &adtwrap_gen::sccm::render(
+                project,
+                &adtwrap_gen::sccm::SccmInfo {
+                    package_name: &package_name,
+                    site_server: s.site_server.as_deref(),
+                    site_code: s.site_code.as_deref(),
+                    content_share: s.content_share.as_deref(),
+                    dp_groups: &s.dp_groups,
+                    detect_script: &detect_name,
+                    generator: &env.generator,
+                },
+            ),
+        )?;
+        log("wrote SCCM\\Publish-SCCM.ps1");
+    }
+
     // 8. Documentation.
     let features: Features = settings.features;
     let info = DocsInfo {

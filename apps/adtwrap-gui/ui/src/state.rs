@@ -29,10 +29,11 @@ pub enum Step {
     Configuration,
     Documentation,
     Build,
+    Publish,
 }
 
 impl Step {
-    pub const ALL: [Step; 9] = [
+    pub const ALL: [Step; 10] = [
         Step::General,
         Step::Source,
         Step::Actions,
@@ -42,6 +43,7 @@ impl Step {
         Step::Configuration,
         Step::Documentation,
         Step::Build,
+        Step::Publish,
     ];
 
     pub fn title(self) -> &'static str {
@@ -55,6 +57,7 @@ impl Step {
             Step::Configuration => "Configuration",
             Step::Documentation => "Documentation",
             Step::Build => "Build & Test",
+            Step::Publish => "Publish",
         }
     }
 
@@ -69,7 +72,7 @@ impl Step {
             Step::Upgrade => head == "upgrade",
             Step::Behaviour => head == "behaviour",
             Step::Configuration => head == "config",
-            Step::Documentation | Step::Build => false,
+            Step::Documentation | Step::Build | Step::Publish => false,
         }
     }
 }
@@ -116,6 +119,7 @@ pub struct Ctx {
     pub build_result: RwSignal<Option<Result<BuildReport, String>>>,
     pub build_note: RwSignal<String>,
     pub test_log: RwSignal<Vec<String>>,
+    pub publish_log: RwSignal<Vec<String>>,
     generation: StoredValue<u64>,
     toast_gen: StoredValue<u64>,
 }
@@ -147,6 +151,7 @@ impl Ctx {
             build_result: RwSignal::new(None),
             build_note: RwSignal::new(String::new()),
             test_log: RwSignal::new(Vec::new()),
+            publish_log: RwSignal::new(Vec::new()),
             generation: StoredValue::new(0),
             toast_gen: StoredValue::new(0),
         }

@@ -38,6 +38,9 @@ pub fn App() -> impl IntoView {
         c.build_log.update(|l| l.push(line))
     });
     api::listen::<String>("test-log", move |line| c.test_log.update(|l| l.push(line)));
+    api::listen::<String>("publish-log", move |line| {
+        c.publish_log.update(|l| l.push(line))
+    });
 
     let classes = move || {
         let f = c.features();

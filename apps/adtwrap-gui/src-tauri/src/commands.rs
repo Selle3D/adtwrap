@@ -899,3 +899,83 @@ pub fn pfx_password(
         None => adtwrap_workspace::secret::delete(&target).map_err(e),
     }
 }
+
+// ---------------------------------------------------------------- publishing
+
+#[derive(Serialize)]
+pub struct PublishInfo {
+    intunewin: Option<String>,
+    sccm_script: Option<String>,
+    console: bool,
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn publish_info(state: tauri::State<'_, State>, project_dir: String) -> R<PublishInfo> {
+    let (company, dir) = state.guard(&project_dir)?;
+    let p = PackagePath::from_project_dir(&company.root, &dir)
+        .ok_or("this is not a Project folder of a package")?;
+    let intunewin = std::fs::read_dir(p.release_intune())
+        .ok()
+        .and_then(|d| {
+            d.flatten()
+                .map(|e| e.path())
+                .find(|f| f.extension().is_some_and(|x| x == "intunewin"))
+        })
+        .map(|f| display(&f));
+    let script = p.release().join("SCCM").join("Publish-SCCM.ps1");
+    Ok(PublishInfo {
+        intunewin,
+        sccm_script: script.is_file().then(|| display(&script)),
+        console: std::env::var_os("SMS_ADMIN_UI_PATH").is_some(),
+    })
+}
+
+/// Runs `Release\SCCM\Publish-SCCM.ps1`, with `-WhatIf` unless `what_if` is false.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn publish_sccm(
+    app: AppHandle,
+    state: tauri::State<'_, State>,
+    project_dir: String,
+    what_if: bool,
+) -> R<()> {
+    let (company, dir) = state.guard(&project_dir)?;
+    let p = PackagePath::from_project_dir(&company.root, &dir)
+        .ok_or("this is not a Project folder of a package")?;
+    let script = p.release().join("SCCM").join("Publish-SCCM.ps1");
+    if !script.is_file() {
+        return Err("build the package first (with Configuration Manager switched on)".into());
+    }
+    let ps = std::env::var_os("SystemRoot")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
+        .join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+    let mut cmd = std::process::Command::new(ps);
+    cmd.args([
+        "-NoProfile",
+        "-NonInteractive",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+    ])
+    .arg(&script);
+    if what_if {
+        cmd.arg("-WhatIf");
+    }
+    let out = cmd.output().map_err(e)?;
+    for line in String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .chain(String::from_utf8_lossy(&out.stderr).lines())
+    {
+        if !line.trim().is_empty() {
+            let _ = app.emit("publish-log", line.to_string());
+        }
+    }
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(format!(
+            "Publish-SCCM.ps1 failed (exit code {})",
+            out.status.code().unwrap_or(-1)
+        ))
+    }
+}

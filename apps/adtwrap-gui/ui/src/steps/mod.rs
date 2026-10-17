@@ -6,6 +6,7 @@ mod build;
 mod detection;
 mod docs;
 mod general;
+mod publish;
 mod source;
 mod upgrade;
 
@@ -28,7 +29,7 @@ pub fn Rail() -> impl IntoView {
                 }
                 class = "dot warn";
             }
-            if matches!(s, Step::Documentation | Step::Build) {
+            if matches!(s, Step::Documentation | Step::Build | Step::Publish) {
                 "dot"
             } else {
                 class
@@ -41,7 +42,7 @@ pub fn Rail() -> impl IntoView {
             {Step::ALL.iter().enumerate().map(|(i, s)| {
                 let s = *s;
                 view! {
-                    <button class="step" role="tab" type="button"
+                    <button class="step" role="tab" type="button" data-feature=(s == Step::Publish).then_some("publish")
                         aria-selected=move || (c.step.get() == s).to_string()
                         on:click=move |_| { c.step.set(s); c.span.set(match s { Step::General => Some("session".into()), Step::Behaviour => Some("behaviour".into()), _ => None }); }>
                         <span class="idx">{format!("{:02}", i + 1)}</span>
@@ -50,8 +51,6 @@ pub fn Rail() -> impl IntoView {
                     </button>
                 }
             }).collect_view()}
-            <h4>"Later"</h4>
-            <button class="step later" type="button" disabled data-feature="publish">"Publish"</button>
         </nav>
     }
 }
@@ -69,6 +68,7 @@ pub fn StepPanel() -> impl IntoView {
         Step::Configuration => behaviour::configuration().into_any(),
         Step::Documentation => docs::view().into_any(),
         Step::Build => build::view().into_any(),
+        Step::Publish => publish::view().into_any(),
     }
 }
 
