@@ -5,6 +5,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod commands;
+mod lsp;
 
 use tauri::{Emitter, Manager};
 
@@ -12,6 +13,7 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(commands::State::load())
+        .manage(lsp::Lsp::default())
         .invoke_handler(tauri::generate_handler![
             commands::app_info,
             commands::settings_update,
@@ -48,6 +50,8 @@ fn main() {
             commands::publish_sccm,
             commands::snippets,
             commands::reg_to_powershell,
+            lsp::lsp_start,
+            lsp::lsp_send,
         ])
         .on_window_event(|window, event| match event {
             tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) => {
@@ -56,6 +60,7 @@ fn main() {
             }
             tauri::WindowEvent::Destroyed => {
                 window.state::<commands::State>().release();
+                window.state::<lsp::Lsp>().stop();
             }
             _ => {}
         })

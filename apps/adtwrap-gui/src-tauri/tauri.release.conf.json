@@ -1,6 +1,9 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "bundle": {
-    "resources": { "bin/adtwrap.exe": "adtwrap.exe" }
+    "resources": {
+      "bin/adtwrap.exe": "adtwrap.exe",
+      "pses/": "pses/"
+    }
   }
 }

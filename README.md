@@ -65,7 +65,10 @@ design\                   HTML mockup
 WebAssembly by Trunk. There is no npm and nothing is loaded from the network at run time.
 The front end can only call adtwrap's own commands, and those accept only paths inside a
 registered company folder. Scripts are edited in Monaco, vendored under `ui\vendor\monaco`
-(version and hash in `VERSION` there), with completion from the PSADT catalog.
+(version and hash in `VERSION` there), with completion from the PSADT catalog. With PowerShell
+Editor Services in place (`tools\Get-Pses.ps1`, pinned and hash-checked; the release build
+bundles it) the editor also gets full PowerShell completion, hover and PSScriptAnalyzer
+diagnostics.
 
 ```powershell
 cargo install --locked trunk tauri-cli

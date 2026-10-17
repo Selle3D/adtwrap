@@ -5,3 +5,4 @@
 *.intunewin
 /apps/*/src-tauri/gen/
 /apps/*/src-tauri/bin/
+/apps/*/src-tauri/pses/

@@ -5,7 +5,8 @@
 
 .DESCRIPTION
     1. Builds adtwrap.exe (the command line) from the core workspace.
-    2. Builds the window and its MSI with Tauri; the MSI installs both executables.
+    2. Fetches PowerShell Editor Services (Get-Pses.ps1), then builds the window and its
+       MSI with Tauri; the MSI installs both executables and PSES.
     3. Packs the same two executables with README and LICENSE into a portable zip.
 
     Needs trunk, tauri-cli and wasm-bindgen-cli (see README). The MSI step downloads the WiX
@@ -32,6 +33,9 @@ function Invoke-Step([string]$What, [scriptblock]$Do) {
 }
 
 $version = (Select-String -Path (Join-Path $root 'Cargo.toml') -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+
+Write-Host '== PowerShell Editor Services'
+& (Join-Path $PSScriptRoot 'Get-Pses.ps1')
 
 Invoke-Step 'command line' { cargo build --release --locked -p adtwrap-cli --manifest-path (Join-Path $root 'Cargo.toml') }
 $cli = Join-Path $root 'target\release\adtwrap.exe'
