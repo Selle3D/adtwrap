@@ -12,6 +12,7 @@ pub mod reg;
 pub mod sccm;
 pub mod script;
 pub mod snippets;
+pub mod tagged;
 
 pub use script::{FieldSpan, Script, ScriptOptions, Span};
 

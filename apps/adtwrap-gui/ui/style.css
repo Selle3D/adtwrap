@@ -174,8 +174,13 @@ table.list td { padding: 6px 8px; border-bottom: 1px solid var(--line); vertical
 
 /* script pane */
 .script { background: var(--ps-bg); color: var(--ps-fg); display: grid; grid-template-rows: auto 1fr; min-width: 0; min-height: 0; }
-.script header { display: flex; gap: 10px; align-items: center; padding: 8px 14px; border-bottom: 1px solid rgba(255,255,255,.08); font-size: 12.5px; color: var(--ps-dim); }
-.script header b { color: var(--ps-fg); font-family: var(--font-mono); font-weight: 500; }
+.script header { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; padding: 6px 14px 8px; border-bottom: 1px solid rgba(255,255,255,.08); font-size: 12.5px; color: var(--ps-dim); min-width: 0; }
+/* A tab per file, on a row of their own; they wrap when the pane is narrow. */
+.script .files { display: flex; flex-wrap: wrap; gap: 2px; flex: 1 1 100%; min-width: 0; margin: 0 -6px; }
+.script .files button { flex: none; max-width: 100%; overflow: hidden; text-overflow: ellipsis; border: 0; border-bottom: 2px solid transparent; border-radius: 4px 4px 0 0; background: none; color: var(--ps-dim); font: 500 12px/1.4 var(--font-mono); padding: 3px 6px 4px; cursor: pointer; white-space: nowrap; }
+.script .files button:hover { color: var(--ps-fg); background: rgba(255,255,255,.05); }
+.script .files button[aria-selected="true"] { color: var(--ps-fg); border-bottom-color: var(--ps-kw); }
+.script .files button:focus-visible { outline: 2px solid var(--ps-kw); outline-offset: -2px; }
 .script pre { margin: 0; overflow: auto; font: 12px/1.6 var(--font-mono); padding: 8px 0 30px; }
 .script .l { display: grid; grid-template-columns: 42px 1fr; padding-right: 14px; border-left: 3px solid transparent; }
 .script .l i { font-style: normal; color: var(--ps-dim); text-align: right; padding-right: 12px; user-select: none; }
@@ -183,6 +188,7 @@ table.list td { padding: 6px 8px; border-bottom: 1px solid var(--line); vertical
 .script .l.hl { background: var(--ps-mark); border-left-color: var(--ps-mark-edge); }
 .script .mark { color: var(--ps-mark-edge); }
 .script .tpl-note { color: var(--ps-flash-edge); font-weight: 600; }
+.script .lang-note { font-style: italic; }
 /* Changed lines light up and fade; removed ones leave a thin line where they were. The
    overlay keeps the amber of a selected line underneath. */
 .script .l { position: relative; }

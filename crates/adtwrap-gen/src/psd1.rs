@@ -27,10 +27,34 @@ pub fn literal(value: &ParamValue) -> String {
 /// Sets `key` inside the top-level section `section` (`Toolkit`, `MSI`, ...). Returns
 /// `false` when the section or key does not exist, so the caller can report it.
 pub fn set(text: &mut String, section: &str, key: &str, value: &str) -> bool {
+    let Some(at) = find(text, section, key) else {
+        return false;
+    };
     let mut out = String::with_capacity(text.len() + value.len());
+    for (n, line) in text.split_inclusive('\n').enumerate() {
+        if n == at {
+            let indent = line.len() - line.trim_start().len();
+            let eol = if line.ends_with("\r\n") {
+                "\r\n"
+            } else if line.ends_with('\n') {
+                "\n"
+            } else {
+                ""
+            };
+            out.push_str(&format!("{}{key} = {value}{eol}", &line[..indent]));
+        } else {
+            out.push_str(line);
+        }
+    }
+    *text = out;
+    true
+}
+
+/// The line [`set`] writes `key` of `section` on: 0-based, counting lines ended by `\n`.
+/// `None` when the section or key does not exist.
+pub fn find(text: &str, section: &str, key: &str) -> Option<usize> {
     let mut depth_in_section: Option<i32> = None;
-    let mut done = false;
-    for line in text.split_inclusive('\n') {
+    for (n, line) in text.split_inclusive('\n').enumerate() {
         let trimmed = line.trim_start();
         let indent = line.len() - trimmed.len();
         match depth_in_section {
@@ -38,39 +62,21 @@ pub fn set(text: &mut String, section: &str, key: &str, value: &str) -> bool {
                 if indent == 4 && is_assignment_of(trimmed, section) && trimmed.contains("@{") {
                     depth_in_section = Some(1);
                 }
-                out.push_str(line);
             }
             Some(depth) => {
                 // Only direct children of the section (depth 1) are candidates.
-                if !done && depth == 1 && is_assignment_of(trimmed, key) && !trimmed.contains("@{")
-                {
-                    let eol = if line.ends_with("\r\n") {
-                        "\r\n"
-                    } else if line.ends_with('\n') {
-                        "\n"
-                    } else {
-                        ""
-                    };
-                    out.push_str(&format!("{}{key} = {value}{eol}", &line[..indent]));
-                    done = true;
-                } else {
-                    out.push_str(line);
+                if depth == 1 && is_assignment_of(trimmed, key) && !trimmed.contains("@{") {
+                    return Some(n);
                 }
                 let opens = trimmed.matches("@{").count() as i32;
                 let closes = if trimmed.starts_with('}') { 1 } else { 0 };
                 let d = depth + opens - closes;
-                depth_in_section = if d <= 0 { None } else { Some(d) };
-                if d <= 0 {
-                    // Left the section.
-                    depth_in_section = None;
-                }
+                // At 0 the section is left.
+                depth_in_section = (d > 0).then_some(d);
             }
         }
     }
-    if done {
-        *text = out;
-    }
-    done
+    None
 }
 
 fn is_assignment_of(trimmed: &str, key: &str) -> bool {
@@ -126,5 +132,19 @@ mod tests {
             t.contains("CustomMessage = 'inner'")
                 && t.contains("        CustomMessage = 'Save your work'\n")
         );
+        assert_eq!(find(&t, "CloseAppsPrompt", "CustomMessage"), Some(5));
+    }
+
+    #[test]
+    fn find_names_the_line_set_writes() {
+        let mut t = CONFIG.to_string();
+        assert_eq!(find(&t, "Toolkit", "LogPath"), Some(7));
+        assert_eq!(find(&t, "Assets", "Logo"), Some(2));
+        assert_eq!(find(&t, "UI", "LogPath"), None);
+        // A value over two lines starts on the same line.
+        assert!(set(&mut t, "Toolkit", "CompanyName", "'Contoso\r\nIT'"));
+        assert_eq!(t.lines().nth(6), Some("        CompanyName = 'Contoso"));
+        assert_eq!(find(&t, "Toolkit", "CompanyName"), Some(6));
+        assert_eq!(find(&t, "Toolkit", "LogPath"), Some(8));
     }
 }

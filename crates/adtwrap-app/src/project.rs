@@ -1,14 +1,15 @@
 //! What the window does to an open project: save an edited model back into
 //! `adtwrap.toml` without losing the packager's comments, and render the script preview.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use adtwrap_core::ProjectDir;
 use adtwrap_core::edit::Editor;
-use adtwrap_gen::ScriptOptions;
+use adtwrap_gen::detect::Style;
 use adtwrap_gen::script::Script;
+use adtwrap_gen::{FieldSpan, ScriptOptions};
 use adtwrap_types::{Diagnostic, Project};
-use adtwrap_workspace::{Company, Settings};
+use adtwrap_workspace::{Company, PackagePath, Settings};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -105,7 +106,8 @@ fn write_array(ed: &mut Editor, key: &str, old: Option<&Value>, new: Option<&Val
     Ok(())
 }
 
-/// The script as a build would write it, plus the project's diagnostics.
+/// The script as a build would write it, the other files it writes from the project, and
+/// the project's diagnostics.
 #[derive(Debug, Clone, Serialize)]
 pub struct Preview {
     pub script: Option<Script>,
@@ -114,10 +116,27 @@ pub struct Preview {
     pub diagnostics: Vec<Diagnostic>,
     pub psadt_version: String,
     pub template: String,
+    /// The detection scripts, `config.psd1`, the strings file and `README-DEPLOY.md`, in
+    /// that order. The data files need the toolkit and are left out without it.
+    pub files: Vec<PreviewFile>,
+}
+
+/// Another file a build writes, as it would write it.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct PreviewFile {
+    /// What the file is, whatever it is called: `detect`, `detect-ws1`, `config`,
+    /// `strings` or `readme`.
+    pub role: &'static str,
+    /// The file name, e.g. `Detect-7-Zip.ps1`.
+    pub name: String,
+    pub text: String,
+    /// The lines written from each project field, as in [`Script::fields`].
+    pub fields: Vec<FieldSpan>,
 }
 
 /// Renders the script for an unsaved `project` belonging to `project_dir`. Nothing is
-/// fetched: the skeleton comes from the company template or the cached toolkit.
+/// fetched and nothing is written: the skeleton comes from the company template or the
+/// cached toolkit.
 pub fn preview(
     settings: &Settings,
     company: Option<&Company>,
@@ -130,26 +149,125 @@ pub fn preview(
     let files = ProjectDir::open(project_dir)
         .map(|pd| pd.package_files())
         .unwrap_or_default();
-    let diagnostics = adtwrap_core::validate::validate(project, catalog, project_dir, &files);
+    let mut diagnostics = adtwrap_core::validate::validate(project, catalog, project_dir, &files);
     let template = project
         .template
         .clone()
         .or_else(|| company.and_then(|c| c.config.default_template.clone()))
         .unwrap_or_else(|| "builtin".into());
-
-    let skeleton = if template == "builtin" {
-        adtwrap_psadt::cached(&crate::cache_dir(settings), &version).map(|t| t.script_template())
-    } else {
-        company
-            .and_then(|c| c.template_dir(&template))
-            .map(|d| d.join("Invoke-AppDeployToolkit.ps1"))
-            .filter(|p| p.is_file())
-            .or_else(|| {
-                adtwrap_psadt::cached(&crate::cache_dir(settings), &version)
-                    .map(|t| t.script_template())
-            })
+    // Templates are the company's: without one there are none to look in.
+    let template_dir = company.and_then(|c| c.template_dir(&template));
+    let no_company;
+    let company = match company {
+        Some(c) => c,
+        None => {
+            no_company = Company {
+                name: String::new(),
+                root: project_dir.to_path_buf(),
+                config: Default::default(),
+            };
+            &no_company
+        }
     };
-    let Some(skeleton) = skeleton else {
+    let toolkit = adtwrap_psadt::cached(&crate::cache_dir(settings), &version);
+    // A file of the release as the build starts it: the template's, else the toolkit's.
+    let skeleton = |rel: &[&str]| {
+        let rel: PathBuf = rel.iter().collect();
+        template_dir
+            .as_ref()
+            .filter(|_| template != "builtin")
+            .map(|d| d.join(&rel))
+            .filter(|p| p.is_file())
+            .or_else(|| toolkit.as_ref().map(|t| t.dir.join(&rel)))
+            .filter(|p| p.is_file())
+    };
+
+    let mut out = Vec::new();
+    let detect = |role, name, style| {
+        let t = adtwrap_gen::detect::render_tagged(project, &env.generator, style);
+        PreviewFile {
+            role,
+            name,
+            // The byte order mark is for PowerShell, not the reader.
+            text: t.text.trim_start_matches('\u{feff}').to_string(),
+            fields: t.fields,
+        }
+    };
+    out.push(detect(
+        "detect",
+        crate::build::detect_script_name(project),
+        Style::Stdout,
+    ));
+    if settings.features.workspaceone {
+        out.push(detect(
+            "detect-ws1",
+            crate::build::ws1_detect_script_name(project),
+            Style::ExitCode,
+        ));
+    }
+    // What the build would warn about while writing config.psd1 (a key the file does not
+    // have, an accent that is no colour); nothing else reports these.
+    let mut config_warnings = Vec::new();
+    // A data file that cannot be read is left out; the build reports it.
+    let read = |path: Option<PathBuf>| path.and_then(|p| std::fs::read_to_string(p).ok());
+    // The byte order mark is for PowerShell, not the reader; it is no line of its own.
+    let shown = |text: String| match text.strip_prefix(adtwrap_gen::ps::BOM) {
+        Some(rest) => rest.to_string(),
+        None => text,
+    };
+    if let Some(mut text) = read(skeleton(&["Config", "config.psd1"])) {
+        let values =
+            crate::build::config_values(company, project, project_dir, &mut config_warnings);
+        let (_, fields) = crate::build::apply_config(&mut text, &values, &mut config_warnings);
+        out.push(PreviewFile {
+            role: "config",
+            name: "config.psd1".into(),
+            text: shown(text),
+            fields,
+        });
+    }
+    diagnostics.extend(config_warnings);
+    if let Some(mut text) = read(skeleton(&["Strings", "strings.psd1"])) {
+        let fields =
+            crate::build::strings_text(&mut text, project.behaviour.custom_message.as_deref());
+        out.push(PreviewFile {
+            role: "strings",
+            name: "strings.psd1".into(),
+            text: shown(text),
+            fields,
+        });
+    }
+    let warnings: Vec<Diagnostic> = diagnostics
+        .iter()
+        .filter(|d| !d.is_error())
+        .cloned()
+        .collect();
+    let info = crate::build::docs_info(
+        settings,
+        company,
+        project,
+        PackagePath::from_project_dir(&company.root, project_dir).as_ref(),
+        env,
+        (
+            toolkit
+                .as_ref()
+                .map_or(version.as_str(), |t| t.version.as_str()),
+            toolkit.as_ref().map_or("", |t| t.source.as_str()),
+        ),
+        &template,
+        warnings.iter().map(ToString::to_string).collect(),
+    );
+    // A document that does not render is left out of the preview; the build reports it.
+    if let Ok(text) = adtwrap_gen::docs::readme_deploy(project, &info) {
+        out.push(PreviewFile {
+            role: "readme",
+            name: "README-DEPLOY.md".into(),
+            text,
+            fields: Vec::new(),
+        });
+    }
+
+    let Some(skeleton) = skeleton(&["Invoke-AppDeployToolkit.ps1"]) else {
         return Ok(Preview {
             script: None,
             note: Some(format!(
@@ -158,6 +276,7 @@ pub fn preview(
             diagnostics,
             psadt_version: version,
             template,
+            files: out,
         });
     };
     let text = std::fs::read_to_string(&skeleton).map_err(io(&skeleton))?;
@@ -177,6 +296,7 @@ pub fn preview(
         diagnostics,
         psadt_version: version,
         template,
+        files: out,
     })
 }
 
@@ -232,5 +352,188 @@ mod tests {
                 description: None,
             });
         assert_eq!(save_project(tmp.path(), &project).unwrap(), project);
+    }
+
+    fn write(path: &Path, text: &str) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+
+    /// A cached toolkit 4.1.8 in `cache`, with small data files.
+    fn cache_toolkit(cache: &Path) {
+        let kit = cache.join("psadt").join("4.1.8");
+        write(
+            &kit.join("Invoke-AppDeployToolkit.ps1"),
+            include_str!(
+                "../../adtwrap-gen/tests/fixtures/psadt-4.1.8-Invoke-AppDeployToolkit.ps1"
+            ),
+        );
+        write(
+            &kit.join("PSAppDeployToolkit")
+                .join("PSAppDeployToolkit.psd1"),
+            "@{}",
+        );
+        write(
+            &kit.join("Config").join("config.psd1"),
+            "@{\r\n    Toolkit = @{\r\n        CompanyName = 'PSAppDeployToolkit'\r\n        LogPath = '$envWinDir\\Logs\\Software'\r\n    }\r\n}\r\n",
+        );
+        write(
+            &kit.join("Strings").join("strings.psd1"),
+            "@{\r\n    CloseAppsPrompt = @{\r\n        CustomMessage = ''\r\n    }\r\n}\r\n",
+        );
+        write(
+            &kit.join(".adtwrap-toolkit.json"),
+            r#"{"version":"4.1.8","source":"local module","signer":null,"sha256":null,"acquired":"2026-01-01"}"#,
+        );
+    }
+
+    fn roles(p: &Preview) -> Vec<&str> {
+        p.files.iter().map(|f| f.role).collect()
+    }
+
+    #[test]
+    fn preview_shows_the_other_files_a_build_writes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cache = tmp.path().join("cache");
+        let mut settings = Settings::default();
+        settings.paths.psadt_cache = Some(cache.clone());
+        let company = Company {
+            name: "Contoso".into(),
+            root: tmp.path().join("company"),
+            config: Default::default(),
+        };
+        let mut project = Project::new(App::new("Igor Pavlov", "7-Zip", "24.09"));
+        project.detection.push(adtwrap_types::DetectionRule::Msi {
+            product_code: "{23170F69-40C1-2702-2409-000001000000}".into(),
+            version: None,
+            op: Default::default(),
+        });
+        project
+            .config
+            .entry("Toolkit".into())
+            .or_default()
+            .insert("LogPath".into(), "C:\\Logs".into());
+        project.behaviour.custom_message = Some("Save your work".into());
+        let dir = tmp.path().join("project");
+        let env = Env::current();
+
+        // Without the toolkit: no script, no data files; the detection script and the
+        // document need none.
+        let p = preview(&settings, Some(&company), &dir, &project, &env).unwrap();
+        assert!(p.script.is_none());
+        assert_eq!(roles(&p), ["detect", "readme"]);
+
+        cache_toolkit(&cache);
+        let p = preview(&settings, Some(&company), &dir, &project, &env).unwrap();
+        assert!(p.script.is_some());
+        assert_eq!(roles(&p), ["detect", "config", "strings", "readme"]);
+        let detect = &p.files[0];
+        assert_eq!(detect.name, "Detect-7-Zip.ps1");
+        assert_eq!(
+            format!("\u{feff}{}", detect.text),
+            adtwrap_gen::detect::render(&project, &env.generator)
+        );
+        assert!(
+            detect
+                .fields
+                .iter()
+                .any(|f| f.key == "detection[0].product_code")
+        );
+
+        let line = |file: &PreviewFile, key: &str| -> Vec<String> {
+            let lines: Vec<&str> = file.text.lines().collect();
+            file.fields
+                .iter()
+                .filter(|f| f.key == key)
+                .flat_map(|f| lines[f.start - 1..f.end].iter().map(|l| l.to_string()))
+                .collect()
+        };
+        assert_eq!(
+            line(&p.files[1], "config.Toolkit.LogPath"),
+            ["        LogPath = 'C:\\Logs'"]
+        );
+        assert_eq!(
+            line(&p.files[2], "behaviour.custom_message"),
+            ["        CustomMessage = 'Save your work'"]
+        );
+        let readme = &p.files[3];
+        assert_eq!(readme.name, "README-DEPLOY.md");
+        assert!(readme.text.contains("7-Zip") && readme.text.contains("Detect-7-Zip.ps1"));
+        assert!(readme.fields.is_empty());
+
+        // A key config.psd1 does not have is warned about, as the build would.
+        let mut odd = project.clone();
+        odd.config
+            .entry("Toolkit".into())
+            .or_default()
+            .insert("NoSuchKey".into(), true.into());
+        let p = preview(&settings, Some(&company), &dir, &odd, &env).unwrap();
+        let missing: Vec<&Diagnostic> = p
+            .diagnostics
+            .iter()
+            .filter(|d| d.location == "config.Toolkit.NoSuchKey")
+            .collect();
+        assert_eq!(missing.len(), 1);
+
+        // A byte order mark is not shown; the lines stay where they were.
+        let kit = cache.join("psadt").join("4.1.8");
+        let config = kit.join("Config").join("config.psd1");
+        let plain = std::fs::read_to_string(&config).unwrap();
+        let shown = preview(&settings, Some(&company), &dir, &project, &env)
+            .unwrap()
+            .files[1]
+            .text
+            .clone();
+        std::fs::write(&config, format!("\u{feff}{plain}")).unwrap();
+        let p = preview(&settings, Some(&company), &dir, &project, &env).unwrap();
+        assert_eq!(p.files[1].text, shown);
+        assert_eq!(
+            line(&p.files[1], "config.Toolkit.LogPath"),
+            ["        LogPath = 'C:\\Logs'"]
+        );
+        // A data file that cannot be read is left out; the rest of the preview stays.
+        std::fs::write(kit.join("Strings").join("strings.psd1"), [0xff, 0xfe, 0x00]).unwrap();
+        let p = preview(&settings, Some(&company), &dir, &project, &env).unwrap();
+        assert!(p.script.is_some());
+        assert_eq!(roles(&p), ["detect", "config", "readme"]);
+        // Without a company there are no templates to look in.
+        let mut templated = project.clone();
+        templated.template = Some("contoso".into());
+        write(
+            &dir.join(".adtwrap")
+                .join("templates")
+                .join("contoso")
+                .join("Config")
+                .join("config.psd1"),
+            "@{}",
+        );
+        let p = preview(&settings, None, &dir, &templated, &env).unwrap();
+        assert_eq!(p.files[1].text, shown);
+        std::fs::write(&config, &plain).unwrap();
+        std::fs::write(
+            kit.join("Strings").join("strings.psd1"),
+            "@{\r\n    CloseAppsPrompt = @{\r\n        CustomMessage = ''\r\n    }\r\n}\r\n",
+        )
+        .unwrap();
+
+        settings.features.workspaceone = true;
+        let p = preview(&settings, Some(&company), &dir, &project, &env).unwrap();
+        assert_eq!(
+            roles(&p),
+            ["detect", "detect-ws1", "config", "strings", "readme"]
+        );
+        assert_eq!(p.files[1].name, "Detect-7-Zip-WS1.ps1");
+        assert_eq!(
+            format!("\u{feff}{}", p.files[1].text),
+            adtwrap_gen::detect::render_with(
+                &project,
+                &env.generator,
+                adtwrap_gen::detect::Style::ExitCode
+            )
+        );
+        assert!(
+            p.files[4].text.contains("Detect-7-Zip-WS1.ps1"),
+            "the document names the Workspace ONE script"
+        );
     }
 }

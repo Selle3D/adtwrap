@@ -161,28 +161,17 @@ fn tagged(tag: &str, text: impl Into<String>) -> Line {
 /// One span per run of adjacent lines with the same key. A line whose text holds a line
 /// break (a value with one in it) counts as the lines it makes.
 fn field_spans(lines: &[Line]) -> Vec<FieldSpan> {
-    let mut out: Vec<FieldSpan> = Vec::new();
-    let mut last: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    let mut out = crate::tagged::Spans::default();
     let mut n = 1;
     for l in lines {
         let start = n;
         let end = n + l.text.matches('\n').count();
         for key in &l.fields {
-            match last.get(key.as_str()) {
-                Some(&i) if out[i].end + 1 >= start => out[i].end = end,
-                _ => {
-                    last.insert(key, out.len());
-                    out.push(FieldSpan {
-                        key: key.clone(),
-                        start,
-                        end,
-                    });
-                }
-            }
+            out.add(key, start, end);
         }
         n = end + 1;
     }
-    out
+    out.into_vec()
 }
 
 /// From the line `start` matches to the next line that is exactly `}` at column 0.
@@ -1041,44 +1030,7 @@ mod tests {
         );
     }
 
-    /// The new lines that differ from `old`, 1-based. Lines only removed are left out:
-    /// there is no new line to mark.
-    fn changed(old: &str, new: &str) -> Vec<usize> {
-        let a: Vec<&str> = old.lines().collect();
-        let b: Vec<&str> = new.lines().collect();
-        let pre = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
-        let suf = a[pre..]
-            .iter()
-            .rev()
-            .zip(b[pre..].iter().rev())
-            .take_while(|(x, y)| x == y)
-            .count();
-        let (a, b) = (&a[pre..a.len() - suf], &b[pre..b.len() - suf]);
-        let (n, m) = (a.len(), b.len());
-        let mut lcs = vec![vec![0usize; m + 1]; n + 1];
-        for i in (0..n).rev() {
-            for j in (0..m).rev() {
-                lcs[i][j] = if a[i] == b[j] {
-                    lcs[i + 1][j + 1] + 1
-                } else {
-                    lcs[i + 1][j].max(lcs[i][j + 1])
-                };
-            }
-        }
-        let (mut i, mut j, mut out) = (0, 0, Vec::new());
-        while j < m {
-            if i < n && a[i] == b[j] {
-                i += 1;
-                j += 1;
-            } else if i < n && lcs[i + 1][j] >= lcs[i][j + 1] {
-                i += 1;
-            } else {
-                out.push(pre + j + 1);
-                j += 1;
-            }
-        }
-        out
-    }
+    use crate::tagged::changed_lines as changed;
 
     /// A change to one field of a package.
     type Edit = fn(&mut Project);

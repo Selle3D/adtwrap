@@ -192,6 +192,43 @@ pub struct Preview {
     pub diagnostics: Vec<Diagnostic>,
     pub psadt_version: String,
     pub template: String,
+    /// The other files a build writes: detection scripts, config.psd1, strings,
+    /// README-DEPLOY.md.
+    #[serde(default)]
+    pub files: Vec<PreviewFile>,
+}
+
+/// One of [`Preview::files`].
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct PreviewFile {
+    /// `detect`, `detect-ws1`, `config`, `strings` or `readme`; see `files.rs`.
+    pub role: String,
+    pub name: String,
+    pub text: String,
+    #[serde(default)]
+    pub fields: Vec<FieldSpan>,
+}
+
+impl Preview {
+    /// The text and field spans of the file in `role`, the script included.
+    pub fn file(&self, role: &str) -> Option<(&str, &[FieldSpan])> {
+        if role == crate::files::SCRIPT {
+            return self
+                .script
+                .as_ref()
+                .map(|s| (s.text.as_str(), s.fields.as_slice()));
+        }
+        self.files
+            .iter()
+            .find(|f| f.role == role)
+            .map(|f| (f.text.as_str(), f.fields.as_slice()))
+    }
+
+    /// Whether the preview has the file in `role`. The script tab is always there, with
+    /// the reason when there is no script.
+    pub fn has(&self, role: &str) -> bool {
+        role == crate::files::SCRIPT || self.files.iter().any(|f| f.role == role)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]

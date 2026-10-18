@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use adtwrap_core::{ProjectDir, is_housekeeping};
 use adtwrap_gen::docs::{self, DocsInfo};
-use adtwrap_gen::{ScriptOptions, psd1};
+use adtwrap_gen::{FieldSpan, ScriptOptions, psd1};
 use adtwrap_psadt::{Source, Toolkit};
 use adtwrap_types::{DeploymentKind, Diagnostic, ParamValue, Project};
 use adtwrap_workspace::package::{CHANGELOG, NOTES};
@@ -312,29 +312,16 @@ pub fn build(
     }
 
     // 8. Documentation.
-    let features: Features = settings.features;
-    let info = DocsInfo {
-        package_name: package_name.clone(),
-        date: env.date.clone(),
-        packager: env.user.clone(),
-        machine: env.machine.clone(),
-        generator: env.generator.clone(),
-        psadt_version: toolkit.version.clone(),
-        psadt_source: toolkit.source.clone(),
-        template: template_name.clone(),
-        intune: features.intune,
-        sccm: features.sccm,
-        workspaceone: features.workspaceone,
-        content_share: company.config.sccm.content_share.clone(),
-        intunewin: format!("{package_name}.intunewin"),
-        workspaceone_zip: ws1_zip,
-        workspaceone_detect: ws1_detect,
-        detect_script: detect_name.clone(),
-        log_path: config_value(company, project, "Toolkit", "LogPath")
-            .unwrap_or_else(|| r"C:\Windows\Logs\Software".into()),
-        warnings: warnings.clone(),
-        tests: read_tests(&package),
-    };
+    let info = docs_info(
+        settings,
+        company,
+        project,
+        Some(&package),
+        env,
+        (&toolkit.version, &toolkit.source),
+        &template_name,
+        warnings.clone(),
+    );
     let docs_dir = package.documentation();
     std::fs::create_dir_all(&docs_dir).map_err(io(&docs_dir))?;
     // What the report needs, so a test run can refresh it without a new build.
@@ -502,6 +489,45 @@ fn overlay_template(name: &str, dir: &Path, toolkit: &Toolkit, release: &Path) -
     Ok(())
 }
 
+/// What the documents say about a build of `project`. `psadt` is the toolkit's version
+/// and where it came from; `package` gives the recorded test runs.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn docs_info(
+    settings: &Settings,
+    company: &Company,
+    project: &Project,
+    package: Option<&PackagePath>,
+    env: &Env,
+    psadt: (&str, &str),
+    template: &str,
+    warnings: Vec<String>,
+) -> DocsInfo {
+    let features: Features = settings.features;
+    let package_name = adtwrap_gen::package_name(&settings.package_pattern, &project.app);
+    DocsInfo {
+        package_name: package_name.clone(),
+        date: env.date.clone(),
+        packager: env.user.clone(),
+        machine: env.machine.clone(),
+        generator: env.generator.clone(),
+        psadt_version: psadt.0.to_string(),
+        psadt_source: psadt.1.to_string(),
+        template: template.to_string(),
+        intune: features.intune,
+        sccm: features.sccm,
+        workspaceone: features.workspaceone,
+        content_share: company.config.sccm.content_share.clone(),
+        intunewin: format!("{package_name}.intunewin"),
+        workspaceone_zip: format!("{package_name}.zip"),
+        workspaceone_detect: ws1_detect_script_name(project),
+        detect_script: detect_script_name(project),
+        log_path: config_value(company, project, "Toolkit", "LogPath")
+            .unwrap_or_else(|| r"C:\Windows\Logs\Software".into()),
+        warnings,
+        tests: package.map(read_tests).unwrap_or_default(),
+    }
+}
+
 /// `Detect-<name>.ps1` in `Release\Detection`.
 pub(crate) fn detect_script_name(project: &Project) -> String {
     format!(
@@ -556,35 +582,69 @@ pub(crate) fn config_value(
         })
 }
 
-/// Writes company defaults, branding and the project's `[config]` into `config.psd1`.
-fn patch_config(
+/// One value a build writes into `config.psd1`.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ConfigValue {
+    pub section: String,
+    pub key: String,
+    /// As written after `=`; may hold line breaks.
+    pub literal: String,
+    /// Where the value comes from, for the warning when the key is missing.
+    pub origin: &'static str,
+    /// The project field it comes from (`config.Toolkit.LogPath`, `app.icon`); `None`
+    /// for company settings.
+    pub field: Option<String>,
+    /// A branding image to copy into `Release\PSADT\Assets` under this name.
+    pub asset: Option<(PathBuf, String)>,
+}
+
+/// What a build writes into `config.psd1`: company defaults, branding and the project's
+/// `[config]`, in the order it writes them (a later value of the same key wins). Nothing
+/// is copied or written; the files are only looked at.
+pub(crate) fn config_values(
     company: &Company,
     project: &Project,
     project_root: &Path,
-    release: &Path,
     diags: &mut Vec<Diagnostic>,
-) -> Result<usize> {
-    let path = release.join("Config").join("config.psd1");
-    let mut text = std::fs::read_to_string(&path).map_err(io(&path))?;
-    let mut values: Vec<(String, String, String, String)> = Vec::new(); // section, key, literal, origin
+) -> Vec<ConfigValue> {
+    let mut values: Vec<ConfigValue> = Vec::new();
+    let mut push = |section: &str,
+                    key: &str,
+                    literal: String,
+                    origin: &'static str,
+                    field: Option<String>,
+                    asset: Option<(PathBuf, String)>| {
+        values.push(ConfigValue {
+            section: section.into(),
+            key: key.into(),
+            literal,
+            origin,
+            field,
+            asset,
+        });
+    };
 
     if let Some(name) = &company.config.company_name {
-        values.push((
-            "Toolkit".into(),
-            "CompanyName".into(),
+        push(
+            "Toolkit",
+            "CompanyName",
             psd1::literal(&ParamValue::from(name.as_str())),
-            "company".into(),
-        ));
+            "company",
+            None,
+            None,
+        );
     }
     if let Some(accent) = &company.config.branding.accent_color {
         let hex = accent.trim_start_matches('#');
         if hex.len() == 6 && hex.chars().all(|c| c.is_ascii_hexdigit()) {
-            values.push((
-                "UI".into(),
-                "FluentAccentColor".into(),
+            push(
+                "UI",
+                "FluentAccentColor",
                 format!("0xFF{}", hex.to_ascii_uppercase()),
-                "company".into(),
-            ));
+                "company",
+                None,
+                None,
+            );
         } else {
             diags.push(Diagnostic::warning(
                 "company.branding.accent_color",
@@ -594,29 +654,23 @@ fn patch_config(
     }
 
     // Branding images: the company's, else the application's own icon for the logo.
-    let assets = release.join("Assets");
-    let image = |key: &str,
-                 src: Option<PathBuf>,
-                 origin: &str,
-                 values: &mut Vec<(String, String, String, String)>|
-     -> Result<()> {
+    let mut image = |key: &str, src: Option<PathBuf>, origin: &'static str, from_app: bool| {
         let Some(src) = src.filter(|p| p.is_file()) else {
-            return Ok(());
+            return;
         };
         let name = src
             .file_name()
             .expect("a file")
             .to_string_lossy()
             .into_owned();
-        std::fs::create_dir_all(&assets).map_err(io(&assets))?;
-        std::fs::copy(&src, assets.join(&name)).map_err(io(&src))?;
-        values.push((
-            "Assets".into(),
-            key.into(),
+        push(
+            "Assets",
+            key,
             psd1::literal(&ParamValue::from(format!("..\\Assets\\{name}"))),
-            origin.into(),
-        ));
-        Ok(())
+            origin,
+            from_app.then(|| "app.icon".to_string()),
+            Some((src, name)),
+        );
     };
     let b = &company.config.branding;
     let app_icon = project
@@ -638,8 +692,8 @@ fn patch_config(
         } else {
             "company"
         },
-        &mut values,
-    )?;
+        from_app,
+    );
     let dark = b
         .icon_dark
         .as_ref()
@@ -656,14 +710,14 @@ fn patch_config(
             }
         }),
         "company",
-        &mut values,
-    )?;
+        dark_from_app,
+    );
     image(
         "Banner",
         b.banner.as_ref().and_then(|i| company.asset(i)),
         "company",
-        &mut values,
-    )?;
+        false,
+    );
 
     for (origin, table) in [
         ("company", &company.config.config),
@@ -671,29 +725,115 @@ fn patch_config(
     ] {
         for (section, keys) in table {
             for (key, value) in keys {
-                values.push((
-                    section.clone(),
-                    key.clone(),
+                push(
+                    section,
+                    key,
                     psd1::literal(value),
-                    origin.into(),
-                ));
+                    origin,
+                    (origin == "project").then(|| format!("config.{section}.{key}")),
+                    None,
+                );
             }
         }
     }
+    values
+}
 
+/// Writes `values` into the text of `config.psd1`. Returns how many were written, and
+/// the lines the project's fields ended up on. A key the file does not have is warned
+/// about.
+pub(crate) fn apply_config(
+    text: &mut String,
+    values: &[ConfigValue],
+    diags: &mut Vec<Diagnostic>,
+) -> (usize, Vec<FieldSpan>) {
     let mut n = 0;
-    for (section, key, literal, origin) in values {
-        if psd1::set(&mut text, &section, &key, &literal) {
+    // The last value written to a key, and the fields that wrote it.
+    let mut written: Vec<(&str, &str, &str, Vec<&str>)> = Vec::new();
+    for v in values {
+        if psd1::set(text, &v.section, &v.key, &v.literal) {
             n += 1;
+            let field = v.field.as_deref();
+            match written
+                .iter_mut()
+                .find(|(s, k, _, _)| *s == v.section && *k == v.key)
+            {
+                // The later value wins, and so do the fields it comes from.
+                Some(w) => {
+                    w.2 = &v.literal;
+                    w.3 = field.into_iter().collect();
+                }
+                None => written.push((&v.section, &v.key, &v.literal, field.into_iter().collect())),
+            }
         } else {
             diags.push(Diagnostic::warning(
-                format!("config.{section}.{key}"),
-                format!("config.psd1 has no {section}.{key}; the {origin} value was not written"),
+                format!("config.{}.{}", v.section, v.key),
+                format!(
+                    "config.psd1 has no {}.{}; the {} value was not written",
+                    v.section, v.key, v.origin
+                ),
             ));
         }
     }
+    // Where the values are now: a value over several lines moves the ones below it.
+    let mut spans = Vec::new();
+    for (section, key, literal, fields) in written {
+        let Some(at) = psd1::find(text, section, key) else {
+            continue;
+        };
+        let start = at + 1;
+        let end = start + literal.matches('\n').count();
+        for field in fields {
+            spans.push(FieldSpan {
+                key: field.to_string(),
+                start,
+                end,
+            });
+        }
+    }
+    (n, spans)
+}
+
+/// Writes company defaults, branding and the project's `[config]` into `config.psd1`,
+/// and copies the branding images next to it.
+fn patch_config(
+    company: &Company,
+    project: &Project,
+    project_root: &Path,
+    release: &Path,
+    diags: &mut Vec<Diagnostic>,
+) -> Result<usize> {
+    let path = release.join("Config").join("config.psd1");
+    let mut text = std::fs::read_to_string(&path).map_err(io(&path))?;
+    let values = config_values(company, project, project_root, diags);
+    let assets = release.join("Assets");
+    for (src, name) in values.iter().filter_map(|v| v.asset.as_ref()) {
+        std::fs::create_dir_all(&assets).map_err(io(&assets))?;
+        std::fs::copy(src, assets.join(name)).map_err(io(src))?;
+    }
+    let (n, _) = apply_config(&mut text, &values, diags);
     write_text(&path, &text)?;
     Ok(n)
+}
+
+/// The strings file with the welcome dialog's custom message as a build writes it, and the
+/// line it is on. The template's line is named even when there is no message.
+pub(crate) fn strings_text(text: &mut String, message: Option<&str>) -> Vec<FieldSpan> {
+    let mut lines = 0;
+    if let Some(message) = message.filter(|m| !m.is_empty()) {
+        let literal = psd1::literal(&ParamValue::from(message));
+        if psd1::set(text, "CloseAppsPrompt", "CustomMessage", &literal) {
+            lines = literal.matches('\n').count();
+        }
+    }
+    psd1::find(text, "CloseAppsPrompt", "CustomMessage")
+        .map(|at| FieldSpan {
+            key: "behaviour.custom_message".into(),
+            start: at + 1,
+            end: at + 1 + lines,
+        })
+        .into_iter()
+        .collect()
 }
 
 /// The welcome dialog's custom message, in every strings file that has the key.
@@ -858,5 +998,155 @@ mod tests {
             assert_eq!(read("Invoke-AppDeployToolkit.exe"), "launcher");
             assert_eq!(read("Invoke-AppDeployToolkit.ps1"), "skeleton");
         }
+    }
+
+    const CONFIG: &str = "@{\r\n    Assets = @{\r\n        Logo = '..\\Assets\\AppIcon.png'\r\n        LogoDark = '..\\Assets\\AppIcon.png'\r\n        Banner = '..\\Assets\\Banner.Classic.png'\r\n    }\r\n    Toolkit = @{\r\n        CompanyName = 'PSAppDeployToolkit'\r\n        LogPath = '$envWinDir\\Logs\\Software'\r\n    }\r\n    UI = @{\r\n        FluentAccentColor = $null\r\n        DialogStyle = 'Fluent'\r\n    }\r\n}\r\n";
+
+    /// A company with a name, an accent and a banner, and a project with its own icon and
+    /// `[config]`, one value over two lines.
+    fn branded() -> (tempfile::TempDir, Company, Project, PathBuf) {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("company");
+        write(&root.join(r".adtwrap\branding\banner.png"), "banner");
+        let mut company = Company {
+            name: "Contoso".into(),
+            root,
+            config: Default::default(),
+        };
+        company.config.company_name = Some("Contoso IT".into());
+        company.config.branding.accent_color = Some("#0b5cad".into());
+        company.config.branding.banner = Some(r"branding\banner.png".into());
+        company
+            .config
+            .config
+            .entry("UI".into())
+            .or_default()
+            .insert("DialogStyle".into(), "Classic".into());
+        let project_root = tmp.path().join("project");
+        write(&project_root.join(r"Assets\AppIcon.png"), "icon");
+        let mut project = Project::new(adtwrap_types::App::new("V", "N", "1"));
+        project.app.icon = Some("Assets/AppIcon.png".into());
+        let config = project.config.entry("Toolkit".into()).or_default();
+        config.insert("LogPath".into(), "C:\\Logs\r\nSecond".into());
+        config.insert("NoSuchKey".into(), true.into());
+        project
+            .config
+            .entry("UI".into())
+            .or_default()
+            .insert("DialogStyle".into(), "Fluent".into());
+        (tmp, company, project, project_root)
+    }
+
+    #[test]
+    fn config_values_are_what_the_build_writes() {
+        let (tmp, company, project, project_root) = branded();
+        let release = tmp.path().join("release");
+        write(&release.join(r"Config\config.psd1"), CONFIG);
+
+        let mut seen = Vec::new();
+        let values = config_values(&company, &project, &project_root, &mut seen);
+        assert!(
+            !release.join("Assets").exists(),
+            "working out the values copies nothing"
+        );
+        let mut text = CONFIG.to_string();
+        let (n, fields) = apply_config(&mut text, &values, &mut seen);
+
+        let mut diags = Vec::new();
+        let written =
+            patch_config(&company, &project, &project_root, &release, &mut diags).unwrap();
+        let built = std::fs::read_to_string(release.join(r"Config\config.psd1")).unwrap();
+        assert_eq!(built, text);
+        assert_eq!(written, n);
+        assert_eq!(diags, seen);
+        assert_eq!(
+            std::fs::read_to_string(release.join(r"Assets\AppIcon.png")).unwrap(),
+            "icon"
+        );
+        assert_eq!(
+            std::fs::read_to_string(release.join(r"Assets\banner.png")).unwrap(),
+            "banner"
+        );
+        assert_eq!(
+            built,
+            "@{\r\n    Assets = @{\r\n        Logo = '..\\Assets\\AppIcon.png'\r\n        LogoDark = '..\\Assets\\AppIcon.png'\r\n        Banner = '..\\Assets\\banner.png'\r\n    }\r\n    Toolkit = @{\r\n        CompanyName = 'Contoso IT'\r\n        LogPath = 'C:\\Logs\r\nSecond'\r\n    }\r\n    UI = @{\r\n        FluentAccentColor = 0xFF0B5CAD\r\n        DialogStyle = 'Fluent'\r\n    }\r\n}\r\n"
+        );
+        assert_eq!(n, 8);
+        assert_eq!(
+            diags
+                .iter()
+                .map(|d| d.location.as_str())
+                .collect::<Vec<_>>(),
+            ["config.Toolkit.NoSuchKey"]
+        );
+
+        // The project's fields name their lines; company values name none.
+        let lines: Vec<&str> = built.lines().collect();
+        let of = |key: &str| -> Vec<&str> {
+            fields
+                .iter()
+                .filter(|f| f.key == key)
+                .flat_map(|f| lines[f.start - 1..f.end].iter().copied())
+                .collect()
+        };
+        assert_eq!(
+            of("app.icon"),
+            [
+                "        Logo = '..\\Assets\\AppIcon.png'",
+                "        LogoDark = '..\\Assets\\AppIcon.png'"
+            ]
+        );
+        assert_eq!(
+            of("config.Toolkit.LogPath"),
+            ["        LogPath = 'C:\\Logs", "Second'"]
+        );
+        assert_eq!(
+            of("config.UI.DialogStyle"),
+            ["        DialogStyle = 'Fluent'"]
+        );
+        assert!(of("config.Toolkit.NoSuchKey").is_empty());
+        assert_eq!(fields.len(), 4);
+    }
+
+    #[test]
+    fn a_value_written_over_takes_the_line_from_the_field_before() {
+        let (_tmp, mut company, project, project_root) = branded();
+        // The company's [config] sets the logo after the application icon did.
+        company
+            .config
+            .config
+            .entry("Assets".into())
+            .or_default()
+            .insert("Logo".into(), "..\\Assets\\Company.png".into());
+        let mut diags = Vec::new();
+        let values = config_values(&company, &project, &project_root, &mut diags);
+        let mut text = CONFIG.to_string();
+        let (_, fields) = apply_config(&mut text, &values, &mut diags);
+        assert!(text.contains("        Logo = '..\\Assets\\Company.png'\r\n"));
+        let icon: Vec<usize> = fields
+            .iter()
+            .filter(|f| f.key == "app.icon")
+            .map(|f| f.start)
+            .collect();
+        // LogoDark (line 4) still comes from the icon; Logo (line 3) no longer does.
+        assert_eq!(icon, [4]);
+    }
+
+    #[test]
+    fn the_strings_line_is_named_with_or_without_a_message() {
+        let src = "@{\r\n    CloseAppsPrompt = @{\r\n        Fluent = @{\r\n            CustomMessage = 'inner'\r\n        }\r\n        CustomMessage = ''\r\n    }\r\n}\r\n";
+        let span = |start, end| {
+            vec![FieldSpan {
+                key: "behaviour.custom_message".into(),
+                start,
+                end,
+            }]
+        };
+        let mut t = src.to_string();
+        assert_eq!(strings_text(&mut t, None), span(6, 6));
+        assert_eq!(t, src);
+        assert_eq!(strings_text(&mut t, Some("")), span(6, 6));
+        assert_eq!(strings_text(&mut t, Some("Save\nfirst")), span(6, 7));
+        assert!(t.contains("        CustomMessage = 'Save\nfirst'\r\n"));
     }
 }

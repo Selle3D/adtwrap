@@ -10,11 +10,8 @@ use serde_json::json;
 
 use crate::api;
 use crate::dto::*;
+use crate::files;
 use crate::linediff::{self, Hunk};
-
-/// The file the script pane shows. Later the preview carries more files, and a flash
-/// names the one it belongs to.
-pub const SCRIPT_FILE: &str = "Invoke-AppDeployToolkit.ps1";
 
 /// How long a changed line stays marked in the script pane; the CSS fade takes 2 s.
 const FLASH_MS: u64 = 2200;
@@ -35,21 +32,29 @@ pub enum Refresh {
     Open,
 }
 
-/// What the script pane marks after a refresh. Set right before the preview so the
+/// What the preview pane marks after a refresh. Set right before the preview so the
 /// render and the mark land together; cleared after [`FLASH_MS`].
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Flash {
     pub generation: u64,
-    /// The file the lines are in.
-    pub file: String,
-    pub hunks: Vec<Hunk>,
+    /// The changed lines of each file that has any, by role (`script`, `detect`, ...).
+    /// Line numbers count lines of that file only.
+    pub files: Vec<(String, Vec<Hunk>)>,
     /// The template changed: the pane says so instead of marking every line.
     pub template_changed: bool,
 }
 
 impl Flash {
     pub fn is_empty(&self) -> bool {
-        self.hunks.is_empty() && !self.template_changed
+        self.files.is_empty() && !self.template_changed
+    }
+
+    /// The marks in the file `role`.
+    pub fn hunks(&self, role: &str) -> &[Hunk] {
+        self.files
+            .iter()
+            .find(|(r, _)| r == role)
+            .map_or(&[], |(_, h)| h.as_slice())
     }
 }
 
@@ -153,6 +158,9 @@ pub struct Ctx {
     pub open: RwSignal<Option<OpenView>>,
     pub project: RwSignal<Option<Project>>,
     pub preview: RwSignal<Option<Preview>>,
+    /// The file the preview pane shows, by role (`files::SCRIPT`, ...). Read it through
+    /// [`Ctx::shown`]: a file the preview no longer has falls back to the script.
+    pub shown_file: RwSignal<String>,
     pub step: RwSignal<Step>,
     pub span: RwSignal<Option<String>>,
     pub save: RwSignal<Save>,
@@ -207,6 +215,7 @@ impl Ctx {
             open: RwSignal::new(None),
             project: RwSignal::new(None),
             preview: RwSignal::new(None),
+            shown_file: RwSignal::new(files::SCRIPT.to_string()),
             step: RwSignal::new(Step::General),
             span: RwSignal::new(None),
             save: RwSignal::new(Save::Saved),
@@ -245,6 +254,24 @@ impl Ctx {
         self.info
             .with(|i| i.as_ref().map(|i| i.settings.features))
             .unwrap_or_default()
+    }
+
+    /// The role of the file the preview pane shows.
+    pub fn shown(&self) -> String {
+        let role = self.shown_file.get();
+        let there = self
+            .preview
+            .with(|p| p.as_ref().is_some_and(|p| p.has(&role)));
+        if there {
+            role
+        } else {
+            files::SCRIPT.to_string()
+        }
+    }
+
+    /// [`Ctx::shown`] without tracking.
+    pub fn shown_untracked(&self) -> String {
+        untrack(|| self.shown())
     }
 
     pub fn read_only(&self) -> bool {
@@ -452,12 +479,18 @@ impl Ctx {
             // An answer for a package that is no longer open is dropped.
             Ok(_) if self.project_dir().as_deref() != Some(dir.as_str()) => {}
             Ok(p) => {
-                let flash = self
+                let Some(shown) = self.shown_file.try_get_untracked() else {
+                    return;
+                };
+                let (flash, show) = self
                     .preview
-                    .try_with_untracked(|old| flash_for(&why, old.as_ref(), &p))
+                    .try_with_untracked(|old| flash_for(&why, old.as_ref(), &p, &shown))
                     .unwrap_or_default();
                 self.show_flash(flash);
                 self.preview.try_set(Some(p));
+                if let Some(role) = show {
+                    self.shown_file.try_set(role.to_string());
+                }
             }
             Err(e) => self.say(e),
         }
@@ -581,6 +614,7 @@ impl Ctx {
                     crate::editor::set_files(&o.files);
                     self.open.set(Some(o));
                     self.preview.set(None);
+                    self.shown_file.set(files::SCRIPT.to_string());
                     self.save.set(Save::Saved);
                     self.notes_state.set("saved");
                     self.test_info.set(None);
@@ -710,51 +744,74 @@ impl Ctx {
     }
 }
 
-/// What to mark when `new` replaces the preview `old` on screen.
-fn flash_for(why: &Refresh, old: Option<&Preview>, new: &Preview) -> Flash {
+/// What to mark when `new` replaces the preview `old` on screen, where the pane shows the
+/// file `shown`; and the file to show instead, when the change is in another one.
+fn flash_for(
+    why: &Refresh,
+    old: Option<&Preview>,
+    new: &Preview,
+    shown: &str,
+) -> (Flash, Option<&'static str>) {
     let keys: &[String] = match why {
-        Refresh::Open => return Flash::default(),
+        Refresh::Open => return Default::default(),
         Refresh::Edit(keys) => keys,
         Refresh::External => &[],
     };
     let Some(old) = old else {
-        return Flash::default();
+        return Default::default();
     };
-    let (Some(before), Some(after)) = (
-        old.script.as_ref().map(|s| s.text.as_str()),
-        new.script.as_ref().map(|s| s.text.as_str()),
-    ) else {
-        return Flash::default();
-    };
-    let file = SCRIPT_FILE.to_string();
-    if old.template != new.template || (keys.iter().any(|k| k == "template") && before != after) {
-        return Flash {
-            file,
-            template_changed: true,
-            ..Flash::default()
-        };
+    let shown = if old.has(shown) { shown } else { files::SCRIPT };
+    let script = |p: &Preview| p.script.as_ref().map(|s| s.text.clone());
+    if old.template != new.template
+        || (keys.iter().any(|k| k == "template") && script(old) != script(new))
+    {
+        return (
+            Flash {
+                template_changed: true,
+                ..Flash::default()
+            },
+            None,
+        );
     }
+    // Each file against its own old text, with its own spans: line numbers never cross
+    // from one file to another. A file that just appeared has nothing to compare with.
+    let mut marked = Vec::new();
+    for role in files::ORDER {
+        if let (Some((before, _)), Some((after, spans))) = (old.file(role), new.file(role)) {
+            let hunks = marks(keys, before, after, spans);
+            if !hunks.is_empty() {
+                marked.push((role.to_string(), hunks));
+            }
+        }
+    }
+    let hit: Vec<&str> = marked.iter().map(|(r, _)| r.as_str()).collect();
+    let show = files::choose(shown, keys, &hit);
+    (
+        Flash {
+            files: marked,
+            ..Flash::default()
+        },
+        show,
+    )
+}
+
+/// The lines to mark in one file after an edit of `keys` (none: an outside change).
+fn marks(keys: &[String], before: &str, after: &str, spans: &[FieldSpan]) -> Vec<Hunk> {
     // A span of an edited field wins over the diff; see `linediff::by_field`.
     let diff = linediff::diff(before, after);
-    let spans: Vec<(&str, usize, usize)> = new
-        .script
+    let spans: Vec<(&str, usize, usize)> = spans
         .iter()
-        .flat_map(|s| &s.fields)
         .map(|f| (f.key.as_str(), f.start, f.end))
         .collect();
     let Some(hunks) = linediff::by_field(keys, &spans, diff.as_deref()).or(diff) else {
-        return Flash::default();
+        return Vec::new();
     };
     let changed: usize = hunks.iter().map(Hunk::new_lines).sum();
     let total = after.lines().count();
     if changed > FLASH_MAX_LINES || changed * 2 > total {
-        return Flash::default();
+        return Vec::new();
     }
-    Flash {
-        file,
-        hunks,
-        ..Flash::default()
-    }
+    hunks
 }
 
 pub fn apply_theme(theme: &str) {
@@ -783,4 +840,116 @@ pub fn days_ago(days: u32) -> String {
         d.get_month() + 1,
         d.get_date()
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn span(key: &str, start: usize, end: usize) -> FieldSpan {
+        FieldSpan {
+            key: key.into(),
+            start,
+            end,
+        }
+    }
+
+    fn file(role: &str, text: &str, fields: Vec<FieldSpan>) -> PreviewFile {
+        PreviewFile {
+            role: role.into(),
+            name: format!("{role}.ps1"),
+            text: text.into(),
+            fields,
+        }
+    }
+
+    /// A script of 20 lines with the vendor on line 3, and a detection script of 12 with
+    /// rule 0's key on line 9.
+    fn preview(vendor: &str, key: &str) -> Preview {
+        let mut script: Vec<String> = (1..=20).map(|n| format!("script {n}")).collect();
+        script[2] = format!("$vendor = '{vendor}'");
+        let mut detect: Vec<String> = (1..=12).map(|n| format!("detect {n}")).collect();
+        detect[0] = format!("# Detection for {vendor}");
+        detect[8] = format!("$path = '{key}'");
+        Preview {
+            script: Some(Script {
+                text: script.join("\n"),
+                spans: Vec::new(),
+                fields: vec![span("app.vendor", 3, 3)],
+            }),
+            note: None,
+            diagnostics: Vec::new(),
+            psadt_version: "4.1.8".into(),
+            template: "builtin".into(),
+            files: vec![
+                file(
+                    files::DETECT,
+                    &detect.join("\n"),
+                    vec![
+                        span("app.vendor", 1, 1),
+                        span("detection[0]", 7, 11),
+                        span("detection[0].key", 9, 9),
+                    ],
+                ),
+                file(files::README, "a\nb\nc\nd\ne", Vec::new()),
+            ],
+        }
+    }
+
+    fn edit(keys: &[&str]) -> Refresh {
+        Refresh::Edit(keys.iter().map(|k| k.to_string()).collect())
+    }
+
+    fn changed(start: usize, end: usize) -> Hunk {
+        Hunk {
+            new_start: start,
+            new_end: end,
+            deleted_only: false,
+        }
+    }
+
+    #[test]
+    fn each_file_is_marked_on_its_own_lines() {
+        let old = preview("Pavlov", "SOFTWARE");
+        // A rule: the detection script, on its own line 9, and the pane goes there.
+        let new = preview("Pavlov", "SOFTWARE/7-Zip");
+        let (flash, show) = flash_for(
+            &edit(&["detection[0].key"]),
+            Some(&old),
+            &new,
+            files::SCRIPT,
+        );
+        assert_eq!(flash.hunks(files::DETECT), [changed(9, 9)]);
+        assert!(flash.hunks(files::SCRIPT).is_empty());
+        assert_eq!(show, Some(files::DETECT));
+
+        // The vendor: line 3 of the script, line 1 of the detection script. The pane
+        // stays on the file it shows, as both are marked.
+        let new = preview("Igor Pavlov", "SOFTWARE");
+        let why = edit(&["app.vendor"]);
+        let (flash, show) = flash_for(&why, Some(&old), &new, files::DETECT);
+        assert_eq!(flash.hunks(files::SCRIPT), [changed(3, 3)]);
+        assert_eq!(flash.hunks(files::DETECT), [changed(1, 1)]);
+        assert_eq!(show, None);
+        // From the document, which it does not reach, to the script.
+        let (_, show) = flash_for(&why, Some(&old), &new, files::README);
+        assert_eq!(show, Some(files::SCRIPT));
+        // A file the preview no longer has is the script.
+        let (_, show) = flash_for(&why, Some(&old), &new, files::DETECT_WS1);
+        assert_eq!(show, None);
+
+        // An outside change is found by diffing every file.
+        let mut new = preview("Pavlov", "SOFTWARE");
+        new.files[1].text = "a\nb\nC\nd\ne".into();
+        let (flash, show) = flash_for(&Refresh::External, Some(&old), &new, files::SCRIPT);
+        assert_eq!(
+            flash.files,
+            [(files::README.to_string(), vec![changed(3, 3)])]
+        );
+        assert_eq!(show, Some(files::README));
+
+        // Opening marks nothing and moves nothing.
+        let (flash, show) = flash_for(&Refresh::Open, Some(&old), &new, files::DETECT);
+        assert!(flash.is_empty() && show.is_none());
+    }
 }
