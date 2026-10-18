@@ -12,6 +12,12 @@ Package `{{ package_name }}`, revision {{ app.revision }}, built {{ date }} by {
 
 Add `-DeployMode Silent` for a run without any dialogs.{% if deploy_mode != "Auto" %} This package defaults to `{{ deploy_mode }}`.{% endif %}
 
+{% if install_as == "user" %}
+The package installs for the signed-in user, in that user's context: deploy it as such (Intune install behaviour User, Configuration Manager Install for user).{% if require_admin %} It still requires administrator rights (`RequireAdmin`), so it fails with 60008 for a standard user; turn that off for a per-user package.{% endif %}
+{% else %}
+The package installs for the machine and runs as SYSTEM.
+{% endif %}
+
 ## Return codes
 
 | Code | Meaning | Action |
@@ -22,10 +28,10 @@ Add `-DeployMode Silent` for a run without any dialogs.{% if deploy_mode != "Aut
 {%- for c in app_reboot %}
 | {{ c }} | Restart required | Success, restart |
 {%- endfor %}
-| 1618 | Another installation is in progress | Retry |
-| 1602 | The user deferred the installation | Retry later |
-| 60001 | Toolkit error; read the log | Fail |
-| 60008 | The toolkit could not start | Fail |
+| 1618 | Another installation is in progress, or the welcome prompt timed out (`UI.DefaultExitCode`) | Retry |
+| 1602 | The user deferred the installation (`UI.DeferExitCode`) | Retry later |
+| 60001 | Unhandled error in the deployment script; read the log | Fail |
+| 60008 | The toolkit could not load or open its session | Fail |
 
 Codes 60000–68999 are reserved by PSAppDeployToolkit for toolkit outcomes, not application failures.
 
@@ -49,14 +55,18 @@ Configuration Manager console (try it with `-WhatIf` first). By hand:
 
 1. Copy `Release\PSADT` to the content source{% if content_share %} under `{{ content_share }}`{% endif %}.
 2. Create a deployment type of type Script installer with the command lines above.
-3. Run it as SYSTEM, whether or not a user is logged on. PSADT v4 shows its own dialogs; ServiceUI is not needed.
+{% if install_as == "user" %}
+3. Installation behaviour: Install for user, only when a user is logged on. The package installs in the signed-in user's context.
+{% else %}
+3. Installation behaviour: Install for system, whether or not a user is logged on. PSADT v4 shows its own dialogs; ServiceUI is not needed.
+{% endif %}
 4. Detection method: custom script, `Release\Detection\{{ detect_script }}` (PowerShell).
 5. Return codes: add the restart codes above as soft or hard reboot as listed.
 {% endif %}{% if intune %}
 ## Intune
 
 1. Upload `Release\Intune\{{ intunewin }}` as a Windows app (Win32).
-2. Install and uninstall commands: the command lines above. Install behaviour: System.
+2. Install and uninstall commands: the command lines above. Install behaviour: {% if install_as == "user" %}User{% else %}System{% endif %}.
 3. Detection rules: custom script `Release\Detection\{{ detect_script }}`.
 {%- if portal.information_url %}
 4. Information URL: {{ portal.information_url }}

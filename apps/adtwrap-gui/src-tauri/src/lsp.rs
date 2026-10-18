@@ -24,18 +24,45 @@ impl Lsp {
     }
 }
 
-/// The bundled PSES folder: next to the executable when installed, in the source tree in
-/// development.
+/// The bundled PSES folder: next to the executable when installed or unpacked from the
+/// portable zip. Debug builds also look in the source tree; release builds never do, since
+/// that path is baked in at compile time and need not exist (or be safe) on another machine.
 fn pses_dir(app: &AppHandle) -> Option<PathBuf> {
     let candidates = [
         app.path().resource_dir().ok().map(|d| d.join("pses")),
-        Some(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("pses")),
+        cfg!(debug_assertions).then(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("pses")),
     ];
-    candidates.into_iter().flatten().find(|d| {
-        d.join("PowerShellEditorServices")
-            .join("Start-EditorServices.ps1")
-            .is_file()
-    })
+    candidates
+        .into_iter()
+        .flatten()
+        .find(|d| entry_script(d).is_file())
+}
+
+fn entry_script(dir: &std::path::Path) -> PathBuf {
+    dir.join("PowerShellEditorServices")
+        .join("Start-EditorServices.ps1")
+}
+
+/// PSES runs with `-ExecutionPolicy Bypass`, so its entry script must carry Microsoft's
+/// valid Authenticode signature before it is started.
+fn check_signature(script: &std::path::Path) -> Result<(), String> {
+    match adtwrap_inspect::verify_signature(script) {
+        Some(sig) if sig.valid && sig.signer.as_deref() == Some("Microsoft Corporation") => Ok(()),
+        Some(sig) if sig.valid => Err(format!(
+            "{} is signed by {}, not Microsoft; PowerShell Editor Services was not started",
+            script.display(),
+            sig.signer.as_deref().unwrap_or("an unknown signer")
+        )),
+        Some(sig) => Err(format!(
+            "the signature of {} is not valid ({}); PowerShell Editor Services was not started",
+            script.display(),
+            sig.status
+        )),
+        None => Err(format!(
+            "{} is not signed; PowerShell Editor Services was not started",
+            script.display()
+        )),
+    }
 }
 
 fn quote(p: &std::path::Path) -> String {
@@ -54,14 +81,13 @@ pub fn lsp_start(app: AppHandle, lsp: tauri::State<'_, Lsp>) -> Result<bool, Str
     let Some(dir) = pses_dir(&app) else {
         return Ok(false);
     };
+    let entry = entry_script(&dir);
+    check_signature(&entry)?;
     let logs = std::env::temp_dir().join("adtwrap-pses");
     std::fs::create_dir_all(&logs).map_err(|e| e.to_string())?;
     let script = format!(
         "& {} -HostName 'adtwrap' -HostProfileId 'adtwrap' -HostVersion '{}' -BundledModulesPath {} -LogPath {} -SessionDetailsPath {} -FeatureFlags @() -AdditionalModules @() -Stdio -LogLevel Warning",
-        quote(
-            &dir.join("PowerShellEditorServices")
-                .join("Start-EditorServices.ps1")
-        ),
+        quote(&entry),
         env!("CARGO_PKG_VERSION"),
         quote(&dir),
         quote(&logs.join("pses.log")),

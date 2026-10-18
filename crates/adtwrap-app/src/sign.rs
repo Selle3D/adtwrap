@@ -1,7 +1,9 @@
 //! Authenticode signing of the scripts adtwrap writes, with the company's certificate.
 //!
-//! The toolkit's own files come signed by its authors; adtwrap signs what it generates:
-//! `Invoke-AppDeployToolkit.ps1` and the detection script. A certificate is found by
+//! The toolkit's own files come signed by its authors; adtwrap signs every other PowerShell
+//! file in the release whose signature is not valid: the script it generates, the config and
+//! strings it rewrites, what a template or the project adds, the detection script and
+//! `Publish-SCCM.ps1`. A certificate is found by
 //! thumbprint in the user's or the machine's store, or read from a PFX file whose password is
 //! kept in Windows Credential Manager. The password reaches PowerShell on standard input,
 //! never on a command line.
@@ -64,6 +66,38 @@ pub fn enabled(company: &Company) -> bool {
     company.config.signing.method != SigningMethod::None
 }
 
+/// The PowerShell files (`.ps1`, `.psm1`, `.psd1`) under `release` (`Release\PSADT`) that need
+/// signing: all but the verified toolkit module and those whose signature is already valid,
+/// such as a template's untouched copy of the toolkit's config.
+pub fn to_sign(release: &Path) -> Vec<PathBuf> {
+    select(release, |f| {
+        adtwrap_inspect::verify_signature(f).is_some_and(|s| s.valid)
+    })
+}
+
+fn select(release: &Path, valid: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = walkdir::WalkDir::new(release)
+        .into_iter()
+        .filter_map(std::result::Result::ok)
+        .filter(|e| e.file_type().is_file())
+        .map(walkdir::DirEntry::into_path)
+        .filter(|f| {
+            f.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+                ["ps1", "psm1", "psd1"]
+                    .iter()
+                    .any(|x| x.eq_ignore_ascii_case(e))
+            })
+        })
+        .filter(|f| {
+            f.strip_prefix(release)
+                .is_ok_and(|rel| !crate::build::is_verified_toolkit_file(rel))
+        })
+        .filter(|f| !valid(f))
+        .collect();
+    out.sort();
+    out
+}
+
 /// Signs `files` with the company's certificate.
 pub fn sign(company: &Company, files: &[PathBuf], log: Log<'_>) -> Result<()> {
     let s = &company.config.signing;
@@ -87,6 +121,11 @@ pub fn sign(company: &Company, files: &[PathBuf], log: Log<'_>) -> Result<()> {
         .filter(|t| !t.trim().is_empty())
     {
         cmd.env("ADTWRAP_SIGN_TIMESTAMP", ts.trim());
+    } else if s.method != SigningMethod::None {
+        log(
+            "warning: no timestamp server is set, so the signatures stop being valid when the \
+             certificate expires; set one under the company's code signing",
+        );
     }
     let password = match s.method {
         SigningMethod::None => return Ok(()),
@@ -175,6 +214,43 @@ mod tests {
         };
         c.config.signing.method = method;
         c
+    }
+
+    #[test]
+    fn signs_every_script_but_the_verified_toolkit_and_valid_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        let r = dir.path();
+        for f in [
+            "Invoke-AppDeployToolkit.ps1",
+            "Invoke-AppDeployToolkit.exe",
+            r"Config\config.psd1",
+            r"Config\untouched.psd1",
+            r"Strings\de\strings.psd1",
+            r"PSAppDeployToolkit\PSAppDeployToolkit.psm1",
+            r"PSAppDeployToolkit\PSAppDeployToolkit.psd1",
+            r"PSAppDeployToolkit.Extensions\PSAppDeployToolkit.Extensions.PSM1",
+            r"Files\setup.msi",
+            r"SupportFiles\Tweak.ps1",
+            "readme.txt",
+        ] {
+            let path = r.join(f);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, "x").unwrap();
+        }
+        let picked: Vec<String> = select(r, |f| f.ends_with("untouched.psd1"))
+            .iter()
+            .map(|f| f.strip_prefix(r).unwrap().display().to_string())
+            .collect();
+        assert_eq!(
+            picked,
+            [
+                r"Config\config.psd1",
+                "Invoke-AppDeployToolkit.ps1",
+                r"PSAppDeployToolkit.Extensions\PSAppDeployToolkit.Extensions.PSM1",
+                r"Strings\de\strings.psd1",
+                r"SupportFiles\Tweak.ps1",
+            ]
+        );
     }
 
     #[test]

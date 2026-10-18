@@ -30,6 +30,23 @@ pub enum Error {
     NoSetup(String, PathBuf),
     #[error("random numbers: {0}")]
     Random(String),
+    #[error(
+        "the package folder holds {0} GiB; adtwrap builds .intunewin files in memory and \
+         supports up to {1} GiB. Use IntuneWinAppUtil for larger packages"
+    )]
+    TooLarge(u64, u64),
+}
+
+/// The largest source folder [`pack`] takes. The package is built in memory, where the
+/// zipped and the encrypted copy are held at once.
+pub const MAX_SOURCE_GIB: u64 = 8;
+
+fn check_size(bytes: u64) -> Result<()> {
+    if bytes > MAX_SOURCE_GIB << 30 {
+        Err(Error::TooLarge(bytes.div_ceil(1 << 30), MAX_SOURCE_GIB))
+    } else {
+        Ok(())
+    }
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -67,6 +84,14 @@ pub fn pack(source: &Path, setup_file: &str, out: &Path) -> Result<Package> {
     if !source.join(setup_file).is_file() {
         return Err(Error::NoSetup(setup_file.into(), source.into()));
     }
+    let total: u64 = walkdir::WalkDir::new(source)
+        .into_iter()
+        .filter_map(std::result::Result::ok)
+        .filter_map(|e| e.metadata().ok())
+        .filter(std::fs::Metadata::is_file)
+        .map(|m| m.len())
+        .sum();
+    check_size(total)?;
     let inner = zip_folder(source)?;
     let mut random = [0u8; 80];
     getrandom::fill(&mut random).map_err(|e| Error::Random(e.to_string()))?;
@@ -87,7 +112,11 @@ pub fn pack(source: &Path, setup_file: &str, out: &Path) -> Result<Package> {
         SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
     z.add_directory("IntuneWinPackage/", stored)?;
     z.add_directory("IntuneWinPackage/Contents/", stored)?;
-    z.start_file("IntuneWinPackage/Contents/IntunePackage.intunewin", stored)?;
+    // Zip64 only when the content needs it (4 GiB and over), as the tool does.
+    z.start_file(
+        "IntuneWinPackage/Contents/IntunePackage.intunewin",
+        stored.large_file(content.len() as u64 >= u64::from(u32::MAX)),
+    )?;
     z.write_all(&content).map_err(io(out))?;
     z.add_directory("IntuneWinPackage/Metadata/", stored)?;
     z.start_file("IntuneWinPackage/Metadata/Detection.xml", deflated)?;
@@ -219,6 +248,18 @@ mod tests {
     use super::*;
     use cbc::cipher::BlockModeDecrypt;
     use std::io::Read;
+
+    #[test]
+    fn oversized_sources_are_refused_by_name() {
+        check_size(MAX_SOURCE_GIB << 30).unwrap();
+        let e = check_size((MAX_SOURCE_GIB << 30) + 1)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            e.contains("up to 8 GiB") && e.contains("holds 9 GiB"),
+            "{e}"
+        );
+    }
 
     #[test]
     fn base64_matches_reference() {

@@ -5,7 +5,7 @@
 //! deployment type that runs the toolkit and uses the package's detection script, and
 //! distributes the content. `-WhatIf` shows what it would do.
 
-use adtwrap_types::Project;
+use adtwrap_types::{DeployMode, Project};
 
 use crate::ps::{BOM, comment, quote};
 
@@ -41,6 +41,32 @@ pub fn render(p: &Project, info: &SccmInfo<'_>) -> String {
         )
     };
     let description = a.description.as_deref().unwrap_or_default();
+    let d = &p.deployment;
+    // Configuration Manager knows 0 and 1707 as success, 3010 and 1641 as restarts; the
+    // cmdlets cannot add others, so the script names them for the console.
+    let extra: Vec<String> = d
+        .success_exit_codes
+        .iter()
+        .filter(|c| ![0, 1707].contains(*c))
+        .map(|c| format!("{c} (success)"))
+        .chain(
+            d.reboot_exit_codes
+                .iter()
+                .filter(|c| ![3010, 1641].contains(*c))
+                .map(|c| format!("{c} (soft reboot)")),
+        )
+        .collect();
+    let return_codes = if extra.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "\n    Write-Warning {}",
+            quote(&format!(
+                "Add these return codes to the deployment type in the console: {}.",
+                extra.join(", ")
+            ))
+        )
+    };
     let script = format!(
         r#"<#
 .SYNOPSIS
@@ -91,9 +117,9 @@ try {{
             -Description {description} -LocalizedApplicationName {display} | Out-Null
         Add-CMScriptDeploymentType -ApplicationName $ApplicationName -DeploymentTypeName "$ApplicationName (PSADT)" `
             -ContentLocation $content `
-            -InstallCommand 'Invoke-AppDeployToolkit.exe -DeploymentType Install -DeployMode Silent' `
-            -UninstallCommand 'Invoke-AppDeployToolkit.exe -DeploymentType Uninstall -DeployMode Silent' `
-            -RepairCommand 'Invoke-AppDeployToolkit.exe -DeploymentType Repair -DeployMode Silent' `
+            -InstallCommand 'Invoke-AppDeployToolkit.exe -DeploymentType Install{deploy_mode}' `
+            -UninstallCommand 'Invoke-AppDeployToolkit.exe -DeploymentType Uninstall{deploy_mode}' `
+            -RepairCommand 'Invoke-AppDeployToolkit.exe -DeploymentType Repair{deploy_mode}' `
             -ScriptLanguage PowerShell -ScriptText (Get-Content -LiteralPath $detection -Raw) `
             -InstallationBehaviorType {behaviour} `
             -UserInteractionMode Hidden -MaximumRuntimeMins 60 -EstimatedRuntimeMins 15 | Out-Null
@@ -103,7 +129,7 @@ try {{
             Start-CMContentDistribution -ApplicationName $ApplicationName -DistributionPointGroupName $group
         }}
     }}
-    Write-Output "Created $ApplicationName in site $SiteCode."
+    Write-Output "Created $ApplicationName in site $SiteCode."{return_codes}
 }}
 finally {{
     Pop-Location
@@ -122,6 +148,12 @@ finally {{
         app = quote(&a.name),
         version = quote(&a.version),
         description = quote(description),
+        // Auto lets the toolkit choose by session, as the package's own default does.
+        deploy_mode = match d.deploy_mode {
+            DeployMode::Auto => String::new(),
+            m => format!(" -DeployMode {}", m.psadt()),
+        },
+        return_codes = return_codes,
         display = quote(&format!("{} {}", a.name, a.version)),
         // A per-user package installs in the signed-in user's context, so only then.
         behaviour = if p.deployment.install_as.is_system() {
@@ -171,6 +203,57 @@ mod tests {
                 .output()
                 .unwrap();
             assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "0");
+        }
+    }
+
+    fn render_for(p: &Project) -> String {
+        render(
+            p,
+            &SccmInfo {
+                package_name: "P",
+                site_server: None,
+                site_code: Some("CON"),
+                content_share: Some(r"\\cm01\Sources"),
+                dp_groups: &[],
+                detect_script: "Detect-P.ps1",
+                generator: "adtwrap test",
+            },
+        )
+    }
+
+    #[test]
+    fn commands_follow_deploy_mode_and_install_as() {
+        let mut p = Project::new(App::new("V", "A", "1.0"));
+        let s = render_for(&p);
+        assert!(s.contains("'Invoke-AppDeployToolkit.exe -DeploymentType Install' `"));
+        assert!(!s.contains("-DeployMode"));
+        assert!(s.contains("-InstallationBehaviorType InstallForSystem"));
+        assert!(
+            !s.contains("Write-Warning"),
+            "default return codes need no note"
+        );
+
+        p.deployment.deploy_mode = DeployMode::Silent;
+        p.deployment.install_as = adtwrap_types::InstallAs::User;
+        p.deployment.success_exit_codes = vec![0, 5];
+        p.deployment.reboot_exit_codes = vec![3010, 42];
+        let s = render_for(&p);
+        for k in ["Install", "Uninstall", "Repair"] {
+            assert!(
+                s.contains(&format!(
+                    "'Invoke-AppDeployToolkit.exe -DeploymentType {k} -DeployMode Silent'"
+                )),
+                "{s}"
+            );
+        }
+        assert!(s.contains("-InstallationBehaviorType InstallForUser"));
+        assert!(s.contains(
+            "Write-Warning 'Add these return codes to the deployment type in the console: 5 (success), 42 (soft reboot).'"
+        ));
+        p.deployment.deploy_mode = DeployMode::NonInteractive;
+        assert!(render_for(&p).contains("-DeploymentType Install -DeployMode NonInteractive'"));
+        if let Some(parsed) = crate::ps::parsed::parse(&render_for(&p)) {
+            assert_eq!(parsed.errors, Vec::<String>::new());
         }
     }
 

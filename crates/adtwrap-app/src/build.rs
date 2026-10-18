@@ -195,12 +195,29 @@ pub fn build(
         &detection_dir.join(&detect_name),
         &adtwrap_gen::detect::render(project, &env.generator),
     )?;
-    if opts.sign.unwrap_or_else(|| crate::sign::enabled(company)) {
-        crate::sign::sign(
-            company,
-            &[script_path.clone(), detection_dir.join(&detect_name)],
-            log,
+    // 7a. The Configuration Manager script, when SCCM is in use.
+    let sccm_dir = package.release().join("SCCM");
+    if sccm_dir.exists() {
+        std::fs::remove_dir_all(&sccm_dir).map_err(io(&sccm_dir))?;
+    }
+    if settings.features.sccm {
+        std::fs::create_dir_all(&sccm_dir).map_err(io(&sccm_dir))?;
+        write_text(
+            &sccm_dir.join(crate::publish::SCCM_SCRIPT),
+            &crate::publish::sccm_script(settings, company, project, env),
         )?;
+        log("wrote SCCM\\Publish-SCCM.ps1");
+    }
+
+    // 7b. Signatures, before the manifest and the Intune package take in the files.
+    if opts.sign.unwrap_or_else(|| crate::sign::enabled(company)) {
+        let mut files = crate::sign::to_sign(&release);
+        files.push(detection_dir.join(&detect_name));
+        let sccm_script = sccm_dir.join(crate::publish::SCCM_SCRIPT);
+        if sccm_script.is_file() {
+            files.push(sccm_script);
+        }
+        crate::sign::sign(company, &files, log)?;
     }
     let warnings: Vec<String> = diags.iter().map(ToString::to_string).collect();
     let manifest = Manifest {
@@ -241,7 +258,7 @@ pub fn build(
     .map_err(io(&manifest_path))?;
     log(&format!("wrote Detection\\{detect_name} and the manifest"));
 
-    // 7b. The Intune package, when Intune is in use.
+    // 7c. The Intune package, when Intune is in use.
     let intune_dir = package.release_intune();
     if intune_dir.exists() {
         std::fs::remove_dir_all(&intune_dir).map_err(io(&intune_dir))?;
@@ -255,20 +272,6 @@ pub fn build(
             out.file_name().unwrap_or_default().to_string_lossy(),
             p.size / 1024
         ));
-    }
-
-    // 7c. The Configuration Manager script, when SCCM is in use.
-    let sccm_dir = package.release().join("SCCM");
-    if sccm_dir.exists() {
-        std::fs::remove_dir_all(&sccm_dir).map_err(io(&sccm_dir))?;
-    }
-    if settings.features.sccm {
-        std::fs::create_dir_all(&sccm_dir).map_err(io(&sccm_dir))?;
-        write_text(
-            &sccm_dir.join(crate::publish::SCCM_SCRIPT),
-            &crate::publish::sccm_script(settings, company, project, env),
-        )?;
-        log("wrote SCCM\\Publish-SCCM.ps1");
     }
 
     // 8. Documentation.
@@ -362,7 +365,7 @@ fn copy_tree(from: &Path, to: &Path) -> Result<()> {
 /// Whether `rel` (relative to the toolkit folder) is part of the signed toolkit that
 /// [`adtwrap_psadt::acquire`] verified: the module folder and the launcher. A template may
 /// change the script skeleton, config, strings, assets and extensions, never these.
-fn is_verified_toolkit_file(rel: &Path) -> bool {
+pub(crate) fn is_verified_toolkit_file(rel: &Path) -> bool {
     let mut parts = rel.components();
     let Some(first) = parts.next() else {
         return false;
@@ -397,7 +400,9 @@ fn overlay_template(name: &str, dir: &Path, toolkit: &Toolkit, release: &Path) -
     }
     if !replaced.is_empty() {
         return Err(Error::Other(format!(
-            "template `{name}` would replace files of the verified PSAppDeployToolkit {}: {}.              Remove the PSAppDeployToolkit folder and Invoke-AppDeployToolkit.exe from the              template; adtwrap adds the verified toolkit itself.",
+            "template `{name}` would replace files of the verified PSAppDeployToolkit {}: {}. \
+             Remove the PSAppDeployToolkit folder and Invoke-AppDeployToolkit.exe from the \
+             template; adtwrap adds the verified toolkit itself.",
             toolkit.version,
             replaced.join(", ")
         )));

@@ -142,6 +142,8 @@ fn render(name: &str, p: &Project, info: &DocsInfo) -> Result<String, Error> {
         behaviour => &p.behaviour,
         source => &p.source,
         deploy_mode => p.deployment.deploy_mode.psadt(),
+        install_as => if p.deployment.install_as.is_system() { "system" } else { "user" },
+        require_admin => p.deployment.require_admin,
         app_success => &p.deployment.success_exit_codes,
         app_reboot => &p.deployment.reboot_exit_codes,
         processes => p.behaviour.processes_to_close.iter().map(|x| x.name().to_string()).collect::<Vec<_>>(),
@@ -340,6 +342,39 @@ mod tests {
             "{none}"
         );
         assert!(!none.contains("\n\n\n"));
+    }
+
+    #[test]
+    fn deploy_notes_follow_install_as_and_deploy_mode() {
+        let system = readme_deploy(&project(), &info(true, true)).unwrap();
+        assert!(system.contains("Install behaviour: System."), "{system}");
+        assert!(system.contains("Install for system, whether or not a user is logged on"));
+        assert!(!system.contains("defaults to"));
+
+        let mut p = project();
+        p.deployment.install_as = adtwrap_types::InstallAs::User;
+        p.deployment.deploy_mode = adtwrap_types::DeployMode::Interactive;
+        p.deployment.require_admin = true;
+        let user = readme_deploy(&p, &info(true, true)).unwrap();
+        assert!(user.contains("Install behaviour: User."), "{user}");
+        assert!(user.contains("Install for user, only when a user is logged on"));
+        assert!(!user.contains("SYSTEM") && !user.contains("Install for system"));
+        assert!(user.contains("This package defaults to `Interactive`."));
+        assert!(user.contains("fails with 60008 for a standard user"));
+        p.deployment.require_admin = false;
+        let user = readme_deploy(&p, &info(true, true)).unwrap();
+        assert!(!user.contains("60008 for a standard user"));
+    }
+
+    #[test]
+    fn return_codes_follow_the_project() {
+        let mut p = project();
+        p.deployment.success_exit_codes = vec![0, 1707];
+        p.deployment.reboot_exit_codes = vec![3010];
+        let r = readme_deploy(&p, &info(false, false)).unwrap();
+        assert!(r.contains("| 1707 | Success | Success |"), "{r}");
+        assert!(r.contains("| 3010 | Restart required | Success, restart |"));
+        assert!(r.contains("| 1602 | The user deferred the installation (`UI.DeferExitCode`)"));
     }
 
     #[test]

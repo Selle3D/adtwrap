@@ -7,7 +7,9 @@
     1. Builds adtwrap.exe (the command line) from the core workspace.
     2. Fetches PowerShell Editor Services (Get-Pses.ps1), then builds the window and its
        MSI with Tauri; the MSI installs both executables and PSES.
-    3. Packs the same two executables with README and LICENSE into a portable zip.
+    3. Packs the same two executables and PSES with README and LICENSE into a portable zip.
+       PSES sits next to adtwrap-gui.exe as in the MSI, where the window looks for it; the
+       source-tree copy is only used by debug builds.
 
     Needs trunk, tauri-cli and wasm-bindgen-cli (see README). The MSI step downloads the WiX
     toolset the first time, as Tauri does; everything else builds offline.
@@ -62,11 +64,13 @@ Remove-Item $stage -Recurse -Force -ErrorAction SilentlyContinue
 New-Item -ItemType Directory $stage | Out-Null
 Copy-Item (Join-Path $gui 'target\release\adtwrap-gui.exe') $stage
 Copy-Item $cli $stage
+Copy-Item (Join-Path $tauri 'pses') (Join-Path $stage 'pses') -Recurse
 Copy-Item (Join-Path $root 'README.md'), (Join-Path $root 'LICENSE') $stage
 Set-Content -Path (Join-Path $stage 'PORTABLE.txt') -Encoding UTF8 -Value @(
     "adtwrap $version, portable.",
     '',
-    'adtwrap-gui.exe is the window, adtwrap.exe the command line. Settings are kept in',
+    'adtwrap-gui.exe is the window, adtwrap.exe the command line, pses\ the PowerShell',
+    'Editor Services the editor uses (keep it next to adtwrap-gui.exe). Settings are kept in',
     '%APPDATA%\adtwrap and the PSADT cache in %LOCALAPPDATA%\adtwrap-cache, as with the MSI.',
     'The window needs the Microsoft Edge WebView2 runtime, which Windows 11 includes.'
 )
