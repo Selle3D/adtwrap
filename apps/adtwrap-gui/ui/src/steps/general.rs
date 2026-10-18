@@ -123,7 +123,7 @@ pub fn view() -> impl IntoView {
                     {MODES.iter().map(|(m, l)| {
                         let m = *m;
                         view! { <button type="button" aria-pressed=move || (mode() == Some(m)).to_string()
-                            on:click=move |_| c.edit(|p| p.deployment.deploy_mode = m)>{*l}</button> }
+                            on:click=move |_| c.edit_at("deployment.deploy_mode", |p| p.deployment.deploy_mode = m)>{*l}</button> }
                     }).collect_view()}
                 </div>
             </div>
@@ -158,7 +158,7 @@ pub fn view() -> impl IntoView {
                 <div class="field">
                     <label>"Template"</label>
                     <select aria-label="Template" prop:disabled=move || c.read_only()
-                        on:change=move |ev| { let v = event_target_value(&ev); c.edit(|p| p.template = (!v.is_empty()).then_some(v)) }>
+                        on:change=move |ev| { let v = event_target_value(&ev); c.edit_at("template", |p| p.template = (!v.is_empty()).then_some(v)) }>
                         <option value="" selected=move || c.project.with(|p| p.as_ref().is_some_and(|p| p.template.is_none()))>"Company default"</option>
                         <option value="builtin" selected=move || c.project.with(|p| p.as_ref().and_then(|p| p.template.clone()).as_deref() == Some("builtin"))>"builtin"</option>
                         {move || templates.get().into_iter().map(|t| {

@@ -25,6 +25,9 @@
   --ps-cmt: #6f80a8;
   --ps-mark: rgba(255, 196, 61, .16);
   --ps-mark-edge: #ffc43d;
+  /* What the last edit changed: green, apart from the amber of the selected part. */
+  --ps-flash: rgba(64, 214, 140, .30);
+  --ps-flash-edge: #40d68c;
   --font-ui: "Instrument Sans", "Segoe UI", system-ui, sans-serif;
   --font-mono: "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
   --r: 6px;
@@ -37,6 +40,7 @@
     --ok: #4cc488; --warn: #e3ad4f; --danger: #ef7171;
     --from: #b59cf5; --from-soft: #2a2342;
     --ps-bg: #0a1430; color-scheme: dark;
+    --ps-flash: rgba(64, 214, 140, .26); --ps-flash-edge: #3ccf86;
   }
 }
 :root[data-theme="dark"] {
@@ -46,6 +50,7 @@
   --ok: #4cc488; --warn: #e3ad4f; --danger: #ef7171;
   --from: #b59cf5; --from-soft: #2a2342;
   --ps-bg: #0a1430; color-scheme: dark;
+  --ps-flash: rgba(64, 214, 140, .26); --ps-flash-edge: #3ccf86;
 }
 [hidden] { display: none !important; }
 .no-intune [data-feature="intune"], .no-sccm [data-feature="sccm"], .no-workspaceone [data-feature="workspaceone"],
@@ -177,6 +182,22 @@ table.list td { padding: 6px 8px; border-bottom: 1px solid var(--line); vertical
 .script .l span { white-space: pre; }
 .script .l.hl { background: var(--ps-mark); border-left-color: var(--ps-mark-edge); }
 .script .mark { color: var(--ps-mark-edge); }
+.script .tpl-note { color: var(--ps-flash-edge); font-weight: 600; }
+/* Changed lines light up and fade; removed ones leave a thin line where they were. The
+   overlay keeps the amber of a selected line underneath. */
+.script .l { position: relative; }
+.script .l.flash::after, .script .l.gone-above::before, .script .l.gone-below::after {
+  content: ""; position: absolute; pointer-events: none;
+  animation: adt-flash 2s ease-out forwards;
+}
+.script .l.flash::after { inset: 0; background: var(--ps-flash); box-shadow: inset 3px 0 0 var(--ps-flash-edge); }
+.script .l.gone-above::before { left: 0; right: 0; top: -1px; height: 2px; background: var(--ps-flash-edge); }
+.script .l.gone-below::after { left: 0; right: 0; bottom: -1px; height: 2px; background: var(--ps-flash-edge); }
+@keyframes adt-flash { from { opacity: 1; } to { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) {
+  /* No fade: the mark stays as it is, then is gone. */
+  .script .l.flash::after, .script .l.gone-above::before, .script .l.gone-below::after { animation-timing-function: steps(1, end); }
+}
 
 /* start view */
 .start { display: grid; grid-template-columns: minmax(0, 340px) minmax(0, 1fr); height: 100%; }

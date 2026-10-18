@@ -4,6 +4,7 @@
 mod api;
 mod dto;
 mod editor;
+mod linediff;
 mod md;
 mod menu;
 mod modals;

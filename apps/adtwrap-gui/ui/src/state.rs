@@ -10,6 +10,48 @@ use serde_json::json;
 
 use crate::api;
 use crate::dto::*;
+use crate::linediff::{self, Hunk};
+
+/// The file the script pane shows. Later the preview carries more files, and a flash
+/// names the one it belongs to.
+pub const SCRIPT_FILE: &str = "Invoke-AppDeployToolkit.ps1";
+
+/// How long a changed line stays marked in the script pane; the CSS fade takes 2 s.
+const FLASH_MS: u64 = 2200;
+/// A change larger than this (in new lines) is not marked: it is no longer "the line
+/// that changed". Neither is one that covers more than half the file.
+const FLASH_MAX_LINES: usize = 60;
+
+/// Why the preview is rendered again; it decides whether the change is marked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Refresh {
+    /// The form changed the project. The keys (as `validate.rs` names them, e.g.
+    /// `deployment.deploy_mode`) say which fields, when the widget knows.
+    Edit(Vec<String>),
+    /// Something outside the form rewrote the project: an installer import, the test
+    /// findings, a build. The change is found by diffing.
+    External,
+    /// A package was opened or the toolkit fetched: everything is new, nothing is marked.
+    Open,
+}
+
+/// What the script pane marks after a refresh. Set right before the preview so the
+/// render and the mark land together; cleared after [`FLASH_MS`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Flash {
+    pub generation: u64,
+    /// The file the lines are in.
+    pub file: String,
+    pub hunks: Vec<Hunk>,
+    /// The template changed: the pane says so instead of marking every line.
+    pub template_changed: bool,
+}
+
+impl Flash {
+    pub fn is_empty(&self) -> bool {
+        self.hunks.is_empty() && !self.template_changed
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum View {
@@ -133,6 +175,12 @@ pub struct Ctx {
     /// "saved", "saving…" or "not saved" for NOTES.md.
     pub notes_state: RwSignal<&'static str>,
     pub menu: RwSignal<Option<crate::menu::Menu>>,
+    /// The mark for the last refresh; read it when `flash_tick` changes.
+    pub flash: StoredValue<Flash>,
+    /// Bumped when `flash` is set or cleared, so the script pane applies it.
+    pub flash_tick: RwSignal<u64>,
+    /// The fields edited since the last save, gathered over the debounce window.
+    pending_keys: StoredValue<Vec<String>>,
     generation: StoredValue<u64>,
     notes_gen: StoredValue<u64>,
     /// NOTES.md text waiting to be saved, with the package it belongs to.
@@ -175,6 +223,9 @@ impl Ctx {
             publish_log: RwSignal::new(Vec::new()),
             notes_state: RwSignal::new("saved"),
             menu: RwSignal::new(None),
+            flash: StoredValue::new(Flash::default()),
+            flash_tick: RwSignal::new(0),
+            pending_keys: StoredValue::new(Vec::new()),
             generation: StoredValue::new(0),
             notes_gen: StoredValue::new(0),
             notes_pending: StoredValue::new(None),
@@ -218,6 +269,16 @@ impl Ctx {
 
     /// Changes the open project; saving and the preview follow shortly after.
     pub fn edit(&self, f: impl FnOnce(&mut Project)) {
+        self.change(None, f);
+    }
+
+    /// Like [`Ctx::edit`], for a field the preview can name: `key` as `validate.rs` names
+    /// it (`deployment.deploy_mode`, `install[3].params.Path`).
+    pub fn edit_at(&self, key: impl Into<String>, f: impl FnOnce(&mut Project)) {
+        self.change(Some(key.into()), f);
+    }
+
+    fn change(&self, key: Option<String>, f: impl FnOnce(&mut Project)) {
         if self.read_only() {
             self.say("The package is open read-only");
             return;
@@ -227,6 +288,13 @@ impl Ctx {
                 f(p);
             }
         });
+        if let Some(key) = key {
+            self.pending_keys.update_value(|keys| {
+                if !keys.contains(&key) {
+                    keys.push(key);
+                }
+            });
+        }
         self.save.set(Save::Pending);
         let n = self.generation.get_value() + 1;
         self.generation.set_value(n);
@@ -323,11 +391,14 @@ impl Ctx {
         }
     }
 
-    /// Saves the project (when editable) and refreshes the preview.
+    /// Saves the project (when editable) and refreshes the preview, marking what the
+    /// edits since the last save changed.
     pub async fn save_now(self) {
         let (Some(dir), Some(project)) = (self.project_dir(), self.project.get_untracked()) else {
             return;
         };
+        let mut keys = Vec::new();
+        self.pending_keys.update_value(|k| keys = std::mem::take(k));
         if !self.read_only() {
             match api::call::<Project>(
                 "save_project",
@@ -339,18 +410,56 @@ impl Ctx {
                 Err(e) => self.save.set(Save::Failed(e)),
             }
         }
-        self.refresh_preview().await;
+        self.refresh_preview(Refresh::Edit(keys)).await;
     }
 
-    pub async fn refresh_preview(self) {
+    /// Renders the preview again. For an edit or an outside change, the lines that differ
+    /// from the preview on screen when the answer arrives are marked.
+    pub async fn refresh_preview(self, why: Refresh) {
         let (Some(dir), Some(project)) = (self.project_dir(), self.project.get_untracked()) else {
             return;
         };
-        match api::call::<Preview>("preview", json!({ "project_dir": dir, "project": project }))
-            .await
+        match api::call::<Preview>(
+            "preview",
+            json!({ "project_dir": dir.clone(), "project": project }),
+        )
+        .await
         {
-            Ok(p) => self.preview.set(Some(p)),
+            // An answer for a package that is no longer open is dropped.
+            Ok(_) if self.project_dir().as_deref() != Some(dir.as_str()) => {}
+            Ok(p) => {
+                let flash = self
+                    .preview
+                    .try_with_untracked(|old| flash_for(&why, old.as_ref(), &p))
+                    .unwrap_or_default();
+                self.show_flash(flash);
+                self.preview.try_set(Some(p));
+            }
             Err(e) => self.say(e),
+        }
+    }
+
+    /// Stores the mark for the next render and clears it after [`FLASH_MS`]. An empty
+    /// one clears whatever is still shown.
+    fn show_flash(self, mut flash: Flash) {
+        let generation = self.flash.with_value(|f| f.generation) + 1;
+        flash.generation = generation;
+        let lasts = !flash.is_empty();
+        self.flash.set_value(flash);
+        self.flash_tick.try_update(|n| *n += 1);
+        if lasts {
+            set_timeout(
+                move || {
+                    if self.flash.try_with_value(|f| f.generation) == Some(generation) {
+                        self.flash.set_value(Flash {
+                            generation,
+                            ..Flash::default()
+                        });
+                        self.flash_tick.try_update(|n| *n += 1);
+                    }
+                },
+                Duration::from_millis(FLASH_MS),
+            );
         }
     }
 
@@ -456,7 +565,7 @@ impl Ctx {
                     self.span.set(None);
                     self.step.set(Step::General);
                     self.view.set(View::Editor);
-                    self.refresh_preview().await;
+                    self.refresh_preview(Refresh::Open).await;
                     then(self);
                 }
                 Err(e) => self.say(e),
@@ -490,7 +599,7 @@ impl Ctx {
                     crate::editor::set_files(&o.files);
                     self.open.set(Some(o));
                     self.step.set(step);
-                    self.refresh_preview().await;
+                    self.refresh_preview(Refresh::External).await;
                 }
             });
         }
@@ -574,6 +683,45 @@ impl Ctx {
                 (e, p.diagnostics.len() - e)
             })
         })
+    }
+}
+
+/// What to mark when `new` replaces the preview `old` on screen.
+fn flash_for(why: &Refresh, old: Option<&Preview>, new: &Preview) -> Flash {
+    let keys: &[String] = match why {
+        Refresh::Open => return Flash::default(),
+        Refresh::Edit(keys) => keys,
+        Refresh::External => &[],
+    };
+    let Some(old) = old else {
+        return Flash::default();
+    };
+    let (Some(before), Some(after)) = (
+        old.script.as_ref().map(|s| s.text.as_str()),
+        new.script.as_ref().map(|s| s.text.as_str()),
+    ) else {
+        return Flash::default();
+    };
+    let file = SCRIPT_FILE.to_string();
+    if old.template != new.template || (keys.iter().any(|k| k == "template") && before != after) {
+        return Flash {
+            file,
+            template_changed: true,
+            ..Flash::default()
+        };
+    }
+    let Some(hunks) = linediff::diff(before, after) else {
+        return Flash::default();
+    };
+    let changed: usize = hunks.iter().map(Hunk::new_lines).sum();
+    let total = after.lines().count();
+    if changed > FLASH_MAX_LINES || changed * 2 > total {
+        return Flash::default();
+    }
+    Flash {
+        file,
+        hunks,
+        ..Flash::default()
     }
 }
 

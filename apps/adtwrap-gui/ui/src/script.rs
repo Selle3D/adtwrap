@@ -1,8 +1,10 @@
 //! The live script: what a build would write, with the lines of the selected part marked.
 
+use leptos::html;
 use leptos::prelude::*;
+use wasm_bindgen::JsCast;
 
-use crate::state::ctx;
+use crate::state::{Ctx, Refresh, SCRIPT_FILE, ctx};
 
 /// Colours one line of PowerShell well enough to read: comments, strings, variables and
 /// PSADT command names. Not a parser; the text itself is never changed.
@@ -75,9 +77,161 @@ fn colour(line: &str) -> AnyView {
     parts.into_any()
 }
 
+/// Brings lines `first..=last` of the pane into view when they are not fully visible:
+/// centred, or at the top when taller than the pane. Only the pane scrolls; focus stays.
+/// Returns false when the lines are not rendered.
+fn reveal(pre: &web_sys::HtmlElement, first: usize, last: usize) -> bool {
+    // The pane is hidden (offset_parent is None): nothing to scroll.
+    if pre.offset_parent().is_none() {
+        return false;
+    }
+    let Some(doc) = web_sys::window().and_then(|w| w.document()) else {
+        return false;
+    };
+    let line = |n: usize| doc.get_element_by_id(&format!("L{n}"));
+    let (Some(a), Some(b)) = (line(first), line(last).or_else(|| line(first))) else {
+        return false;
+    };
+    let pane = pre.get_bounding_client_rect();
+    let scroll = f64::from(pre.scroll_top());
+    let origin = pane.top() + f64::from(pre.client_top()) - scroll;
+    let top = a.get_bounding_client_rect().top() - origin;
+    let bottom = b.get_bounding_client_rect().bottom() - origin;
+    let height = f64::from(pre.client_height());
+    if top >= scroll && bottom <= scroll + height {
+        return true;
+    }
+    let target = if bottom - top >= height {
+        top
+    } else {
+        top - (height - (bottom - top)) / 2.0
+    };
+    let target = target.max(0.0).round();
+    if reduced_motion() {
+        pre.set_scroll_top(target as i32);
+    } else {
+        // Smooth for this jump only; the pane's own scrolling is left as it is.
+        let opts = web_sys::ScrollToOptions::new();
+        opts.set_top(target);
+        opts.set_behavior(web_sys::ScrollBehavior::Smooth);
+        pre.scroll_to_with_scroll_to_options(&opts);
+    }
+    true
+}
+
+fn reduced_motion() -> bool {
+    web_sys::window()
+        .and_then(|w| {
+            w.match_media("(prefers-reduced-motion: reduce)")
+                .ok()
+                .flatten()
+        })
+        .is_some_and(|m| m.matches())
+}
+
+/// Brings the selected part of the script into view. False when it cannot be shown yet.
+fn reveal_span(c: Ctx, pre: &web_sys::HtmlElement, span: &str) -> bool {
+    let lines = c.preview.try_with_untracked(|p| {
+        p.as_ref()?
+            .script
+            .as_ref()?
+            .spans
+            .iter()
+            .find(|s| s.id == span)
+            .map(|s| (s.start, s.end))
+    });
+    match lines.flatten() {
+        Some((start, end)) => reveal(pre, start, end),
+        None => false,
+    }
+}
+
+const FLASH_CLASSES: [&str; 3] = ["flash", "gone-above", "gone-below"];
+
+/// Puts the mark of the last refresh on the rendered lines (taking off the one before),
+/// and brings the changed lines into view. Runs after the render, in an animation frame.
+fn apply_flash(c: Ctx, pre: NodeRef<html::Pre>, want_span: StoredValue<Option<String>>) {
+    let Some(Some(pre)) = pre.try_get_untracked() else {
+        return;
+    };
+    let pre: &web_sys::HtmlElement = &pre;
+    if let Ok(marked) = pre.query_selector_all(".flash, .gone-above, .gone-below") {
+        for i in 0..marked.length() {
+            if let Some(el) = marked
+                .item(i)
+                .and_then(|n| n.dyn_into::<web_sys::Element>().ok())
+            {
+                for class in FLASH_CLASSES {
+                    let _ = el.class_list().remove_1(class);
+                }
+            }
+        }
+    }
+    let Some(flash) = c.flash.try_with_value(|f| f.clone()) else {
+        return;
+    };
+    if flash.file != SCRIPT_FILE || flash.hunks.is_empty() {
+        // A part was selected before its lines were there: show it now.
+        if let Some(Some(span)) = want_span.try_get_value()
+            && reveal_span(c, pre, &span)
+        {
+            want_span.try_set_value(None);
+        }
+        return;
+    }
+    // The change is what to look at now.
+    want_span.try_set_value(None);
+    let total = c
+        .preview
+        .try_with_untracked(|p| {
+            p.as_ref()
+                .and_then(|p| p.script.as_ref())
+                .map_or(0, |s| s.text.lines().count())
+        })
+        .unwrap_or(0);
+    let Some(doc) = web_sys::window().and_then(|w| w.document()) else {
+        return;
+    };
+    if total == 0 {
+        return;
+    }
+    let mark = |n: usize, class: &str| {
+        if let Some(el) = doc.get_element_by_id(&format!("L{n}")) {
+            let _ = el.class_list().add_1(class);
+        }
+    };
+    let (mut first, mut last) = (usize::MAX, 0);
+    for h in &flash.hunks {
+        let (a, b) = if h.deleted_only {
+            // A thin line where the removed lines were.
+            if h.new_start > total {
+                mark(total, "gone-below");
+                (total, total)
+            } else {
+                mark(h.new_start, "gone-above");
+                (h.new_start, h.new_start)
+            }
+        } else {
+            let end = h.new_end.min(total);
+            for n in h.new_start..=end {
+                mark(n, "flash");
+            }
+            (h.new_start, end)
+        };
+        first = first.min(a);
+        last = last.max(b);
+    }
+    if first <= last {
+        reveal(pre, first, last);
+    }
+}
+
 #[component]
 pub fn ScriptPane() -> impl IntoView {
     let c = ctx();
+    let pre = NodeRef::<html::Pre>::new();
+    // A selected part whose lines were not rendered yet; shown with the next preview.
+    let want_span = StoredValue::new(None::<String>);
     let marked = move || {
         let span = c.span.get()?;
         c.preview.with(|p| {
@@ -91,20 +245,28 @@ pub fn ScriptPane() -> impl IntoView {
         })
     };
 
-    // Bring the marked lines into view.
-    Effect::new(move |_| {
-        if let Some((start, _)) = marked() {
+    // Bring the selected part into view when the selection changes, and only then: a
+    // preview that follows an edit must not pull the pane back to it.
+    Effect::new(move |prev: Option<Option<String>>| {
+        let span = c.span.get();
+        if prev.as_ref() != Some(&span)
+            && let Some(id) = span.clone()
+        {
             request_animation_frame(move || {
-                if let Some(el) = web_sys::window()
-                    .and_then(|w| w.document())
-                    .and_then(|d| d.get_element_by_id(&format!("L{start}")))
-                {
-                    let opts = web_sys::ScrollIntoViewOptions::new();
-                    opts.set_block(web_sys::ScrollLogicalPosition::Center);
-                    el.scroll_into_view_with_scroll_into_view_options(&opts);
-                }
+                let shown = pre
+                    .try_get_untracked()
+                    .flatten()
+                    .is_some_and(|el| reveal_span(c, &el, &id));
+                want_span.try_set_value((!shown).then_some(id));
             });
         }
+        span
+    });
+
+    // Mark what the last refresh changed, once the new lines are rendered.
+    Effect::new(move |_| {
+        c.flash_tick.track();
+        request_animation_frame(move || apply_flash(c, pre, want_span));
     });
 
     let fetching = RwSignal::new(false);
@@ -114,11 +276,11 @@ pub fn ScriptPane() -> impl IntoView {
             match crate::api::call::<String>("acquire_toolkit", crate::api::None {}).await {
                 Ok(m) => {
                     c.say(m);
-                    c.refresh_preview().await;
+                    c.refresh_preview(Refresh::Open).await;
                 }
                 Err(e) => c.say(e),
             }
-            fetching.set(false);
+            fetching.try_set(false);
         });
     };
     let body = move || {
@@ -152,15 +314,23 @@ pub fn ScriptPane() -> impl IntoView {
             },
         })
     };
+    // Instead of marking every line when the template changed.
+    let template_note = move || {
+        c.flash_tick.track();
+        c.flash
+            .with_value(|f| f.template_changed)
+            .then(|| view! { <span class="tpl-note">"Template changed"</span> })
+    };
     view! {
         <aside class="script" aria-label="Generated script">
             <header>
-                <b>"Invoke-AppDeployToolkit.ps1"</b>
+                <b>{SCRIPT_FILE}</b>
                 <span>"live preview"</span>
+                <span role="status">{template_note}</span>
                 <span class="spacer"></span>
                 <span>{move || c.preview.with(|p| p.as_ref().map(|p| format!("PSADT {}", p.psadt_version)))}</span>
             </header>
-            <pre>{body}</pre>
+            <pre node_ref=pre>{body}</pre>
         </aside>
     }
 }
