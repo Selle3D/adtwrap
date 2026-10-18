@@ -553,8 +553,10 @@ fn Detail() -> impl IntoView {
                 view! { <li>"(not built yet)"</li> }.into_any()
             } else {
                 p.release.iter().map(|f| {
-                    let intune = f.starts_with("Intune\\");
-                    view! { <li data-feature=intune.then_some("intune")>{f.clone()}</li> }
+                    let feature = [("Intune\\", "intune"), ("SCCM\\", "sccm"), ("WorkspaceONE\\", "workspaceone")]
+                        .into_iter()
+                        .find_map(|(dir, key)| f.starts_with(dir).then_some(key));
+                    view! { <li data-feature=feature>{f.clone()}</li> }
                 }).collect_view().into_any()
             };
             view! {

@@ -58,7 +58,11 @@ pub fn SettingsView() -> impl IntoView {
     let feature = move |key: &'static str, label: &'static str, hint: &'static str| {
         let on = move || {
             let f = s().features;
-            if key == "intune" { f.intune } else { f.sccm }
+            match key {
+                "intune" => f.intune,
+                "sccm" => f.sccm,
+                _ => f.workspaceone,
+            }
         };
         view! {
             <label class="toggle"><input type="checkbox" prop:checked=on
@@ -146,8 +150,9 @@ pub fn SettingsView() -> impl IntoView {
                     <div class="toggles">
                         {feature("intune", "Microsoft Intune", "Off hides the .intunewin output, Company Portal fields, tenant settings and publishing.")}
                         {feature("sccm", "Configuration Manager (SCCM)", "Off hides site settings, content share, DP groups and publishing.")}
+                        {feature("workspaceone", "Workspace ONE", "Off hides the zip and detection script for the UEM console.")}
                     </div>
-                    <p class="hint" style="margin:10px 0 0">"The PSADT package and the detection script are built either way. With both off, the Publish step is hidden."</p>
+                    <p class="hint" style="margin:10px 0 0">"The PSADT package and the detection script are built either way. Workspace ONE adds a zip and a detection script to upload in the UEM console; adtwrap does not connect to Workspace ONE. With all three off, the Publish step is hidden."</p>
                 </section>
 
                 <section class="group">

@@ -35,6 +35,8 @@ pub struct CompanyRef {
 pub struct Features {
     pub intune: bool,
     pub sccm: bool,
+    /// Omnissa Workspace ONE UEM: a zip and a detection script to upload by hand.
+    pub workspaceone: bool,
 }
 
 impl Default for Features {
@@ -42,6 +44,7 @@ impl Default for Features {
         Self {
             intune: true,
             sccm: true,
+            workspaceone: false,
         }
     }
 }
@@ -225,10 +228,23 @@ mod tests {
             .unwrap();
         assert!(s.add_company("contoso", Path::new("x")).is_err());
         s.features.intune = false;
+        s.features.workspaceone = true;
         s.save(dir.path()).unwrap();
         let back = Settings::load(dir.path()).unwrap();
         assert_eq!(back, s);
         assert_eq!(back.active().unwrap().name, "Contoso");
+    }
+
+    #[test]
+    fn settings_without_workspaceone_load_with_it_off() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join(FILE),
+            "[features]\nintune = true\nsccm = false\n",
+        )
+        .unwrap();
+        let s = Settings::load(dir.path()).unwrap();
+        assert!(s.features.intune && !s.features.sccm && !s.features.workspaceone);
     }
 
     #[test]

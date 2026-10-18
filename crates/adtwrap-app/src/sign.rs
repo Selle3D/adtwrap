@@ -2,8 +2,8 @@
 //!
 //! The toolkit's own files come signed by its authors; adtwrap signs every other PowerShell
 //! file in the release whose signature is not valid: the script it generates, the config and
-//! strings it rewrites, what a template or the project adds, the detection script and
-//! `Publish-SCCM.ps1`. A certificate is found by
+//! strings it rewrites, what a template or the project adds, the detection script,
+//! `Publish-SCCM.ps1` and the Workspace ONE detection script. A certificate is found by
 //! thumbprint in the user's or the machine's store, or read from a PFX file whose password is
 //! kept in Windows Credential Manager. The password reaches PowerShell on standard input,
 //! never on a command line.

@@ -48,9 +48,10 @@
   --ps-bg: #0a1430; color-scheme: dark;
 }
 [hidden] { display: none !important; }
-.no-intune [data-feature="intune"], .no-sccm [data-feature="sccm"], .no-intune.no-sccm [data-feature="publish"] { display: none !important; }
+.no-intune [data-feature="intune"], .no-sccm [data-feature="sccm"], .no-workspaceone [data-feature="workspaceone"],
+.no-intune.no-sccm.no-workspaceone [data-feature="publish"] { display: none !important; }
 .only-no-publish { display: none; }
-.no-intune.no-sccm .only-no-publish { display: inline; }
+.no-intune.no-sccm.no-workspaceone .only-no-publish { display: inline; }
 html, body { height: 100%; }
 body { background: var(--bg); color: var(--fg); font: 14px/1.45 var(--font-ui); }
 * { box-sizing: border-box; }

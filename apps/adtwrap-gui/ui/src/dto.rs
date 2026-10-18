@@ -46,6 +46,7 @@ pub struct CompanyRef {
 pub struct Features {
     pub intune: bool,
     pub sccm: bool,
+    pub workspaceone: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]

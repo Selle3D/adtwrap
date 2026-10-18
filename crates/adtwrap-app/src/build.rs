@@ -7,7 +7,7 @@ use adtwrap_core::{ProjectDir, is_housekeeping};
 use adtwrap_gen::docs::{self, DocsInfo};
 use adtwrap_gen::{ScriptOptions, psd1};
 use adtwrap_psadt::{Source, Toolkit};
-use adtwrap_types::{Diagnostic, ParamValue, Project};
+use adtwrap_types::{DeploymentKind, Diagnostic, ParamValue, Project};
 use adtwrap_workspace::package::{CHANGELOG, NOTES};
 use adtwrap_workspace::settings::{Features, PsadtSource};
 use adtwrap_workspace::{Company, PackagePath, Settings};
@@ -61,7 +61,7 @@ struct Manifest<'a> {
     app: &'a adtwrap_types::App,
     psadt: &'a Toolkit,
     template: &'a str,
-    commands: BTreeMap<&'static str, &'static str>,
+    commands: BTreeMap<&'static str, String>,
     detection: &'a [adtwrap_types::DetectionRule],
     detection_script: &'a str,
     warnings: Vec<String>,
@@ -208,14 +208,37 @@ pub fn build(
         )?;
         log("wrote SCCM\\Publish-SCCM.ps1");
     }
+    // 7a2. The Workspace ONE detection script, which answers with its exit code.
+    let ws1_dir = package.release_workspaceone();
+    let ws1_detect = ws1_detect_script_name(project);
+    if ws1_dir.exists() {
+        std::fs::remove_dir_all(&ws1_dir).map_err(io(&ws1_dir))?;
+    }
+    if settings.features.workspaceone {
+        std::fs::create_dir_all(&ws1_dir).map_err(io(&ws1_dir))?;
+        write_text(
+            &ws1_dir.join(&ws1_detect),
+            &adtwrap_gen::detect::render_with(
+                project,
+                &env.generator,
+                adtwrap_gen::detect::Style::ExitCode,
+            ),
+        )?;
+        log(&format!("wrote WorkspaceONE\\{ws1_detect}"));
+    }
 
-    // 7b. Signatures, before the manifest and the Intune package take in the files.
+    // 7b. Signatures, before the manifest and the Intune and Workspace ONE packages take in
+    // the files.
     if opts.sign.unwrap_or_else(|| crate::sign::enabled(company)) {
         let mut files = crate::sign::to_sign(&release);
         files.push(detection_dir.join(&detect_name));
-        let sccm_script = sccm_dir.join(crate::publish::SCCM_SCRIPT);
-        if sccm_script.is_file() {
-            files.push(sccm_script);
+        for script in [
+            sccm_dir.join(crate::publish::SCCM_SCRIPT),
+            ws1_dir.join(&ws1_detect),
+        ] {
+            if script.is_file() {
+                files.push(script);
+            }
         }
         crate::sign::sign(company, &files, log)?;
     }
@@ -231,20 +254,15 @@ pub fn build(
         app: &project.app,
         psadt: &toolkit,
         template: &template_name,
-        commands: BTreeMap::from([
-            (
-                "install",
-                "Invoke-AppDeployToolkit.exe -DeploymentType Install",
-            ),
-            (
-                "uninstall",
-                "Invoke-AppDeployToolkit.exe -DeploymentType Uninstall",
-            ),
-            (
-                "repair",
-                "Invoke-AppDeployToolkit.exe -DeploymentType Repair",
-            ),
-        ]),
+        commands: DeploymentKind::ALL
+            .iter()
+            .map(|k| {
+                (
+                    k.key(),
+                    adtwrap_gen::commands::line(*k, project.deployment.deploy_mode),
+                )
+            })
+            .collect(),
         detection: &project.detection,
         detection_script: &detect_name,
         warnings: warnings.clone(),
@@ -274,6 +292,25 @@ pub fn build(
         ));
     }
 
+    // 7c2. The Workspace ONE package: Release\PSADT zipped, the launcher at its root. It is
+    // written straight to the file, never held in memory.
+    let ws1_zip = format!("{package_name}.zip");
+    if settings.features.workspaceone {
+        let out = ws1_dir.join(&ws1_zip);
+        let file = std::fs::File::create(&out).map_err(io(&out))?;
+        let size = adtwrap_intune::zip_folder_to(&release, std::io::BufWriter::new(file))
+            .map_err(|e| Error::Other(format!("Workspace ONE package: {e}")))?
+            .into_inner()
+            .map_err(|e| Error::Other(format!("{}: {}", out.display(), e.error())))?
+            .metadata()
+            .map_err(io(&out))?
+            .len();
+        log(&format!(
+            "wrote WorkspaceONE\\{ws1_zip} ({} KB)",
+            size / 1024
+        ));
+    }
+
     // 8. Documentation.
     let features: Features = settings.features;
     let info = DocsInfo {
@@ -287,8 +324,11 @@ pub fn build(
         template: template_name.clone(),
         intune: features.intune,
         sccm: features.sccm,
+        workspaceone: features.workspaceone,
         content_share: company.config.sccm.content_share.clone(),
         intunewin: format!("{package_name}.intunewin"),
+        workspaceone_zip: ws1_zip,
+        workspaceone_detect: ws1_detect,
         detect_script: detect_name.clone(),
         log_path: config_value(company, project, "Toolkit", "LogPath")
             .unwrap_or_else(|| r"C:\Windows\Logs\Software".into()),
@@ -427,6 +467,14 @@ fn overlay_template(name: &str, dir: &Path, toolkit: &Toolkit, release: &Path) -
 pub(crate) fn detect_script_name(project: &Project) -> String {
     format!(
         "Detect-{}.ps1",
+        adtwrap_gen::package_name("{name}", &project.app)
+    )
+}
+
+/// `Detect-<name>-WS1.ps1` in `Release\WorkspaceONE`.
+pub(crate) fn ws1_detect_script_name(project: &Project) -> String {
+    format!(
+        "Detect-{}-WS1.ps1",
         adtwrap_gen::package_name("{name}", &project.app)
     )
 }

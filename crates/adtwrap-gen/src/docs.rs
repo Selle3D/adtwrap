@@ -45,8 +45,16 @@ pub struct DocsInfo {
     pub template: String,
     pub intune: bool,
     pub sccm: bool,
+    #[serde(default)]
+    pub workspaceone: bool,
     pub content_share: Option<String>,
     pub intunewin: String,
+    /// `Release\WorkspaceONE\<package>.zip`, the file name only.
+    #[serde(default)]
+    pub workspaceone_zip: String,
+    /// `Release\WorkspaceONE\Detect-<App>-WS1.ps1`, the file name only.
+    #[serde(default)]
+    pub workspaceone_detect: String,
     pub detect_script: String,
     pub log_path: String,
     pub warnings: Vec<String>,
@@ -142,12 +150,23 @@ fn render(name: &str, p: &Project, info: &DocsInfo) -> Result<String, Error> {
         behaviour => &p.behaviour,
         source => &p.source,
         deploy_mode => p.deployment.deploy_mode.psadt(),
+        commands => DeploymentKind::ALL
+            .iter()
+            .map(|k| (k.key(), crate::commands::line(*k, p.deployment.deploy_mode)))
+            .collect::<std::collections::BTreeMap<_, _>>(),
         install_as => if p.deployment.install_as.is_system() { "system" } else { "user" },
         require_admin => p.deployment.require_admin,
         app_success => &p.deployment.success_exit_codes,
         app_reboot => &p.deployment.reboot_exit_codes,
         processes => p.behaviour.processes_to_close.iter().map(|x| x.name().to_string()).collect::<Vec<_>>(),
         detection => p.detection.iter().map(describe_rule).collect::<Vec<_>>(),
+        // Workspace ONE takes one code per field: the usual one first, the rest named.
+        ws1_success => preferred_first(&p.deployment.success_exit_codes, 0),
+        ws1_reboot => preferred_first(&p.deployment.reboot_exit_codes, 3010),
+        msi_codes => p.detection.iter().filter_map(|r| match r {
+            DetectionRule::Msi { product_code, .. } => Some(product_code.as_str()),
+            _ => None,
+        }).collect::<Vec<_>>(),
         steps,
         ..minijinja::Value::from_serialize(info),
     };
@@ -157,6 +176,16 @@ fn render(name: &str, p: &Project, info: &DocsInfo) -> Result<String, Error> {
         .render(ctx)
         .map_err(|e| Error::Template(e.to_string()))?;
     Ok(collapse_blank_lines(&text))
+}
+
+/// `codes` with `preferred` moved to the front when it is there.
+fn preferred_first(codes: &[i64], preferred: i64) -> Vec<i64> {
+    let mut out = codes.to_vec();
+    if let Some(i) = out.iter().position(|c| *c == preferred) {
+        out.remove(i);
+        out.insert(0, preferred);
+    }
+    out
 }
 
 fn phase_name(p: Phase) -> &'static str {
@@ -296,7 +325,7 @@ mod tests {
     use super::*;
     use adtwrap_types::{App, VersionOp};
 
-    fn info(intune: bool, sccm: bool) -> DocsInfo {
+    fn info(intune: bool, sccm: bool, workspaceone: bool) -> DocsInfo {
         DocsInfo {
             package_name: "Igor_Pavlov_7-Zip_24.09_x64_EN_01".into(),
             date: "2026-10-17".into(),
@@ -309,7 +338,10 @@ mod tests {
             intune,
             sccm,
             content_share: Some(r"\\cm01\Sources".into()),
+            workspaceone,
             intunewin: "x.intunewin".into(),
+            workspaceone_zip: "x.zip".into(),
+            workspaceone_detect: "Detect-7-Zip-WS1.ps1".into(),
             detect_script: "Detect-7-Zip.ps1".into(),
             log_path: r"C:\Windows\Logs\Software".into(),
             warnings: vec![],
@@ -333,37 +365,70 @@ mod tests {
 
     #[test]
     fn deploy_notes_follow_the_tool_switches() {
-        let both = readme_deploy(&project(), &info(true, true)).unwrap();
+        let both = readme_deploy(&project(), &info(true, true, true)).unwrap();
         assert!(both.contains("## Configuration Manager") && both.contains("## Intune"));
         assert!(both.contains("MSI `{X}`, version greater than or equal to 24.09"));
-        let none = readme_deploy(&project(), &info(false, false)).unwrap();
+        assert!(both.contains("`.\n\n## Workspace ONE\n"), "{both}");
+        assert!(both.contains("Upload `Release\\WorkspaceONE\\x.zip`"));
+        assert!(both.contains(
+            "Command to Run the Script: `powershell.exe -NoProfile -ExecutionPolicy Bypass -File Detect-7-Zip-WS1.ps1`"
+        ));
+        assert!(both.contains("Custom Script File: `Release\\WorkspaceONE\\Detect-7-Zip-WS1.ps1`"));
+        assert!(both.contains("App exists, Application Identifier `{X}`."));
         assert!(
-            !none.contains("Configuration Manager") && !none.contains("Intune"),
+            both.contains("Install Command: `Invoke-AppDeployToolkit.exe -DeploymentType Install`")
+        );
+        assert!(both.contains("Input: `Invoke-AppDeployToolkit.exe -DeploymentType Uninstall`"));
+        assert!(both.contains("Installer Success Exit Code: 0\n"));
+        assert!(both.contains(
+            "Installer Reboot Exit Code: 3010. The package also ends with 1641 when a restart is needed."
+        ));
+        let none = readme_deploy(&project(), &info(false, false, false)).unwrap();
+        assert!(
+            !none.contains("Configuration Manager")
+                && !none.contains("Intune")
+                && !none.contains("Workspace ONE"),
             "{none}"
         );
         assert!(!none.contains("\n\n\n"));
+        let ws1 = readme_deploy(&project(), &info(false, false, true)).unwrap();
+        assert!(ws1.contains("## Workspace ONE") && !ws1.contains("## Intune"));
     }
 
     #[test]
     fn deploy_notes_follow_install_as_and_deploy_mode() {
-        let system = readme_deploy(&project(), &info(true, true)).unwrap();
+        let system = readme_deploy(&project(), &info(true, true, true)).unwrap();
         assert!(system.contains("Install behaviour: System."), "{system}");
         assert!(system.contains("Install for system, whether or not a user is logged on"));
         assert!(!system.contains("defaults to"));
+        assert!(system.contains("Run as: System (Install Context: Device in older consoles)."));
+        assert!(system.contains("Admin Privileges: Yes\n"));
 
         let mut p = project();
         p.deployment.install_as = adtwrap_types::InstallAs::User;
         p.deployment.deploy_mode = adtwrap_types::DeployMode::Interactive;
         p.deployment.require_admin = true;
-        let user = readme_deploy(&p, &info(true, true)).unwrap();
+        let user = readme_deploy(&p, &info(true, true, true)).unwrap();
         assert!(user.contains("Install behaviour: User."), "{user}");
         assert!(user.contains("Install for user, only when a user is logged on"));
         assert!(!user.contains("SYSTEM") && !user.contains("Install for system"));
-        assert!(user.contains("This package defaults to `Interactive`."));
+        assert!(user.contains("This package defaults to `Interactive`,"));
+        assert!(user.contains(
+            "| Uninstall | `Invoke-AppDeployToolkit.exe -DeploymentType Uninstall -DeployMode Interactive` |"
+        ));
+        assert!(
+            system.contains("| Install | `Invoke-AppDeployToolkit.exe -DeploymentType Install` |")
+        );
         assert!(user.contains("fails with 60008 for a standard user"));
+        assert!(user.contains("Run as: User (Install Context: User in older consoles)."));
+        assert!(!user.contains("Install Context: Device"));
+        assert!(user.contains(
+            "Install Command: `Invoke-AppDeployToolkit.exe -DeploymentType Install -DeployMode Interactive`"
+        ));
         p.deployment.require_admin = false;
-        let user = readme_deploy(&p, &info(true, true)).unwrap();
+        let user = readme_deploy(&p, &info(true, true, true)).unwrap();
         assert!(!user.contains("60008 for a standard user"));
+        assert!(user.contains("Admin Privileges: No\n"));
     }
 
     #[test]
@@ -371,7 +436,7 @@ mod tests {
         let mut p = project();
         p.deployment.success_exit_codes = vec![0, 1707];
         p.deployment.reboot_exit_codes = vec![3010];
-        let r = readme_deploy(&p, &info(false, false)).unwrap();
+        let r = readme_deploy(&p, &info(false, false, false)).unwrap();
         assert!(r.contains("| 1707 | Success | Success |"), "{r}");
         assert!(r.contains("| 3010 | Restart required | Success, restart |"));
         assert!(r.contains("| 1602 | The user deferred the installation (`UI.DeferExitCode`)"));
@@ -379,7 +444,7 @@ mod tests {
 
     #[test]
     fn report_lists_steps() {
-        let r = packaging_report(&project(), &info(false, false)).unwrap();
+        let r = packaging_report(&project(), &info(false, false, false)).unwrap();
         assert!(
             r.contains("- **Main**: Install the MSI: `Start-ADTMsiProcess -Action 'Install'`"),
             "{r}"

@@ -1,4 +1,4 @@
-//! Publish: hand the build to Configuration Manager and Intune.
+//! Publish: hand the build to Configuration Manager, Intune and Workspace ONE.
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
@@ -13,7 +13,14 @@ use crate::state::ctx;
 struct PublishInfo {
     intunewin: Option<String>,
     sccm_script: Option<String>,
+    workspaceone: Option<Ws1Files>,
     console: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+struct Ws1Files {
+    zip: String,
+    detect_script: String,
 }
 
 pub fn view() -> impl IntoView {
@@ -90,6 +97,20 @@ pub fn view() -> impl IntoView {
                     <dl class="kv"><dt>"Package"</dt><dd class="mono">{f.clone()}</dd></dl>
                     <p class="note">"Upload it in the Intune admin center as a Windows app (Win32); README-DEPLOY.md lists the commands and the detection script. Uploading from adtwrap comes later."</p>
                     <div class="row-actions"><button class="btn" type="button" on:click=show(Some(f))>"Show in Explorer"</button></div>
+                }.into_any(),
+            })}
+        </section>
+        <section class="group" data-feature="workspaceone">
+            <h3>"Workspace ONE"</h3>
+            {move || info.get().map(|i| match i.workspaceone.clone() {
+                None => view! { <p class="note">"Build the package to create the zip and the detection script in Release\\WorkspaceONE."</p> }.into_any(),
+                Some(w) => view! {
+                    <dl class="kv">
+                        <dt>"Package"</dt><dd class="mono">{w.zip.clone()}</dd>
+                        <dt>"Detection"</dt><dd class="mono">{w.detect_script.clone()}</dd>
+                    </dl>
+                    <p class="note">"Upload both in the UEM console as a Windows app; the Workspace ONE section of README-DEPLOY.md lists the commands and settings to enter."</p>
+                    <div class="row-actions"><button class="btn" type="button" on:click=show(Some(w.zip))>"Show in Explorer"</button></div>
                 }.into_any(),
             })}
         </section>

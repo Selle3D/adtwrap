@@ -86,6 +86,9 @@ impl PackagePath {
     pub fn release_detection(&self) -> PathBuf {
         self.release().join("Detection")
     }
+    pub fn release_workspaceone(&self) -> PathBuf {
+        self.release().join("WorkspaceONE")
+    }
 
     pub fn exists(&self) -> bool {
         self.project().join(PROJECT_FILE).is_file()

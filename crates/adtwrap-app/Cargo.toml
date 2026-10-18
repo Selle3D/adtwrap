@@ -15,6 +15,7 @@ adtwrap-catalog.workspace = true
 adtwrap-inspect.workspace = true
 adtwrap-gen.workspace = true
 adtwrap-psadt.workspace = true
+zip.workspace = true
 adtwrap-workspace.workspace = true
 adtwrap-runner.workspace = true
 adtwrap-intune.workspace = true
@@ -28,6 +29,7 @@ walkdir.workspace = true
 [dev-dependencies]
 tempfile.workspace = true
 adtwrap-psadt.workspace = true
+zip.workspace = true
 
 [lints]
 workspace = true

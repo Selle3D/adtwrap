@@ -13,6 +13,19 @@ fn msi() -> std::path::PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/7z2409-x64.msi")
 }
 
+/// Files and folders under `root`, not counting it.
+fn walkdir_count(root: &Path) -> usize {
+    let mut n = 0;
+    for e in std::fs::read_dir(root).unwrap() {
+        let p = e.unwrap().path();
+        n += 1;
+        if p.is_dir() {
+            n += walkdir_count(&p);
+        }
+    }
+    n
+}
+
 #[test]
 fn msi_to_release_to_next_version() {
     let tmp = tempfile::tempdir().unwrap();
@@ -23,6 +36,7 @@ fn msi_to_release_to_next_version() {
     let mut settings = Settings::default();
     settings.paths.psadt_cache = Some(tmp.path().join("cache"));
     settings.features.intune = false;
+    settings.features.workspaceone = true;
     let env = Env::fixed("A. Selle", "2026-10-17");
 
     let made = new_package(
@@ -109,6 +123,36 @@ fn msi_to_release_to_next_version() {
     .unwrap();
     assert_eq!(manifest["psadt"]["version"], "4.1.8");
     assert_eq!(manifest["packager"], "A. Selle");
+    assert_eq!(
+        manifest["commands"]["install"],
+        "Invoke-AppDeployToolkit.exe -DeploymentType Install"
+    );
+    assert!(release.join("SCCM").join("Publish-SCCM.ps1").is_file());
+    assert!(!release.join("Intune").exists(), "Intune is off");
+
+    // Workspace ONE: the toolkit zipped with the launcher at its root, and the detection
+    // script that answers with its exit code.
+    let ws1 = release.join("WorkspaceONE");
+    let detect = std::fs::read_to_string(ws1.join("Detect-7-Zip-WS1.ps1")).unwrap();
+    assert!(detect.contains("exit 1"));
+    let zip = zip::ZipArchive::new(
+        std::fs::File::open(ws1.join("Igor_Pavlov_7-Zip_24.09_x64_EN_01.zip")).unwrap(),
+    )
+    .unwrap();
+    let names: Vec<String> = zip.file_names().map(|n| n.unwrap().into_owned()).collect();
+    for f in [
+        "Invoke-AppDeployToolkit.exe",
+        "Invoke-AppDeployToolkit.ps1",
+        "PSAppDeployToolkit/PSAppDeployToolkit.psd1",
+        "Files/7z2409-x64.msi",
+    ] {
+        assert!(names.iter().any(|n| n == f), "{f}: {names:?}");
+    }
+    assert_eq!(
+        names.len(),
+        walkdir_count(&psadt),
+        "every file and folder of Release\\PSADT"
+    );
 
     let docs = made.project_dir.parent().unwrap().join("Documentation");
     let deploy = std::fs::read_to_string(docs.join("README-DEPLOY.md")).unwrap();
@@ -116,6 +160,24 @@ fn msi_to_release_to_next_version() {
         deploy.contains("## Configuration Manager") && !deploy.contains("## Intune"),
         "Intune is off"
     );
+    assert!(deploy.contains("## Workspace ONE"));
+    assert!(
+        deploy.contains("Upload `Release\\WorkspaceONE\\Igor_Pavlov_7-Zip_24.09_x64_EN_01.zip`")
+    );
+    assert!(deploy.contains("-File Detect-7-Zip-WS1.ps1`"));
+
+    // Turned off, the next build removes the folder.
+    settings.features.workspaceone = false;
+    build(
+        &settings,
+        &company,
+        &made.project_dir,
+        &opts,
+        &env,
+        &mut |_| {},
+    )
+    .unwrap();
+    assert!(!ws1.exists());
     assert!(
         std::fs::read_to_string(docs.join("PACKAGING-REPORT.md"))
             .unwrap()

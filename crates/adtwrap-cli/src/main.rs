@@ -160,6 +160,8 @@ enum Command {
         intune: Option<OnOff>,
         #[arg(long, value_enum)]
         sccm: Option<OnOff>,
+        #[arg(long, value_enum)]
+        workspaceone: Option<OnOff>,
     },
 }
 
@@ -594,20 +596,28 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 settings.psadt.default_version, settings.psadt.source
             );
         }
-        Command::Features { intune, sccm } => {
+        Command::Features {
+            intune,
+            sccm,
+            workspaceone,
+        } => {
             if let Some(v) = intune {
                 settings.features.intune = matches!(v, OnOff::On);
             }
             if let Some(v) = sccm {
                 settings.features.sccm = matches!(v, OnOff::On);
             }
-            if intune.is_some() || sccm.is_some() {
+            if let Some(v) = workspaceone {
+                settings.features.workspaceone = matches!(v, OnOff::On);
+            }
+            if intune.is_some() || sccm.is_some() || workspaceone.is_some() {
                 settings.save(&settings_dir)?;
             }
             println!(
-                "intune: {}\nsccm:   {}",
+                "intune:       {}\nsccm:         {}\nworkspaceone: {}",
                 on_off(settings.features.intune),
-                on_off(settings.features.sccm)
+                on_off(settings.features.sccm),
+                on_off(settings.features.workspaceone)
             );
         }
     }

@@ -28,6 +28,7 @@ dependencies = [
  "tempfile",
  "thiserror",
  "walkdir",
+ "zip",
 ]
 
 [[package]]

@@ -386,7 +386,7 @@ pub async fn package(
     let held = lock::read(&p.project());
     let me = Env::current();
     let mut release = Vec::new();
-    for sub in ["PSADT", "Intune", "Detection"] {
+    for sub in ["PSADT", "Intune", "SCCM", "WorkspaceONE", "Detection"] {
         let d = p.release().join(sub);
         if sub == "PSADT" {
             if d.is_dir() {
@@ -821,6 +821,14 @@ pub async fn show_in_explorer(state: tauri::State<'_, State>, path: String) -> R
     if p.is_dir() {
         cmd.arg(display(&p));
     } else {
+        // Explorer reads `/select,"C:\a b\f"` but not the whole argument quoted, which is
+        // what `arg` does with a space in the path; a path cannot hold a `"`.
+        #[cfg(windows)]
+        std::os::windows::process::CommandExt::raw_arg(
+            &mut cmd,
+            format!("/select,\"{}\"", display(&p)),
+        );
+        #[cfg(not(windows))]
         cmd.arg(format!("/select,{}", display(&p)));
     }
     cmd.spawn().map(|_| ()).map_err(e)
@@ -1051,7 +1059,15 @@ pub fn pfx_password(
 pub struct PublishInfo {
     intunewin: Option<String>,
     sccm_script: Option<String>,
+    workspaceone: Option<Ws1Files>,
     console: bool,
+}
+
+/// What a build wrote to `Release\WorkspaceONE` for upload in the UEM console.
+#[derive(Serialize)]
+pub struct Ws1Files {
+    zip: String,
+    detect_script: String,
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -1068,10 +1084,38 @@ pub async fn publish_info(state: tauri::State<'_, State>, project_dir: String) -
         })
         .map(|f| display(&f));
     let script = p.release().join("SCCM").join("Publish-SCCM.ps1");
+    let workspaceone = if state.settings().features.workspaceone {
+        ws1_files(&p.release_workspaceone())
+    } else {
+        None
+    };
     Ok(PublishInfo {
         intunewin,
         sccm_script: script.is_file().then(|| display(&script)),
+        workspaceone,
         console: std::env::var_os("SMS_ADMIN_UI_PATH").is_some(),
+    })
+}
+
+/// The zip and the detection script in `Release\WorkspaceONE`; both or none, since half of
+/// it is nothing to upload.
+fn ws1_files(dir: &Path) -> Option<Ws1Files> {
+    let files: Vec<PathBuf> = std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|f| f.is_file())
+        .collect();
+    let zip = files
+        .iter()
+        .find(|f| f.extension().is_some_and(|x| x.eq_ignore_ascii_case("zip")))?;
+    let detect = files.iter().find(|f| {
+        f.file_name()
+            .is_some_and(|n| n.to_string_lossy().ends_with("-WS1.ps1"))
+    })?;
+    Some(Ws1Files {
+        zip: display(zip),
+        detect_script: display(detect),
     })
 }
 

@@ -1,7 +1,10 @@
-//! `Detect-<App>.ps1`: one script that Intune and Configuration Manager both accept.
+//! `Detect-<App>.ps1`: one script that Intune and Configuration Manager both accept, and a
+//! variant for Workspace ONE.
 //!
-//! It writes `Installed` and exits 0 when every rule matches, and exits 0 silently
-//! otherwise. Both tools read "something on stdout" as installed.
+//! [`Style::Stdout`] writes `Installed` and exits 0 when every rule matches, and exits 0
+//! silently otherwise; Intune and Configuration Manager read "something on stdout" as
+//! installed. [`Style::ExitCode`] exits 0 when every rule matches and 1 otherwise, which is
+//! what Workspace ONE's custom script criterion reads.
 
 use adtwrap_types::{DetectionRule, FileCheck, Project, RegistryCheck, VersionOp};
 
@@ -16,7 +19,20 @@ const HELPERS: &str = r#"function ConvertTo-DetectVersion([string]$Value)
 }
 "#;
 
+/// How the script reports that the application is installed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Style {
+    /// Output on stdout means installed; the exit code is always 0.
+    Stdout,
+    /// Exit code 0 means installed, 1 not installed.
+    ExitCode,
+}
+
 pub fn render(project: &Project, generator: &str) -> String {
+    render_with(project, generator, Style::Stdout)
+}
+
+pub fn render_with(project: &Project, generator: &str, style: Style) -> String {
     let a = &project.app;
     let mut out = String::from(BOM);
     out.push_str(&format!(
@@ -27,12 +43,24 @@ pub fn render(project: &Project, generator: &str) -> String {
         a.arch.as_str(),
         comment(generator)
     ));
-    out.push_str("# Writes 'Installed' and exits 0 when every rule matches; otherwise exits 0 with no output.\r\n");
+    out.push_str(match style {
+        Style::Stdout => "# Writes 'Installed' and exits 0 when every rule matches; otherwise exits 0 with no output.\r\n",
+        Style::ExitCode => "# Exits 0 when every rule matches (installed); otherwise exits 1.\r\n",
+    });
     out.push_str("$ErrorActionPreference = 'SilentlyContinue'\r\n\r\n");
 
     if let [DetectionRule::Script { script }] = project.detection.as_slice() {
-        out.push_str(&script.replace("\r\n", "\n").replace('\n', "\r\n"));
-        out.push_str("\r\n");
+        let script = script.replace("\r\n", "\n").replace('\n', "\r\n");
+        match style {
+            Style::Stdout => {
+                out.push_str(&script);
+                out.push_str("\r\n");
+            }
+            // Output from the script means installed, as for the other tools.
+            Style::ExitCode => out.push_str(&format!(
+                "$o = & {{\r\n{script}\r\n}}\r\nif ($o) {{ exit 0 }} else {{ exit 1 }}\r\n"
+            )),
+        }
         return out;
     }
 
@@ -47,12 +75,18 @@ pub fn render(project: &Project, generator: &str) -> String {
         out.push_str("}\r\n");
         tests.push(format!("({name})"));
     }
+    let (installed, missing) = match style {
+        Style::Stdout => ("Write-Output 'Installed'", "exit 0"),
+        Style::ExitCode => ("exit 0", "exit 1"),
+    };
     if tests.is_empty() {
-        out.push_str("\r\n# No detection rules are defined.\r\nexit 0\r\n");
+        out.push_str(&format!(
+            "\r\n# No detection rules are defined.\r\n{missing}\r\n"
+        ));
         return out;
     }
     out.push_str(&format!(
-        "\r\nif ({})\r\n{{\r\n    Write-Output 'Installed'\r\n}}\r\nexit 0\r\n",
+        "\r\nif ({})\r\n{{\r\n    {installed}\r\n}}\r\n{missing}\r\n",
         tests.join(" -and ")
     ));
     out
@@ -270,11 +304,16 @@ mod tests {
             value: None,
             wow6432: false,
         });
-        let s = render(&p, "adtwrap test\r\niex('calc')");
+        for style in [Style::Stdout, Style::ExitCode] {
+            hostile_script_stays_data(&render_with(&p, "adtwrap test\r\niex('calc')", style));
+        }
+    }
+
+    fn hostile_script_stays_data(s: &str) {
         assert!(s.starts_with('\u{feff}'));
         let header = s.lines().next().unwrap();
         assert!(!header.contains("#>") && header.contains("iex('calc')"));
-        let Some(parsed) = crate::ps::parsed::parse(&s) else {
+        let Some(parsed) = crate::ps::parsed::parse(s) else {
             return;
         };
         assert_eq!(parsed.errors, Vec::<String>::new());
@@ -317,5 +356,93 @@ mod tests {
         });
         let s = render(&p, "t");
         assert!(s.contains("if (Test-Path C:\\x) { 'yes' }") && !s.contains("Test-Rule1"));
+        let s = render_with(&p, "t", Style::ExitCode);
+        assert!(s.contains("$o = & {\r\nif (Test-Path C:\\x) { 'yes' }\r\n}\r\n"));
+        assert!(s.ends_with("if ($o) { exit 0 } else { exit 1 }\r\n"));
+    }
+
+    /// Runs `script` in Windows PowerShell; its exit code and what it wrote.
+    fn run(script: &str) -> (i32, String) {
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join("Detect.ps1");
+        std::fs::write(&f, script).unwrap();
+        let out = std::process::Command::new("powershell.exe")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+            ])
+            .arg(&f)
+            .output()
+            .unwrap();
+        (
+            out.status.code().unwrap(),
+            String::from_utf8_lossy(&out.stdout).trim().to_string(),
+        )
+    }
+
+    #[test]
+    fn exit_codes_follow_the_rules() {
+        if !cfg!(windows) {
+            return;
+        }
+        let key = format!("Software\\adtwrap-detect-test-{}", std::process::id());
+        let set = std::process::Command::new("reg.exe")
+            .args([
+                "add",
+                &format!("HKCU\\{key}"),
+                "/v",
+                "Version",
+                "/d",
+                "24.09",
+                "/f",
+            ])
+            .output()
+            .unwrap();
+        assert!(set.status.success());
+        let rule = |data: &str| DetectionRule::Registry {
+            hive: "HKCU".into(),
+            key: key.clone(),
+            value: Some("Version".into()),
+            check: RegistryCheck::Version(VersionOp::GreaterThanOrEqual),
+            data: Some(data.into()),
+            wow6432: false,
+        };
+        let script = |s: &str| DetectionRule::Script { script: s.into() };
+        let project = |rules: Vec<DetectionRule>| {
+            let mut p = Project::new(App::new("V", "A", "1"));
+            p.detection = rules;
+            p
+        };
+        let cases = [
+            (vec![rule("24.0")], true),
+            (vec![rule("25.0")], false),
+            (vec![], false),
+            (vec![script("'yes'")], true),
+            (vec![script("$null")], false),
+            (vec![rule("24.0"), script("'yes'")], true),
+            (vec![rule("24.0"), script("$null")], false),
+        ];
+        let results: Vec<_> = cases
+            .iter()
+            .map(|(rules, installed)| {
+                let p = project(rules.clone());
+                let exit = run(&render_with(&p, "t", Style::ExitCode));
+                let stdout = run(&render(&p, "t"));
+                (*installed, exit, stdout)
+            })
+            .collect();
+        std::process::Command::new("reg.exe")
+            .args(["delete", &format!("HKCU\\{key}"), "/f"])
+            .output()
+            .unwrap();
+        for (i, (installed, (code, _), (stdout_code, out))) in results.into_iter().enumerate() {
+            assert_eq!(code, if installed { 0 } else { 1 }, "case {i}, exit code");
+            assert_eq!(stdout_code, 0, "case {i}, stdout style always exits 0");
+            // A lone script rule's output is passed through as it is.
+            assert_eq!(!out.is_empty(), installed, "case {i}, stdout style: {out}");
+        }
     }
 }

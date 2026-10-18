@@ -6,11 +6,11 @@ Package `{{ package_name }}`, revision {{ app.revision }}, built {{ date }} by {
 
 | Action | Command |
 |---|---|
-| Install | `Invoke-AppDeployToolkit.exe -DeploymentType Install` |
-| Uninstall | `Invoke-AppDeployToolkit.exe -DeploymentType Uninstall` |
-| Repair | `Invoke-AppDeployToolkit.exe -DeploymentType Repair` |
+| Install | `{{ commands.install }}` |
+| Uninstall | `{{ commands.uninstall }}` |
+| Repair | `{{ commands.repair }}` |
 
-Add `-DeployMode Silent` for a run without any dialogs.{% if deploy_mode != "Auto" %} This package defaults to `{{ deploy_mode }}`.{% endif %}
+{% if deploy_mode == "Auto" %}Add `-DeployMode Silent` for a run without any dialogs.{% else %}This package defaults to `{{ deploy_mode }}`, so the command lines pass it; use `-DeployMode Silent` instead for a run without any dialogs.{% endif %}
 
 {% if install_as == "user" %}
 The package installs for the signed-in user, in that user's context: deploy it as such (Intune install behaviour User, Configuration Manager Install for user).{% if require_admin %} It still requires administrator rights (`RequireAdmin`), so it fails with 60008 for a standard user; turn that off for a per-user package.{% endif %}
@@ -74,4 +74,54 @@ Configuration Manager console (try it with `-WhatIf` first). By hand:
 {%- if portal.categories %}
 5. Categories: {{ portal.categories | join(", ") }}
 {%- endif %}
+{% endif %}
+
+
+{% if workspaceone %}
+## Workspace ONE
+
+In the Workspace ONE UEM console, go to Resources > Apps > Native Apps > Internal and select
+Add > Application File.
+
+1. Upload `Release\WorkspaceONE\{{ workspaceone_zip }}`; it is not a dependency file. The zip holds `Release\PSADT` with `Invoke-AppDeployToolkit.exe` at its root.
+2. Details and Images:
+   - Name: {{ app.vendor }} {{ app.name }}
+   - Version: {{ app.version }}
+   - Supported Processor Architecture: {{ app.arch }}
+{% if app.description %}
+   - Description: {{ app.description }}
+{% endif %}
+{% if portal.information_url %}
+   - URL: {{ portal.information_url }}
+{% endif %}
+{% if app.icon %}
+   - Images > Icon: `{{ app.icon }}` from the project folder
+{% endif %}
+3. Files > App Uninstall Process: Use Custom Script, Input: `{{ commands.uninstall }}`
+4. Deployment Options > How To Install:
+{% if install_as == "user" %}
+   - Run as: User (Install Context: User in older consoles). The package installs in the signed-in user's context.
+{% else %}
+   - Run as: System (Install Context: Device in older consoles).
+{% endif %}
+   - Install Command: `{{ commands.install }}`
+   - Admin Privileges: {% if require_admin %}Yes{% else %}No{% endif %}
+
+{% if ws1_success %}
+   - Installer Success Exit Code: {{ ws1_success | first }}{% if ws1_success | length > 1 %}. The package also ends with {{ ws1_success[1:] | join(", ") }} on success.{% endif %}
+
+{% endif %}
+{% if ws1_reboot %}
+   - Installer Reboot Exit Code: {{ ws1_reboot | first }}{% if ws1_reboot | length > 1 %}. The package also ends with {{ ws1_reboot[1:] | join(", ") }} when a restart is needed.{% endif %}
+
+{% endif %}
+5. Deployment Options > When To Call Install Complete: Identify Application By Using Custom Script.
+   - Script Type: PowerShell
+   - Command to Run the Script: `powershell.exe -NoProfile -ExecutionPolicy Bypass -File {{ workspaceone_detect }}`
+   - Custom Script File: `Release\WorkspaceONE\{{ workspaceone_detect }}`. It exits 0 when the application is installed and 1 when it is not.
+   - Success Exit Code: 0
+{% if msi_codes %}
+
+   For an MSI you can instead Identify Application By Defining Criteria: App exists, Application Identifier {% for c in msi_codes %}`{{ c }}`{% if not loop.last %} and {% endif %}{% endfor %}.
+{% endif %}
 {% endif %}

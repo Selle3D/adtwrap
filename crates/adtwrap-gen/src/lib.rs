@@ -3,6 +3,7 @@
 //! Everything here is text in, text out. Copying files and deciding where they go is
 //! the application layer's job.
 
+pub mod commands;
 pub mod detect;
 pub mod docs;
 pub mod ps;

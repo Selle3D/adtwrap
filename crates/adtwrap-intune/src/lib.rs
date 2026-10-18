@@ -11,7 +11,7 @@
 //! The keys are random per package and travel in Detection.xml, which Intune reads when the
 //! file is uploaded.
 
-use std::io::{Cursor, Write};
+use std::io::{Cursor, Seek, Write};
 use std::path::{Path, PathBuf};
 
 use aes::Aes256;
@@ -130,9 +130,15 @@ pub fn pack(source: &Path, setup_file: &str, out: &Path) -> Result<Package> {
     })
 }
 
-/// Zips a folder, paths relative to it with forward slashes.
+/// Zips a folder in memory.
 fn zip_folder(source: &Path) -> Result<Vec<u8>> {
-    let mut z = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    Ok(zip_folder_to(source, Cursor::new(Vec::new()))?.into_inner())
+}
+
+/// Zips a folder into `out`, paths relative to it with forward slashes, reading each file
+/// as a stream. Returns `out` when the archive is finished.
+pub fn zip_folder_to<W: Write + Seek>(source: &Path, out: W) -> Result<W> {
+    let mut z = zip::ZipWriter::new(out);
     let opts = SimpleFileOptions::default()
         .compression_method(zip::CompressionMethod::Deflated)
         .large_file(true);
@@ -153,11 +159,11 @@ fn zip_folder(source: &Path) -> Result<Vec<u8>> {
             z.add_directory(format!("{rel}/"), opts)?;
         } else {
             z.start_file(rel, opts)?;
-            let data = std::fs::read(e.path()).map_err(io(e.path()))?;
-            z.write_all(&data).map_err(io(e.path()))?;
+            let mut file = std::fs::File::open(e.path()).map_err(io(e.path()))?;
+            std::io::copy(&mut file, &mut z).map_err(io(e.path()))?;
         }
     }
-    Ok(z.finish()?.into_inner())
+    Ok(z.finish()?)
 }
 
 /// `HMAC | IV | AES-256-CBC(data)`, the HMAC taken over `IV | ciphertext`.

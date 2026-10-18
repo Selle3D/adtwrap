@@ -12,7 +12,8 @@ Version 0.2.0. See [CHANGELOG.md](CHANGELOG.md) for what changed.
 - Test runs in Windows Sandbox or on this machine, with leftover checks, scenario checks and
   detection suggestions.
 - Upgrade rules that remove earlier versions before the install.
-- A native `.intunewin` file for Intune, and `Publish-SCCM.ps1` for Configuration Manager.
+- A native `.intunewin` file for Intune, `Publish-SCCM.ps1` for Configuration Manager, and a
+  zip with a detection script for Omnissa Workspace ONE UEM.
 - Signing of generated scripts with the company certificate.
 - adtwrap itself ships as an MSI and a portable zip.
 
@@ -20,7 +21,6 @@ Version 0.2.0. See [CHANGELOG.md](CHANGELOG.md) for what changed.
 
 - Uploading to Intune through Microsoft Graph (today you upload the `.intunewin` yourself).
 - Azure Trusted Signing.
-- Workspace ONE UEM export.
 - Code-signed adtwrap binaries.
 
 ## Quick start
@@ -41,8 +41,9 @@ $a = ".\target\release\adtwrap.exe"
 
 Each package lives in `<company>\<Vendor>\<App>\<Version>\` with `Documentation\` (NOTES.md for
 the next packager, the packaging report, the changelog and deployment notes), `Project\`
-(`adtwrap.toml`, `Files`, `SupportFiles`, `Assets`) and `Release\` (`PSADT`, `Intune`, `Detection`, and `SCCM` with `Publish-SCCM.ps1`). `Intune` and
-`SCCM` appear only while that tool is switched on.
+(`adtwrap.toml`, `Files`, `SupportFiles`, `Assets`) and `Release\` (`PSADT`, `Intune`, `Detection`,
+`SCCM` with `Publish-SCCM.ps1`, and `WorkspaceONE`). `Intune`, `SCCM` and `WorkspaceONE` appear
+only while that tool is switched on.
 
 ### Commands
 
@@ -64,7 +65,7 @@ Project arguments default to the current folder.
 | `catalog list [filter]` / `catalog show <name>` | The PSADT command catalog. |
 | `footprint <file.tsv> [--judge] [--builtin]` | Show what a sandbox difference file leaves after the ignore lists. |
 | `psadt` | PSAppDeployToolkit versions available locally. |
-| `features [--intune on\|off] [--sccm on\|off]` | Turn the deployment tools on or off. |
+| `features [--intune on\|off] [--sccm on\|off] [--workspaceone on\|off]` | Turn the deployment tools on or off. |
 
 ### Upgrade and Publish
 
@@ -84,9 +85,15 @@ The **Publish** step hands a build to the deployment tools. Build first; it uses
 - **Intune.** adtwrap builds the `.intunewin` file. You upload it in the Intune admin center as
   a Windows app (Win32); `README-DEPLOY.md` in the package lists the commands and the detection
   script. Uploading from adtwrap is not available yet.
+- **Workspace ONE.** adtwrap builds `Release\WorkspaceONE\<package>.zip` (the `PSADT` folder,
+  with the signed scripts when signing is on) and `Detect-<App>-WS1.ps1`, a detection script
+  that exits 0 when the application is installed and 1 when it is not. You upload both in the
+  Workspace ONE UEM console under Resources > Apps > Native Apps > Internal; `README-DEPLOY.md`
+  lists the value for every field. adtwrap does not connect to Workspace ONE.
 
-Settings → Deployment tools switches Intune and SCCM on or off (also `adtwrap features`). A tool that
-is off is hidden in the window and skipped at build; with both off the Publish step is hidden.
+Settings → Deployment tools switches Intune, SCCM and Workspace ONE on or off (also
+`adtwrap features`). Intune and SCCM are on by default, Workspace ONE is off. A tool that is off
+is hidden in the window and skipped at build; with all three off the Publish step is hidden.
 
 ### Testing in Windows Sandbox
 

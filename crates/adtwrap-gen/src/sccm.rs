@@ -5,7 +5,7 @@
 //! deployment type that runs the toolkit and uses the package's detection script, and
 //! distributes the content. `-WhatIf` shows what it would do.
 
-use adtwrap_types::{DeployMode, Project};
+use adtwrap_types::{DeploymentKind, Project};
 
 use crate::ps::{BOM, comment, quote};
 
@@ -117,9 +117,9 @@ try {{
             -Description {description} -LocalizedApplicationName {display} | Out-Null
         Add-CMScriptDeploymentType -ApplicationName $ApplicationName -DeploymentTypeName "$ApplicationName (PSADT)" `
             -ContentLocation $content `
-            -InstallCommand 'Invoke-AppDeployToolkit.exe -DeploymentType Install{deploy_mode}' `
-            -UninstallCommand 'Invoke-AppDeployToolkit.exe -DeploymentType Uninstall{deploy_mode}' `
-            -RepairCommand 'Invoke-AppDeployToolkit.exe -DeploymentType Repair{deploy_mode}' `
+            -InstallCommand {install} `
+            -UninstallCommand {uninstall} `
+            -RepairCommand {repair} `
             -ScriptLanguage PowerShell -ScriptText (Get-Content -LiteralPath $detection -Raw) `
             -InstallationBehaviorType {behaviour} `
             -UserInteractionMode Hidden -MaximumRuntimeMins 60 -EstimatedRuntimeMins 15 | Out-Null
@@ -148,11 +148,18 @@ finally {{
         app = quote(&a.name),
         version = quote(&a.version),
         description = quote(description),
-        // Auto lets the toolkit choose by session, as the package's own default does.
-        deploy_mode = match d.deploy_mode {
-            DeployMode::Auto => String::new(),
-            m => format!(" -DeployMode {}", m.psadt()),
-        },
+        install = quote(&crate::commands::line(
+            DeploymentKind::Install,
+            d.deploy_mode
+        )),
+        uninstall = quote(&crate::commands::line(
+            DeploymentKind::Uninstall,
+            d.deploy_mode
+        )),
+        repair = quote(&crate::commands::line(
+            DeploymentKind::Repair,
+            d.deploy_mode
+        )),
         return_codes = return_codes,
         display = quote(&format!("{} {}", a.name, a.version)),
         // A per-user package installs in the signed-in user's context, so only then.
@@ -168,7 +175,7 @@ finally {{
 #[cfg(test)]
 mod tests {
     use super::*;
-    use adtwrap_types::App;
+    use adtwrap_types::{App, DeployMode};
 
     #[test]
     fn script_names_the_package_and_parses() {

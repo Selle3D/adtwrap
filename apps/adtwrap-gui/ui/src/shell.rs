@@ -57,6 +57,9 @@ pub fn App() -> impl IntoView {
         if !f.sccm {
             s.push_str(" no-sccm");
         }
+        if !f.workspaceone {
+            s.push_str(" no-workspaceone");
+        }
         s
     };
 
