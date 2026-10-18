@@ -118,7 +118,7 @@ fn render(op: &Op, user: bool) -> String {
         Op::DeleteValue { key, name } => format!(
             "Remove-ADTRegistryKey -LiteralPath {} -Name {}{sid}",
             quote(&short(key)),
-            quote(name)
+            quote(value_name(name))
         ),
         Op::Set { key, name, value } => {
             let (ty, v) = match value {
@@ -151,10 +151,15 @@ fn render(op: &Op, user: bool) -> String {
             format!(
                 "Set-ADTRegistryKey -LiteralPath {} -Name {} -Type {ty} -Value {v}{sid}",
                 quote(&short(key)),
-                quote(name)
+                quote(value_name(name))
             )
         }
     }
+}
+
+/// The default value (`@` in a .reg file) is `(Default)` to PSADT, which rejects an empty name.
+fn value_name(name: &str) -> &str {
+    if name.is_empty() { "(Default)" } else { name }
 }
 
 fn parse(text: &str) -> Result<Vec<Op>, RegError> {
@@ -365,7 +370,8 @@ mod tests {
             r"Set-ADTRegistryKey -LiteralPath 'HKLM\SOFTWARE\Contoso\App' -Name 'Server' -Type String -Value 'app.contoso.local'"
         );
         assert!(ps.contains("-Name 'Port' -Type DWord -Value 8080"));
-        assert!(ps.contains("-Name '' -Type String -Value 'default'"));
+        assert!(ps.contains("-Name '(Default)' -Type String -Value 'default'"));
+        assert!(!ps.contains("-Name ''"));
         assert!(ps.contains("-Name 'Path' -Type ExpandString -Value '%ProgramFiles%'"));
         assert!(ps.contains("-Name 'List' -Type MultiString -Value @('a', 'b')"));
         assert!(ps.contains("-Name 'Big' -Type QWord -Value 1"));
@@ -379,6 +385,18 @@ mod tests {
         ));
         assert!(ps.contains("Invoke-ADTAllUsersRegistryAction -ScriptBlock {"));
         assert!(ps.contains(r"    Set-ADTRegistryKey -LiteralPath 'HKCU\Software\Contoso\App' -Name 'Theme' -Type String -Value 'dark' -SID $_.SID"));
+    }
+
+    #[test]
+    fn default_values_are_named_default() {
+        let ps = to_powershell(
+            "Windows Registry Editor Version 5.00\n\n[HKEY_LOCAL_MACHINE\\SOFTWARE\\Contoso]\n@=-\n",
+        )
+        .unwrap();
+        assert_eq!(
+            ps.trim_end(),
+            r"Remove-ADTRegistryKey -LiteralPath 'HKLM\SOFTWARE\Contoso' -Name '(Default)'"
+        );
     }
 
     #[test]

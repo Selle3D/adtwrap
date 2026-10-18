@@ -296,7 +296,7 @@ fn upgrade(rules: &[UpgradeRule]) -> Vec<Line> {
     let mut out = Vec::new();
     for (i, rule) in rules.iter().enumerate() {
         let id = format!("upgrade[{i}]");
-        let (description, call) = match rule {
+        let (description, calls) = match rule {
             UpgradeRule::ProductCode {
                 product_code,
                 description,
@@ -304,10 +304,10 @@ fn upgrade(rules: &[UpgradeRule]) -> Vec<Line> {
                 description
                     .clone()
                     .unwrap_or_else(|| format!("Remove the earlier version {product_code}")),
-                format!(
+                vec![format!(
                     "    Uninstall-ADTApplication -ProductCode {}",
                     quote(product_code)
-                ),
+                )],
             ),
             UpgradeRule::Name {
                 name,
@@ -317,36 +317,66 @@ fn upgrade(rules: &[UpgradeRule]) -> Vec<Line> {
                 exe_arguments,
                 description,
             } => {
-                let mut call = format!(
-                    "    Uninstall-ADTApplication -Name {} -NameMatch '{}'",
-                    quote(name),
-                    name_match.psadt()
-                );
-                if *application_type != ApplicationType::All {
-                    call.push_str(&format!(" -ApplicationType '{}'", application_type.psadt()));
-                }
-                if let Some(args) = exe_arguments.as_deref().filter(|a| !a.trim().is_empty()) {
-                    call.push_str(&format!(" -ArgumentList {}", quote(args)));
-                }
-                if let Some(v) = older_than.as_deref().filter(|v| !v.trim().is_empty()) {
-                    // A display version that is not a version string is left alone.
-                    call.push_str(&format!(
-                        " -FilterScript {{ try {{ [System.Version]$_.DisplayVersion -lt [System.Version]{} }} catch {{ $false }} }}",
-                        quote(v)
-                    ));
-                }
-                let what = match older_than.as_deref().filter(|v| !v.trim().is_empty()) {
+                let older_than = older_than.as_deref().filter(|v| !v.trim().is_empty());
+                let args = exe_arguments.as_deref().filter(|a| !a.trim().is_empty());
+                // PSADT passes ArgumentList on to msiexec too, where it replaces the silent
+                // defaults: with arguments, MSI and EXE entries are removed by separate calls.
+                let types = match (*application_type, args) {
+                    (ApplicationType::All, Some(a)) => {
+                        vec![
+                            (ApplicationType::Msi, None),
+                            (ApplicationType::Exe, Some(a)),
+                        ]
+                    }
+                    (ApplicationType::Exe, a) => vec![(ApplicationType::Exe, a)],
+                    (ty, _) => vec![(ty, None)],
+                };
+                let calls = types
+                    .into_iter()
+                    .map(|(ty, args)| {
+                        let mut call = format!(
+                            "    Uninstall-ADTApplication -Name {} -NameMatch '{}'",
+                            quote(name),
+                            name_match.psadt()
+                        );
+                        if ty != ApplicationType::All {
+                            call.push_str(&format!(" -ApplicationType '{}'", ty.psadt()));
+                        }
+                        if let Some(args) = args {
+                            call.push_str(&format!(" -ArgumentList {}", quote(args)));
+                        }
+                        if let Some(v) = older_than {
+                            // Both sides padded to four parts, as [version]'24.9' is older than
+                            // '24.9.0.0'. A display version that is not a version is left alone.
+                            call.push_str(&format!(
+                                " -FilterScript {{ try {{ $v = [System.Version]$_.DisplayVersion; [System.Version]::new($v.Major, $v.Minor, [System.Math]::Max($v.Build, 0), [System.Math]::Max($v.Revision, 0)) -lt [System.Version]{} }} catch {{ $false }} }}",
+                                quote(&four_parts(v))
+                            ));
+                        }
+                        call
+                    })
+                    .collect();
+                let what = match older_than {
                     Some(v) => format!("Remove versions of {name} older than {v}"),
                     None => format!("Remove installed versions of {name}"),
                 };
-                (description.clone().unwrap_or(what), call)
+                (description.clone().unwrap_or(what), calls)
             }
         };
         out.push(tagged(&id, String::new()));
         out.push(tagged(&id, format!("    ## {}", comment(&description))));
-        out.push(tagged(&id, call));
+        out.extend(calls.into_iter().map(|c| tagged(&id, c)));
     }
     out
+}
+
+/// `24.09` as `24.09.0.0`, to compare with a display version padded the same way.
+fn four_parts(v: &str) -> String {
+    let v = v.trim();
+    format!(
+        "{v}{}",
+        ".0".repeat(4usize.saturating_sub(v.split('.').count()))
+    )
 }
 
 fn pre_behaviour(kind: DeploymentKind, b: &Behaviour) -> Vec<Line> {
@@ -498,7 +528,7 @@ fn indent(line: &str, n: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use adtwrap_types::App;
+    use adtwrap_types::{App, NameMatch};
 
     const TEMPLATE: &str =
         include_str!("../tests/fixtures/psadt-4.1.8-Invoke-AppDeployToolkit.ps1");
@@ -580,5 +610,39 @@ mod tests {
         for v in ["McDonald’s", "X’;iex('calc');’", "X‘;iex('calc');‘"] {
             assert!(parsed.strings.iter().any(|s| s == v), "{v}");
         }
+    }
+
+    #[test]
+    fn upgrade_arguments_only_reach_exe_removals() {
+        let mut p = Project::new(App::new("V", "App", "2.0"));
+        for ty in [
+            ApplicationType::All,
+            ApplicationType::Msi,
+            ApplicationType::Exe,
+        ] {
+            p.upgrade.push(UpgradeRule::Name {
+                name: "App".into(),
+                name_match: NameMatch::Contains,
+                application_type: ty,
+                older_than: Some("2.0".into()),
+                exe_arguments: Some("/S".into()),
+                description: None,
+            });
+        }
+        let out = render_project(&p);
+        let calls: Vec<&str> = out
+            .text
+            .lines()
+            .filter(|l| l.contains("Uninstall-ADTApplication -Name"))
+            .collect();
+        assert_eq!(calls.len(), 4, "{calls:#?}");
+        let msi = |l: &&str| l.contains("-ApplicationType 'MSI'") && !l.contains("-ArgumentList");
+        let exe = |l: &&str| l.contains("-ApplicationType 'EXE' -ArgumentList '/S'");
+        assert!(msi(&calls[0]) && exe(&calls[1]) && msi(&calls[2]) && exe(&calls[3]));
+        assert!(
+            calls
+                .iter()
+                .all(|l| l.contains("-lt [System.Version]'2.0.0.0'"))
+        );
     }
 }

@@ -38,6 +38,14 @@ fn project() -> Project {
             exe_arguments: None,
             description: None,
         },
+        UpgradeRule::Name {
+            name: "7-Zip".into(),
+            name_match: NameMatch::Exact,
+            application_type: ApplicationType::All,
+            older_than: None,
+            exe_arguments: Some("/S".into()),
+            description: Some("Remove 7-Zip by name, MSI or EXE".into()),
+        },
     ];
     let mut pre = Action::command(
         Phase::Pre,

@@ -6,8 +6,8 @@ use std::path::Path;
 use adtwrap_catalog::validate_action;
 use adtwrap_types::relpath::{plain_name_problem, relative_path_problem};
 use adtwrap_types::{
-    Catalog, DeploymentKind, DetectionRule, Diagnostic, FileCheck, InstallAs, ParamValue, Project,
-    UpgradeRule,
+    ApplicationType, Catalog, DeploymentKind, DetectionRule, Diagnostic, FileCheck, InstallAs,
+    ParamValue, Project, UpgradeRule,
 };
 
 /// Parameters whose value names a file the package should carry.
@@ -141,16 +141,33 @@ fn validate_upgrade(project: &Project, out: &mut Vec<Diagnostic>) {
                 }
             }
             UpgradeRule::Name {
-                name, older_than, ..
+                name,
+                application_type,
+                older_than,
+                exe_arguments,
+                ..
             } => {
                 if name.trim().is_empty() {
                     // An empty name with Contains would match every application.
                     out.push(Diagnostic::error(&at, "the name to remove is empty"));
                 }
-                if older_than.as_deref().is_some_and(|v| !is_version(v)) {
+                // [System.Version] needs two to four parts; anything else would match nothing.
+                if older_than
+                    .as_deref()
+                    .map(str::trim)
+                    .is_some_and(|v| !v.is_empty() && !(is_version(v) && v.contains('.')))
+                {
+                    out.push(Diagnostic::error(
+                        &at,
+                        "`older than` must be a version of two to four numbers, like 1.2 or 1.2.3.4",
+                    ));
+                }
+                if *application_type != ApplicationType::Msi
+                    && exe_arguments.as_deref().is_none_or(|a| a.trim().is_empty())
+                {
                     out.push(Diagnostic::warning(
                         &at,
-                        "`older than` is not a version like 1.2.3; nothing will match it",
+                        "EXE uninstallers found by this rule run without arguments and may wait for input that never comes under SYSTEM; add silent arguments, or set the type to MSI",
                     ));
                 }
             }
@@ -385,6 +402,40 @@ mod tests {
         let d = run(&p, &["7z.msi"]);
         let at = |loc: &str| d.iter().filter(|x| x.location == loc).count();
         assert_eq!(at("upgrade[0]"), 1);
-        assert_eq!(at("upgrade[1]"), 2);
+        assert_eq!(at("upgrade[1]"), 3, "{d:?}");
+    }
+
+    #[test]
+    fn upgrade_versions_and_exe_arguments() {
+        let rule = |ty, older: Option<&str>, args: Option<&str>| UpgradeRule::Name {
+            name: "7-Zip".into(),
+            name_match: Default::default(),
+            application_type: ty,
+            older_than: older.map(Into::into),
+            exe_arguments: args.map(Into::into),
+            description: None,
+        };
+        let mut p = project();
+        p.upgrade = vec![
+            rule(ApplicationType::Msi, Some("24"), None),
+            rule(ApplicationType::Msi, Some("1.2.3.4.5"), None),
+            rule(ApplicationType::Msi, Some("24.09"), None),
+            rule(ApplicationType::Msi, Some(" "), None),
+            rule(ApplicationType::Exe, Some("24.09.0.1"), None),
+            rule(ApplicationType::All, None, Some(" ")),
+            rule(ApplicationType::All, None, Some("/S")),
+        ];
+        let d = run(&p, &["7z.msi"]);
+        let at = |i: usize| -> Vec<&Diagnostic> {
+            d.iter()
+                .filter(|x| x.location == format!("upgrade[{i}]"))
+                .collect()
+        };
+        assert!(at(0).len() == 1 && at(0)[0].is_error(), "{d:?}");
+        assert!(at(1).len() == 1 && at(1)[0].is_error());
+        assert!(at(2).is_empty() && at(3).is_empty());
+        assert!(at(4).len() == 1 && !at(4)[0].is_error());
+        assert!(at(5).len() == 1 && !at(5)[0].is_error());
+        assert!(at(6).is_empty());
     }
 }

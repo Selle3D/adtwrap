@@ -58,29 +58,25 @@ fn s(v: &str) -> ParamValue {
 /// The snippets every company gets.
 pub fn builtin() -> Vec<Snippet> {
     vec![
-        cmd(
+        // Paths with variables are script steps: a command step's values are written in
+        // single quotes, where PowerShell does not expand them.
+        script(
             "Files",
             "Copy a file from SupportFiles",
             Phase::Post,
-            "Copy-ADTFile",
-            &[
-                ("Path", s("$($adtSession.DirSupportFiles)\\settings.ini")),
-                ("Destination", s("$envProgramData\\Vendor\\App")),
-            ],
+            r#"Copy-ADTFile -Path "$($adtSession.DirSupportFiles)\settings.ini" -Destination "$envProgramData\Vendor\App""#,
         ),
-        cmd(
+        script(
             "Files",
             "Remove a public desktop shortcut",
             Phase::Post,
-            "Remove-ADTFile",
-            &[("Path", s("$envCommonDesktop\\App.lnk"))],
+            r#"Remove-ADTFile -Path "$envCommonDesktop\App.lnk""#,
         ),
-        cmd(
+        script(
             "Files",
             "Remove a folder",
             Phase::Post,
-            "Remove-ADTFolder",
-            &[("Path", s("$envProgramFiles\\Vendor\\App"))],
+            r#"Remove-ADTFolder -Path "$envProgramFiles\Vendor\App""#,
         ),
         cmd(
             "Registry",
@@ -137,15 +133,11 @@ pub fn builtin() -> Vec<Snippet> {
             Phase::Pre,
             "Get-NetFirewallRule -DisplayName 'App' -ErrorAction SilentlyContinue | Remove-NetFirewallRule",
         ),
-        cmd(
+        script(
             "Windows",
             "Create a Start menu shortcut",
             Phase::Post,
-            "New-ADTShortcut",
-            &[
-                ("LiteralPath", s("$envCommonStartMenuPrograms\\App.lnk")),
-                ("TargetPath", s("$envProgramFiles\\Vendor\\App\\app.exe")),
-            ],
+            r#"New-ADTShortcut -LiteralPath "$envCommonStartMenuPrograms\App.lnk" -TargetPath "$envProgramFiles\Vendor\App\app.exe""#,
         ),
         cmd(
             "Windows",
@@ -179,15 +171,35 @@ mod tests {
     use super::*;
 
     #[test]
-    fn builtin_snippets_use_catalog_commands() {
+    fn builtin_snippets_validate_cleanly() {
         let cat = adtwrap_catalog::get_or_latest(adtwrap_catalog::LATEST);
         for sn in builtin() {
-            let diags = adtwrap_catalog::validate_action(cat, "snippet", &sn.action);
+            let mut diags = adtwrap_catalog::validate_action(cat, "snippet", &sn.action);
+            // The 4.1.8 catalog was exported without a session, so it lists -Title and
+            // -Subtitle as mandatory; with a session PSADT fills them in itself.
+            diags.retain(|d| {
+                d.message != "`Show-ADTInstallationPrompt` needs `-Title`, `-Subtitle`"
+            });
+            assert!(diags.is_empty(), "{}: {diags:?}", sn.title);
+        }
+    }
+
+    /// Script snippets must parse, and their paths must be in double quotes.
+    #[test]
+    fn builtin_scripts_parse() {
+        for sn in builtin() {
+            let Some(body) = sn.action.script.as_deref() else {
+                continue;
+            };
             assert!(
-                diags.iter().all(|d| !d.is_error()),
-                "{}: {diags:?}",
+                !body.contains("'$"),
+                "{}: a variable in single quotes",
                 sn.title
             );
+            let Some(parsed) = crate::ps::parsed::parse(body) else {
+                return;
+            };
+            assert_eq!(parsed.errors, Vec::<String>::new(), "{}", sn.title);
         }
     }
 
