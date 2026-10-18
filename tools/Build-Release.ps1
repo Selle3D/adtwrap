@@ -75,8 +75,11 @@ Remove-Item $zip -ErrorAction SilentlyContinue
 Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip
 Remove-Item $stage -Recurse -Force
 
-Get-ChildItem $OutputPath | ForEach-Object {
-    $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-    '{0}  {1}' -f $hash, $_.Name
-} | Set-Content -Path (Join-Path $OutputPath 'SHA256SUMS.txt') -Encoding ASCII
+# This version's MSI and zip only: not SHA256SUMS.txt itself, not earlier releases. The sums
+# are worked out before the file is written, which would otherwise be read while open.
+$sums = @(Get-Item -Path (Join-Path $OutputPath "adtwrap_${version}_*") | ForEach-Object {
+        $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+        '{0}  {1}' -f $hash, $_.Name
+    })
+Set-Content -Path (Join-Path $OutputPath 'SHA256SUMS.txt') -Encoding ASCII -Value $sums
 Get-Content (Join-Path $OutputPath 'SHA256SUMS.txt')
