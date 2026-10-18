@@ -13,7 +13,7 @@ pub mod sccm;
 pub mod script;
 pub mod snippets;
 
-pub use script::{Script, ScriptOptions, Span};
+pub use script::{FieldSpan, Script, ScriptOptions, Span};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

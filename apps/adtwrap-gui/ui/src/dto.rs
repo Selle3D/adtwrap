@@ -168,10 +168,21 @@ pub struct Span {
     pub end: usize,
 }
 
+/// Lines written from one field, keyed as `validate.rs` names it (`app.vendor`,
+/// `install[3].params.Path`). 1-based and inclusive, like [`Span`].
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct FieldSpan {
+    pub key: String,
+    pub start: usize,
+    pub end: usize,
+}
+
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Script {
     pub text: String,
     pub spans: Vec<Span>,
+    #[serde(default)]
+    pub fields: Vec<FieldSpan>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]

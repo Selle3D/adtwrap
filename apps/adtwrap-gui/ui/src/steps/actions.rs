@@ -22,8 +22,23 @@ fn get<T>(c: Ctx, kind: DeploymentKind, i: usize, f: impl FnOnce(&Action) -> T) 
         .with(|p| p.as_ref().and_then(|p| p.actions(kind).get(i)).map(f))
 }
 
-fn set(c: Ctx, kind: DeploymentKind, i: usize, f: impl FnOnce(&mut Action)) {
-    c.edit(|p| {
+/// Edits step `i`; `field` names what changes, as in `install[3].params.Path`.
+fn set(c: Ctx, kind: DeploymentKind, i: usize, field: &str, f: impl FnOnce(&mut Action)) {
+    set_fields(c, kind, i, &[field], f);
+}
+
+/// Like [`set`], for an edit that changes several fields of the step.
+fn set_fields(
+    c: Ctx,
+    kind: DeploymentKind,
+    i: usize,
+    fields: &[&str],
+    f: impl FnOnce(&mut Action),
+) {
+    let keys = fields
+        .iter()
+        .map(|field| format!("{}[{i}].{field}", kind.key()));
+    c.edit_keys(keys, |p| {
         if let Some(a) = p.actions_mut(kind).get_mut(i) {
             f(a);
         }
@@ -299,7 +314,7 @@ fn action_editor(
                     <CodeEditor
                         value=Signal::derive(move || get(c, k, i, |a| a.script.clone().unwrap_or_default()).unwrap_or_default())
                         read_only=Signal::derive(move || c.read_only())
-                        on_change=move |v| set(c, k, i, |a| a.script = Some(v)) />
+                        on_change=move |v| set(c, k, i, "script", |a| a.script = Some(v)) />
                 </div>
             }
             .into_any()
@@ -311,7 +326,7 @@ fn action_editor(
                         <input type="text" class="mono" list="adt-commands" aria-label="Command" placeholder="Start-ADTMsiProcess"
                             prop:value=move || command.get()
                             prop:readOnly=move || c.read_only()
-                            on:input=move |ev| { let v = event_target_value(&ev); set(c, k, i, |a| a.command = (!v.trim().is_empty()).then_some(v)) } />
+                            on:input=move |ev| { let v = event_target_value(&ev); set(c, k, i, "command", |a| a.command = (!v.trim().is_empty()).then_some(v)) } />
                         <span class="inherit">{synopsis}</span>
                     </div>
                 </div>
@@ -330,7 +345,7 @@ fn action_editor(
                     <input type="text" aria-label="Description"
                         prop:value=move || get(c, k, i, |a| a.description.clone().unwrap_or_default()).unwrap_or_default()
                         prop:readOnly=move || c.read_only()
-                        on:input=move |ev| { let v = event_target_value(&ev); set(c, k, i, |a| a.description = (!v.trim().is_empty()).then_some(v)) } />
+                        on:input=move |ev| { let v = event_target_value(&ev); set(c, k, i, "description", |a| a.description = (!v.trim().is_empty()).then_some(v)) } />
                 </div>
                 <div class="field">
                     <label>"Phase"</label>
@@ -338,7 +353,7 @@ fn action_editor(
                         on:change=move |ev| {
                             let v = event_target_value(&ev);
                             let ph = match v.as_str() { "pre" => Phase::Pre, "post" => Phase::Post, _ => Phase::Main };
-                            set(c, k, i, |a| a.phase = ph);
+                            set(c, k, i, "phase", |a| a.phase = ph);
                         }>
                         {LANES.iter().map(|(ph, t)| {
                             let ph = *ph;
@@ -352,23 +367,23 @@ fn action_editor(
                     <input type="text" class="mono" aria-label="Condition" placeholder="Test-Path -LiteralPath 'C:\\Program Files\\App'"
                         prop:value=move || get(c, k, i, |a| a.condition.clone().unwrap_or_default()).unwrap_or_default()
                         prop:readOnly=move || c.read_only()
-                        on:input=move |ev| { let v = event_target_value(&ev); set(c, k, i, |a| a.condition = (!v.trim().is_empty()).then_some(v)) } />
+                        on:input=move |ev| { let v = event_target_value(&ev); set(c, k, i, "condition", |a| a.condition = (!v.trim().is_empty()).then_some(v)) } />
                 </div>
             </div>
             <div class="toggles" style="margin-top:10px">
                 <label class="toggle"><input type="checkbox" prop:checked=move || get(c, k, i, |a| a.enabled).unwrap_or(true)
                     prop:disabled=move || c.read_only()
-                    on:change=move |ev| { let v = event_target_checked(&ev); set(c, k, i, |a| a.enabled = v) } />
+                    on:change=move |ev| { let v = event_target_checked(&ev); set(c, k, i, "enabled", |a| a.enabled = v) } />
                     <span>"Enabled"<small>"A disabled step stays in the project but is not written."</small></span></label>
                 <label class="toggle"><input type="checkbox" prop:checked=move || get(c, k, i, |a| a.continue_on_error).unwrap_or(false)
                     prop:disabled=move || c.read_only()
-                    on:change=move |ev| { let v = event_target_checked(&ev); set(c, k, i, |a| a.continue_on_error = v) } />
+                    on:change=move |ev| { let v = event_target_checked(&ev); set(c, k, i, "continue_on_error", |a| a.continue_on_error = v) } />
                     <span>"Continue on error"<small>"Log the failure and carry on."</small></span></label>
                 <label class="toggle"><input type="checkbox" prop:checked=move || is_script.get()
                     prop:disabled=move || c.read_only()
                     on:change=move |ev| {
                         let v = event_target_checked(&ev);
-                        set(c, k, i, |a| if v { a.script = Some(String::new()); a.command = None; a.params.clear(); } else { a.script = None; })
+                        set_fields(c, k, i, &["script", "command", "params"], |a| if v { a.script = Some(String::new()); a.command = None; a.params.clear(); } else { a.script = None; })
                     } />
                     <span>"Inline PowerShell"<small>"Write the step yourself instead of picking a command."</small></span></label>
             </div>
@@ -448,8 +463,9 @@ fn params(c: Ctx, k: DeploymentKind, i: usize, command: String) -> impl IntoView
         let n = StoredValue::new(name.clone());
         let value = move || get(c, k, i, |a| a.params.get(&n.get_value()).cloned()).flatten();
         let write = move |v: ParamValue| {
-            set(c, k, i, |a| {
-                a.params.insert(n.get_value(), v);
+            let name = n.get_value();
+            set(c, k, i, &format!("params.{name}"), |a| {
+                a.params.insert(name, v);
             })
         };
         let input = match &info {
@@ -500,7 +516,7 @@ fn params(c: Ctx, k: DeploymentKind, i: usize, command: String) -> impl IntoView
             <span class="pn" title=help>{name.clone()}</span>
             {input}
             <button class="x" type="button" aria-label=format!("Remove {name}") prop:disabled=move || c.read_only()
-                on:click=move |_| set(c, k, i, |a| { a.params.shift_remove(&n.get_value()); })>"✕"</button>
+                on:click=move |_| { let name = n.get_value(); set(c, k, i, &format!("params.{name}"), |a| { a.params.shift_remove(&name); }) }>"✕"</button>
         }
     };
     view! {
@@ -518,7 +534,7 @@ fn params(c: Ctx, k: DeploymentKind, i: usize, command: String) -> impl IntoView
                         Some(p) if p.is_array => ParamValue::Array(Vec::new()),
                         _ => ParamValue::String(String::new()),
                     };
-                    set(c, k, i, |a| { a.params.insert(name, v); });
+                    set(c, k, i, &format!("params.{name}"), |a| { a.params.insert(name, v); });
                 }>
                 <option value="" selected=true>"+ Parameter…"</option>
                 {move || available().into_iter().map(|n| { let v = n.clone(); view! { <option value=v>{n}</option> } }).collect_view()}

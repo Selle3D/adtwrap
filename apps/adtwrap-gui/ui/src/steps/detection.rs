@@ -28,8 +28,9 @@ fn rule<T>(c: Ctx, i: usize, f: impl FnOnce(&DetectionRule) -> T) -> Option<T> {
         .with(|p| p.as_ref().and_then(|p| p.detection.get(i)).map(f))
 }
 
-fn edit(c: Ctx, i: usize, f: impl FnOnce(&mut DetectionRule)) {
-    c.edit(|p| {
+/// Edits rule `i`; `field` names what changes, as in `detection[0].key`.
+fn edit(c: Ctx, i: usize, field: &str, f: impl FnOnce(&mut DetectionRule)) {
+    c.edit_at(format!("detection[{i}].{field}"), |p| {
         if let Some(r) = p.detection.get_mut(i) {
             f(r);
         }
@@ -39,6 +40,7 @@ fn edit(c: Ctx, i: usize, f: impl FnOnce(&mut DetectionRule)) {
 fn field(
     c: Ctx,
     i: usize,
+    name: &'static str,
     label: &'static str,
     mono: bool,
     get: fn(&DetectionRule) -> Option<String>,
@@ -50,7 +52,7 @@ fn field(
             <input type="text" class:mono=mono aria-label=label
                 prop:value=move || rule(c, i, get).flatten().unwrap_or_default()
                 prop:readOnly=move || c.read_only()
-                on:input=move |ev| { let v = event_target_value(&ev); edit(c, i, |r| set(r, v)) } />
+                on:input=move |ev| { let v = event_target_value(&ev); edit(c, i, name, |r| set(r, v)) } />
         </div>
     }
 }
@@ -58,6 +60,7 @@ fn field(
 fn choose(
     c: Ctx,
     i: usize,
+    name: &'static str,
     label: &'static str,
     options: &'static [(&'static str, &'static str)],
     get: fn(&DetectionRule) -> Option<String>,
@@ -67,7 +70,7 @@ fn choose(
         <div class="field">
             <label>{label}</label>
             <select aria-label=label prop:disabled=move || c.read_only()
-                on:change=move |ev| { let v = event_target_value(&ev); edit(c, i, |r| set(r, v)) }>
+                on:change=move |ev| { let v = event_target_value(&ev); edit(c, i, name, |r| set(r, v)) }>
                 {options.iter().map(|(v, l)| {
                     let v = *v;
                     view! { <option value=v selected=move || rule(c, i, get).flatten().as_deref() == Some(v)>{*l}</option> }
@@ -150,15 +153,15 @@ fn rule_editor(c: Ctx, i: usize, kind: &'static str) -> impl IntoView {
     let ops = move || {
         has_op
             .get()
-            .then(|| choose(c, i, "Operator", OPS, op_of, set_op))
+            .then(|| choose(c, i, "op", "Operator", OPS, op_of, set_op))
     };
     let body = match kind {
         "msi" => view! {
             <div class="grid">
-                {field(c, i, "Product code", true,
+                {field(c, i, "product_code", "Product code", true,
                     |r| match r { DetectionRule::Msi { product_code, .. } => Some(product_code.clone()), _ => None },
                     |r, v| if let DetectionRule::Msi { product_code, .. } = r { *product_code = v })}
-                {field(c, i, "Version (optional)", true,
+                {field(c, i, "version", "Version (optional)", true,
                     |r| match r { DetectionRule::Msi { version, .. } => version.clone(), _ => None },
                     |r, v| if let DetectionRule::Msi { version, .. } = r { *version = opt(v) })}
                 {ops}
@@ -166,16 +169,16 @@ fn rule_editor(c: Ctx, i: usize, kind: &'static str) -> impl IntoView {
         }.into_any(),
         "registry" => view! {
             <div class="grid">
-                {choose(c, i, "Hive", &[("HKLM", "HKLM"), ("HKCU", "HKCU"), ("HKCR", "HKCR"), ("HKU", "HKU")],
+                {choose(c, i, "hive", "Hive", &[("HKLM", "HKLM"), ("HKCU", "HKCU"), ("HKCR", "HKCR"), ("HKU", "HKU")],
                     |r| match r { DetectionRule::Registry { hive, .. } => Some(hive.clone()), _ => None },
                     |r, v| if let DetectionRule::Registry { hive, .. } = r { *hive = v })}
-                <div class="field wide">{field(c, i, "Key", true,
+                <div class="field wide">{field(c, i, "key", "Key", true,
                     |r| match r { DetectionRule::Registry { key, .. } => Some(key.clone()), _ => None },
                     |r, v| if let DetectionRule::Registry { key, .. } = r { *key = v })}</div>
-                {field(c, i, "Value name (empty: the key)", true,
+                {field(c, i, "value", "Value name (empty: the key)", true,
                     |r| match r { DetectionRule::Registry { value, .. } => value.clone(), _ => None },
                     |r, v| if let DetectionRule::Registry { value, .. } = r { *value = opt(v) })}
-                {choose(c, i, "Check", &[("exists", "exists"), ("not-exists", "does not exist"), ("string-equals", "text equals"),
+                {choose(c, i, "check", "Check", &[("exists", "exists"), ("not-exists", "does not exist"), ("string-equals", "text equals"),
                         ("string-not-equals", "text not equal to"), ("version", "version"), ("integer", "number")],
                     |r| match r { DetectionRule::Registry { check, .. } => Some(split_reg(check).0.to_string()), _ => None },
                     |r, v| if let DetectionRule::Registry { check, .. } = r {
@@ -183,7 +186,7 @@ fn rule_editor(c: Ctx, i: usize, kind: &'static str) -> impl IntoView {
                         *check = join_reg(&v, op);
                     })}
                 {ops}
-                {field(c, i, "Data", true,
+                {field(c, i, "data", "Data", true,
                     |r| match r { DetectionRule::Registry { data, .. } => data.clone(), _ => None },
                     |r, v| if let DetectionRule::Registry { data, .. } = r { *data = opt(v) })}
                 {wow(c, i)}
@@ -191,13 +194,13 @@ fn rule_editor(c: Ctx, i: usize, kind: &'static str) -> impl IntoView {
         }.into_any(),
         "file" => view! {
             <div class="grid">
-                <div class="field wide">{field(c, i, "Folder", true,
+                <div class="field wide">{field(c, i, "path", "Folder", true,
                     |r| match r { DetectionRule::File { path, .. } => Some(path.clone()), _ => None },
                     |r, v| if let DetectionRule::File { path, .. } = r { *path = v })}</div>
-                {field(c, i, "File", true,
+                {field(c, i, "file", "File", true,
                     |r| match r { DetectionRule::File { file, .. } => Some(file.clone()), _ => None },
                     |r, v| if let DetectionRule::File { file, .. } = r { *file = v })}
-                {choose(c, i, "Check", &[("exists", "exists"), ("version", "file version"), ("size-mb", "size in MB"),
+                {choose(c, i, "check", "Check", &[("exists", "exists"), ("version", "file version"), ("size-mb", "size in MB"),
                         ("modified", "modified date"), ("created", "created date")],
                     |r| match r { DetectionRule::File { check, .. } => Some(split_file(check).0.to_string()), _ => None },
                     |r, v| if let DetectionRule::File { check, .. } = r {
@@ -205,7 +208,7 @@ fn rule_editor(c: Ctx, i: usize, kind: &'static str) -> impl IntoView {
                         *check = join_file(&v, op);
                     })}
                 {ops}
-                {field(c, i, "Value", true,
+                {field(c, i, "value", "Value", true,
                     |r| match r { DetectionRule::File { value, .. } => value.clone(), _ => None },
                     |r, v| if let DetectionRule::File { value, .. } = r { *value = opt(v) })}
                 {wow(c, i)}
@@ -217,7 +220,7 @@ fn rule_editor(c: Ctx, i: usize, kind: &'static str) -> impl IntoView {
                 <CodeEditor
                     value=Signal::derive(move || rule(c, i, |r| match r { DetectionRule::Script { script } => script.clone(), _ => String::new() }).unwrap_or_default())
                     read_only=Signal::derive(move || c.read_only())
-                    on_change=move |v| edit(c, i, |r| if let DetectionRule::Script { script } = r { *script = v }) />
+                    on_change=move |v| edit(c, i, "script", |r| if let DetectionRule::Script { script } = r { *script = v }) />
             </div>
         }.into_any(),
     };
@@ -245,7 +248,7 @@ fn wow(c: Ctx, i: usize) -> impl IntoView {
             prop:disabled=move || c.read_only()
             on:change=move |ev| {
                 let v = event_target_checked(&ev);
-                edit(c, i, |r| match r {
+                edit(c, i, "wow6432", |r| match r {
                     DetectionRule::Registry { wow6432, .. } | DetectionRule::File { wow6432, .. } => *wow6432 = v,
                     _ => {}
                 });

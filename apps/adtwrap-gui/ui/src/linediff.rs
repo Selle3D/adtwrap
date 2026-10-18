@@ -107,6 +107,106 @@ pub fn diff(old: &str, new: &str) -> Option<Vec<Hunk>> {
     Some(hunks)
 }
 
+/// Whether a field span keyed `span` belongs to the edited field `edited`: the same key,
+/// or a part of it. `install[1]` covers `install[1].params.Path`, not `install[10]`.
+pub fn covers(edited: &str, span: &str) -> bool {
+    span.strip_prefix(edited)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with(['.', '[']))
+}
+
+/// What to mark after an edit of the fields `edited`, given the script's field spans
+/// `(key, start, end)` and the diff against the previous script (`None` when it was too
+/// large to compute).
+///
+/// - No span belongs to an edited field (a parameter just removed, say): `None`, mark
+///   the diff as it is.
+/// - The edit changed nothing: nothing.
+/// - The diff touches those spans: the changed lines inside them, and the removals at or
+///   right after them. Other changes are left out.
+/// - Otherwise the spans of the last edited field that has any, whole: the diff is too
+///   large, or it lies elsewhere. A step moved to another phase is the usual case: the
+///   diff keeps the long step in place and moves the headers and steps around it. Such
+///   a move (only `.phase` keys) always marks the step's spans, never the diff's guess.
+pub fn by_field(
+    edited: &[String],
+    spans: &[(&str, usize, usize)],
+    diff: Option<&[Hunk]>,
+) -> Option<Vec<Hunk>> {
+    let of = |key: &String| -> Vec<(usize, usize)> {
+        spans
+            .iter()
+            .filter(|(k, _, _)| covers(key, k))
+            .map(|&(_, s, e)| (s, e))
+            .collect()
+    };
+    let matching: Vec<(usize, usize)> = edited.iter().flat_map(of).collect();
+    if matching.is_empty() {
+        return None;
+    }
+    if diff.is_some_and(<[Hunk]>::is_empty) {
+        return Some(Vec::new());
+    }
+    let moved = edited.iter().all(|k| k.ends_with(".phase"));
+    if let (Some(diff), false) = (diff, moved) {
+        let touched = clip(diff, &matching);
+        if !touched.is_empty() {
+            return Some(merge(touched));
+        }
+    }
+    let best = edited.iter().rev().map(of).find(|s| !s.is_empty())?;
+    Some(merge(
+        best.into_iter()
+            .map(|(s, e)| Hunk {
+                new_start: s,
+                new_end: e,
+                deleted_only: false,
+            })
+            .collect(),
+    ))
+}
+
+/// The parts of `diff` inside `spans`, and its removals at or right after one.
+fn clip(diff: &[Hunk], spans: &[(usize, usize)]) -> Vec<Hunk> {
+    let mut out = Vec::new();
+    for h in diff {
+        for &(s, e) in spans {
+            if h.deleted_only {
+                if (s..=e + 1).contains(&h.new_start) {
+                    out.push(*h);
+                }
+            } else {
+                let (from, to) = (h.new_start.max(s), h.new_end.min(e));
+                if from <= to {
+                    out.push(Hunk {
+                        new_start: from,
+                        new_end: to,
+                        deleted_only: false,
+                    });
+                }
+            }
+        }
+    }
+    out
+}
+
+/// In order, with overlapping or touching runs joined and repeated removals dropped.
+fn merge(mut hunks: Vec<Hunk>) -> Vec<Hunk> {
+    hunks.sort_by_key(|h| (h.new_start, h.deleted_only, h.new_end));
+    let mut out: Vec<Hunk> = Vec::new();
+    for h in hunks {
+        match out.last_mut() {
+            Some(last) if h.deleted_only && last.deleted_only && last.new_start == h.new_start => {}
+            Some(last)
+                if !h.deleted_only && !last.deleted_only && h.new_start <= last.new_end + 1 =>
+            {
+                last.new_end = last.new_end.max(h.new_end);
+            }
+            _ => out.push(h),
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -195,5 +295,145 @@ mod tests {
         let old: String = (0..3000).map(|n| format!("old {n}\n")).collect();
         let new: String = (0..3000).map(|n| format!("new {n}\n")).collect();
         assert_eq!(diff(&old, &new), None);
+    }
+
+    #[test]
+    fn a_key_covers_its_parts_only() {
+        assert!(covers("install[1]", "install[1]"));
+        assert!(covers("install[1]", "install[1].params.Path"));
+        assert!(covers(
+            "behaviour.processes_to_close",
+            "behaviour.processes_to_close[0]"
+        ));
+        assert!(!covers("install[1]", "install[10]"));
+        assert!(!covers("install[1].params.Path", "install[1]"));
+        assert!(!covers("app.name", "app.names"));
+    }
+
+    fn keys(k: &[&str]) -> Vec<String> {
+        k.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn without_a_span_the_diff_decides() {
+        let spans = [("app.vendor", 5, 5)];
+        let diff = [changed(9, 9)];
+        assert_eq!(
+            by_field(&keys(&["portal.notes"]), &spans, Some(&diff)),
+            None
+        );
+        assert_eq!(by_field(&[], &spans, Some(&diff)), None);
+    }
+
+    #[test]
+    fn the_span_keeps_only_its_changed_lines() {
+        // The field is lines 10-14; the diff also caught line 3 and ran over the end.
+        let spans = [("install[0].condition", 10, 14), ("app.vendor", 3, 3)];
+        let diff = [changed(3, 3), changed(10, 10), changed(14, 16)];
+        assert_eq!(
+            by_field(&keys(&["install[0].condition"]), &spans, Some(&diff)),
+            Some(vec![changed(10, 10), changed(14, 14)])
+        );
+        // The parent key takes every span under it.
+        let spans = [
+            ("upgrade[1].name", 20, 21),
+            ("upgrade[1].name_match", 21, 21),
+        ];
+        let diff = [changed(20, 21)];
+        assert_eq!(
+            by_field(&keys(&["upgrade[1]"]), &spans, Some(&diff)),
+            Some(vec![changed(20, 21)])
+        );
+    }
+
+    #[test]
+    fn several_spans_of_one_key_are_all_marked() {
+        let spans = [
+            ("behaviour.show_progress", 40, 41),
+            ("behaviour.show_progress", 90, 91),
+            ("behaviour.show_progress", 140, 141),
+        ];
+        let diff = [changed(39, 40), changed(90, 91), changed(140, 141)];
+        assert_eq!(
+            by_field(&keys(&["behaviour.show_progress"]), &spans, Some(&diff)),
+            Some(vec![changed(40, 40), changed(90, 91), changed(140, 141)])
+        );
+    }
+
+    #[test]
+    fn a_removal_next_to_the_span_is_kept() {
+        let gone = Hunk {
+            new_start: 13,
+            new_end: 13,
+            deleted_only: true,
+        };
+        let far = Hunk {
+            new_start: 50,
+            new_end: 50,
+            deleted_only: true,
+        };
+        let spans = [("install[0].condition", 10, 12)];
+        assert_eq!(
+            by_field(&keys(&["install[0].condition"]), &spans, Some(&[gone, far])),
+            Some(vec![gone])
+        );
+    }
+
+    #[test]
+    fn changes_elsewhere_or_none_at_all() {
+        let spans = [("app.vendor", 5, 5)];
+        // The edit changed nothing in the script: nothing to mark.
+        assert_eq!(
+            by_field(&keys(&["app.vendor"]), &spans, Some(&[])),
+            Some(vec![])
+        );
+        // It changed something, but not in its span: the span is what the edit wrote.
+        assert_eq!(
+            by_field(&keys(&["app.vendor"]), &spans, Some(&[changed(9, 9)])),
+            Some(vec![changed(5, 5)])
+        );
+    }
+
+    #[test]
+    fn a_step_moved_to_another_phase_is_marked_where_it_landed() {
+        // Lines 30-60 are the step in its new phase. The diff kept it in place and
+        // reported the headers it passed, plus one blank line of the step.
+        let spans = [("install[1]", 30, 60), ("install[1].phase", 30, 60)];
+        let diff = [changed(10, 14), changed(30, 30)];
+        assert_eq!(
+            by_field(&keys(&["install[1].phase"]), &spans, Some(&diff)),
+            Some(vec![changed(30, 60)])
+        );
+    }
+
+    #[test]
+    fn a_removed_parameter_falls_back_to_the_diff() {
+        // The invocation line is still there, but nothing names FilePath any more.
+        let spans = [
+            ("install[1].command", 41, 41),
+            ("install[1].params.Action", 41, 41),
+        ];
+        let diff = [changed(41, 41)];
+        assert_eq!(
+            by_field(&keys(&["install[1].params.FilePath"]), &spans, Some(&diff)),
+            None
+        );
+    }
+
+    #[test]
+    fn without_a_diff_the_last_field_with_spans_is_marked() {
+        let spans = [
+            ("app.vendor", 5, 5),
+            ("app.name", 6, 6),
+            ("app.name", 30, 31),
+        ];
+        assert_eq!(
+            by_field(
+                &keys(&["app.vendor", "app.name", "portal.notes"]),
+                &spans,
+                None
+            ),
+            Some(vec![changed(6, 6), changed(30, 31)])
+        );
     }
 }

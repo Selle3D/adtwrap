@@ -24,10 +24,23 @@ pub struct Span {
     pub end: usize,
 }
 
+/// Lines written from one field of the project, so a window can mark what an edit of
+/// that field changed. `key` names the field the way validation does (`app.vendor`,
+/// `deployment.deploy_mode`, `install[3].params.Path`, `upgrade[0].name`). Lines are
+/// 1-based and inclusive, like [`Span`]. A key can have several spans (one per
+/// deployment function, say), and a line can be in the spans of several keys.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct FieldSpan {
+    pub key: String,
+    pub start: usize,
+    pub end: usize,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct Script {
     pub text: String,
     pub spans: Vec<Span>,
+    pub fields: Vec<FieldSpan>,
 }
 
 pub struct ScriptOptions<'a> {
@@ -50,7 +63,7 @@ pub fn render(
     };
     let mut lines: Vec<String> = template.lines().map(str::to_string).collect();
 
-    set_param_defaults(&mut lines, project);
+    let defaults = set_param_defaults(&mut lines, project);
 
     // Functions first, from the bottom up, so earlier line numbers stay valid.
     let mut blocks: Vec<(usize, usize, Vec<Line>)> = Vec::new();
@@ -74,8 +87,16 @@ pub fn render(
 
     let mut tagged: Vec<Line> = lines
         .into_iter()
-        .map(|t| Line { text: t, tag: None })
+        .map(|t| Line {
+            text: t,
+            tag: None,
+            fields: Vec::new(),
+        })
         .collect();
+    // `param()` is above every replaced block, so these indexes are still right.
+    for (i, key) in defaults {
+        tagged[i].fields.push(key.to_string());
+    }
     for (start, end, replacement) in blocks {
         tagged.splice(start..=end, replacement);
     }
@@ -92,6 +113,7 @@ pub fn render(
             }),
         }
     }
+    let fields = field_spans(&tagged);
     let mut text = tagged
         .into_iter()
         .map(|l| l.text)
@@ -99,18 +121,32 @@ pub fn render(
         .join(eol);
     text.push_str(eol);
     let _ = opts.generator;
-    Ok(Script { text, spans })
+    Ok(Script {
+        text,
+        spans,
+        fields,
+    })
 }
 
 struct Line {
     text: String,
     tag: Option<String>,
+    /// The fields the line is written from, as [`FieldSpan::key`].
+    fields: Vec<String>,
+}
+
+impl Line {
+    fn fields<S: Into<String>>(mut self, keys: impl IntoIterator<Item = S>) -> Self {
+        self.fields.extend(keys.into_iter().map(Into::into));
+        self
+    }
 }
 
 fn line(text: impl Into<String>) -> Line {
     Line {
         text: text.into(),
         tag: None,
+        fields: Vec::new(),
     }
 }
 
@@ -118,7 +154,35 @@ fn tagged(tag: &str, text: impl Into<String>) -> Line {
     Line {
         text: text.into(),
         tag: Some(tag.to_string()),
+        fields: Vec::new(),
     }
+}
+
+/// One span per run of adjacent lines with the same key. A line whose text holds a line
+/// break (a value with one in it) counts as the lines it makes.
+fn field_spans(lines: &[Line]) -> Vec<FieldSpan> {
+    let mut out: Vec<FieldSpan> = Vec::new();
+    let mut last: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    let mut n = 1;
+    for l in lines {
+        let start = n;
+        let end = n + l.text.matches('\n').count();
+        for key in &l.fields {
+            match last.get(key.as_str()) {
+                Some(&i) if out[i].end + 1 >= start => out[i].end = end,
+                _ => {
+                    last.insert(key, out.len());
+                    out.push(FieldSpan {
+                        key: key.clone(),
+                        start,
+                        end,
+                    });
+                }
+            }
+        }
+        n = end + 1;
+    }
+    out
 }
 
 /// From the line `start` matches to the next line that is exactly `}` at column 0.
@@ -129,29 +193,37 @@ fn find_block(lines: &[String], start: impl Fn(&str) -> bool) -> Option<(usize, 
 }
 
 /// Defaults for parameters the template declares in `param()`; putting these in
-/// `$adtSession` as well would pass them twice when given on the command line.
-fn set_param_defaults(lines: &mut [String], project: &Project) {
+/// `$adtSession` as well would pass them twice when given on the command line. Returns
+/// the index of each parameter line and the field it is written from, set or not.
+fn set_param_defaults(lines: &mut [String], project: &Project) -> Vec<(usize, &'static str)> {
     let d = &project.deployment;
-    for l in lines.iter_mut() {
+    let mut at = Vec::new();
+    for (i, l) in lines.iter_mut().enumerate() {
         let t = l.trim();
-        if t == "[System.String]$DeployMode," && d.deploy_mode != DeployMode::Auto {
-            *l = l.replace(
-                "$DeployMode,",
-                &format!("$DeployMode = {},", quote(d.deploy_mode.psadt())),
-            );
-        } else if t == "[System.Management.Automation.SwitchParameter]$SuppressRebootPassThru,"
-            && d.suppress_reboot_exit_code
-        {
-            *l = l.replace(
-                "$SuppressRebootPassThru,",
-                "$SuppressRebootPassThru = $true,",
-            );
-        } else if t == "[System.Management.Automation.SwitchParameter]$TerminalServerMode,"
-            && d.terminal_server_mode
-        {
-            *l = l.replace("$TerminalServerMode,", "$TerminalServerMode = $true,");
+        if t == "[System.String]$DeployMode," {
+            at.push((i, "deployment.deploy_mode"));
+            if d.deploy_mode != DeployMode::Auto {
+                *l = l.replace(
+                    "$DeployMode,",
+                    &format!("$DeployMode = {},", quote(d.deploy_mode.psadt())),
+                );
+            }
+        } else if t == "[System.Management.Automation.SwitchParameter]$SuppressRebootPassThru," {
+            at.push((i, "deployment.suppress_reboot_exit_code"));
+            if d.suppress_reboot_exit_code {
+                *l = l.replace(
+                    "$SuppressRebootPassThru,",
+                    "$SuppressRebootPassThru = $true,",
+                );
+            }
+        } else if t == "[System.Management.Automation.SwitchParameter]$TerminalServerMode," {
+            at.push((i, "deployment.terminal_server_mode"));
+            if d.terminal_server_mode {
+                *l = l.replace("$TerminalServerMode,", "$TerminalServerMode = $true,");
+            }
         }
     }
+    at
 }
 
 fn session_block(p: &Project, opts: &ScriptOptions<'_>, keep: &[String]) -> Vec<Line> {
@@ -160,70 +232,112 @@ fn session_block(p: &Project, opts: &ScriptOptions<'_>, keep: &[String]) -> Vec<
     fn t(s: impl Into<String>) -> Line {
         tagged("session", s)
     }
+    // A line written from one field.
+    fn f(key: &str, s: impl Into<String>) -> Line {
+        t(s).fields([key])
+    }
+    let procs = &p.behaviour.processes_to_close;
     let mut out = vec![
         t("$adtSession = @{"),
         t(
             "    # App variables. Generated by adtwrap from adtwrap.toml; edit the project, not this block.",
         ),
-        t(format!("    AppVendor = {}", quote(&a.vendor))),
-        t(format!("    AppName = {}", quote(&a.name))),
-        t(format!("    AppVersion = {}", quote(&a.version))),
-        t(format!("    AppArch = {}", quote(a.arch.as_str()))),
-        t(format!("    AppLang = {}", quote(&a.lang))),
-        t(format!("    AppRevision = {}", quote(&a.revision))),
-        t(format!(
-            "    AppSuccessExitCodes = {}",
-            int_array(&d.success_exit_codes)
-        )),
-        t(format!(
-            "    AppRebootExitCodes = {}",
-            int_array(&d.reboot_exit_codes)
-        )),
-        tagged(
-            "behaviour",
+        f(
+            "app.vendor",
+            format!("    AppVendor = {}", quote(&a.vendor)),
+        ),
+        f("app.name", format!("    AppName = {}", quote(&a.name))),
+        f(
+            "app.version",
+            format!("    AppVersion = {}", quote(&a.version)),
+        ),
+        f(
+            "app.arch",
+            format!("    AppArch = {}", quote(a.arch.as_str())),
+        ),
+        f("app.lang", format!("    AppLang = {}", quote(&a.lang))),
+        f(
+            "app.revision",
+            format!("    AppRevision = {}", quote(&a.revision)),
+        ),
+        f(
+            "deployment.success_exit_codes",
             format!(
-                "    AppProcessesToClose = {}",
-                processes(&p.behaviour.processes_to_close)
+                "    AppSuccessExitCodes = {}",
+                int_array(&d.success_exit_codes)
             ),
         ),
-        t(format!(
-            "    AppScriptVersion = {}",
-            quote(&a.script_version)
-        )),
+        f(
+            "deployment.reboot_exit_codes",
+            format!(
+                "    AppRebootExitCodes = {}",
+                int_array(&d.reboot_exit_codes)
+            ),
+        ),
+        tagged(
+            "behaviour",
+            format!("    AppProcessesToClose = {}", processes(procs)),
+        )
+        .fields(
+            std::iter::once("behaviour.processes_to_close".to_string())
+                .chain((0..procs.len()).map(|i| format!("behaviour.processes_to_close[{i}]"))),
+        ),
+        f(
+            "app.script_version",
+            format!("    AppScriptVersion = {}", quote(&a.script_version)),
+        ),
         t(format!("    AppScriptDate = {}", quote(opts.date))),
-        t(format!(
-            "    AppScriptAuthor = {}",
-            quote(a.author.as_deref().unwrap_or(""))
-        )),
-        t(format!(
-            "    RequireAdmin = {}",
-            if d.require_admin { "$true" } else { "$false" }
-        )),
+        f(
+            "app.author",
+            format!(
+                "    AppScriptAuthor = {}",
+                quote(a.author.as_deref().unwrap_or(""))
+            ),
+        ),
+        f(
+            "deployment.require_admin",
+            format!(
+                "    RequireAdmin = {}",
+                if d.require_admin { "$true" } else { "$false" }
+            ),
+        ),
         t(""),
         t("    # Install Titles (Only set here to override defaults set by the toolkit)."),
-        t(format!(
-            "    InstallName = {}",
-            quote(d.install_name.as_deref().unwrap_or(""))
-        )),
-        t(format!(
-            "    InstallTitle = {}",
-            quote(d.install_title.as_deref().unwrap_or(""))
-        )),
+        f(
+            "deployment.install_name",
+            format!(
+                "    InstallName = {}",
+                quote(d.install_name.as_deref().unwrap_or(""))
+            ),
+        ),
+        f(
+            "deployment.install_title",
+            format!(
+                "    InstallTitle = {}",
+                quote(d.install_title.as_deref().unwrap_or(""))
+            ),
+        ),
+    ];
+    const SESSION: [&str; 3] = [
+        "deployment.oobe_detection",
+        "deployment.session_detection",
+        "deployment.mount_wim",
     ];
     let mut session = Vec::new();
     if !d.oobe_detection {
-        session.push("    NoOobeDetection = $true");
+        session.push((SESSION[0], "    NoOobeDetection = $true"));
     }
     if !d.session_detection {
-        session.push("    NoSessionDetection = $true");
+        session.push((SESSION[1], "    NoSessionDetection = $true"));
     }
     if d.mount_wim {
-        session.push("    ForceWimDetection = $true");
+        session.push((SESSION[2], "    ForceWimDetection = $true"));
     }
     if !session.is_empty() {
-        out.push(t(""));
-        out.push(t("    # Session behaviour."));
-        out.extend(session.into_iter().map(t));
+        // The heading comes and goes with any of the three.
+        out.push(t("").fields(SESSION));
+        out.push(t("    # Session behaviour.").fields(SESSION));
+        out.extend(session.into_iter().map(|(key, s)| f(key, s)));
     }
     out.push(t(""));
     out.push(t("    # Script variables."));
@@ -276,12 +390,10 @@ fn deployment_function(kind: DeploymentKind, p: &Project, catalog: &Catalog) -> 
             .enumerate()
             .filter(|(_, a)| a.phase == phase)
         {
-            out.push(line(""));
-            out.extend(render_action(
-                &format!("{}[{i}]", kind.key()),
-                action,
-                catalog,
-            ));
+            let id = format!("{}[{i}]", kind.key());
+            // The blank line moves with the step when its phase changes.
+            out.push(line("").fields([id.clone(), format!("{id}.phase")]));
+            out.extend(render_action(&id, action, catalog));
         }
         if phase == Phase::Post && kind == DeploymentKind::Install {
             out.extend(post_behaviour(&p.behaviour));
@@ -296,7 +408,9 @@ fn upgrade(rules: &[UpgradeRule]) -> Vec<Line> {
     let mut out = Vec::new();
     for (i, rule) in rules.iter().enumerate() {
         let id = format!("upgrade[{i}]");
-        let (description, calls) = match rule {
+        let key = |field: &str| format!("{id}.{field}");
+        // The comment is the description, or made from the fields when there is none.
+        let (description, calls, comment_keys, call_keys) = match rule {
             UpgradeRule::ProductCode {
                 product_code,
                 description,
@@ -308,6 +422,12 @@ fn upgrade(rules: &[UpgradeRule]) -> Vec<Line> {
                     "    Uninstall-ADTApplication -ProductCode {}",
                     quote(product_code)
                 )],
+                if description.is_some() {
+                    vec![key("description")]
+                } else {
+                    vec![key("description"), key("product_code")]
+                },
+                vec![key("product_code")],
             ),
             UpgradeRule::Name {
                 name,
@@ -360,12 +480,39 @@ fn upgrade(rules: &[UpgradeRule]) -> Vec<Line> {
                     Some(v) => format!("Remove versions of {name} older than {v}"),
                     None => format!("Remove installed versions of {name}"),
                 };
-                (description.clone().unwrap_or(what), calls)
+                let comment_keys = if description.is_some() {
+                    vec![key("description")]
+                } else {
+                    vec![key("description"), key("name"), key("older_than")]
+                };
+                let call_keys = [
+                    "name",
+                    "name_match",
+                    "application_type",
+                    "older_than",
+                    "exe_arguments",
+                ]
+                .map(key)
+                .to_vec();
+                (
+                    description.clone().unwrap_or(what),
+                    calls,
+                    comment_keys,
+                    call_keys,
+                )
             }
         };
-        out.push(tagged(&id, String::new()));
-        out.push(tagged(&id, format!("    ## {}", comment(&description))));
-        out.extend(calls.into_iter().map(|c| tagged(&id, c)));
+        out.push(tagged(&id, String::new()).fields([id.clone()]));
+        out.push(
+            tagged(&id, format!("    ## {}", comment(&description)))
+                .fields([id.clone()])
+                .fields(comment_keys),
+        );
+        out.extend(calls.into_iter().map(|c| {
+            tagged(&id, c)
+                .fields([id.clone()])
+                .fields(call_keys.iter().cloned())
+        }));
     }
     out
 }
@@ -380,23 +527,43 @@ fn four_parts(v: &str) -> String {
 }
 
 fn pre_behaviour(kind: DeploymentKind, b: &Behaviour) -> Vec<Line> {
-    let t = |s: String| tagged("behaviour", s);
+    // `keys` are the `behaviour.*` fields the line is written from.
+    let t = |s: String, keys: &[&str]| {
+        tagged("behaviour", s).fields(keys.iter().map(|k| format!("behaviour.{k}")))
+    };
     let mut out = Vec::new();
     let has_procs = !b.processes_to_close.is_empty();
     let mut call = String::from("    Show-ADTInstallationWelcome");
+    // What the whole block depends on, and what only the call does.
+    let mut block: Vec<&str> = Vec::new();
+    let mut keys: Vec<&str> = Vec::new();
     if has_procs {
         call.push_str(" -CloseProcesses $adtSession.AppProcessesToClose");
     }
     if kind == DeploymentKind::Install && b.show_welcome {
+        block.push("show_welcome");
+        keys.extend([
+            "processes_to_close",
+            "allow_defer",
+            "persist_prompt",
+            "check_disk_space",
+            "minimize_windows",
+            "custom_message",
+        ]);
         if b.allow_defer {
             call.push_str(" -AllowDefer");
+            keys.push("defer_days");
             match b.defer_days {
                 Some(days) => call.push_str(&format!(" -DeferDays {days}")),
-                None => call.push_str(&format!(" -DeferTimes {}", b.defer_times)),
+                None => {
+                    call.push_str(&format!(" -DeferTimes {}", b.defer_times));
+                    keys.push("defer_times");
+                }
             }
         }
         if has_procs {
             call.push_str(&format!(" -CloseProcessesCountdown {}", b.close_countdown));
+            keys.extend(["close_countdown", "block_execution"]);
         }
         for (on, flag) in [
             (b.persist_prompt, " -PersistPrompt"),
@@ -412,41 +579,58 @@ fn pre_behaviour(kind: DeploymentKind, b: &Behaviour) -> Vec<Line> {
                 call.push_str(flag);
             }
         }
-        out.push(t(String::new()));
+        keys.extend(block.iter().copied());
+        out.push(t(String::new(), &block));
         out.push(t(
             "    ## Show the welcome dialog and close the applications that must not run.".into(),
+            &block,
         ));
-        out.push(t(call));
+        out.push(t(call, &keys));
     } else if has_procs {
+        block.push("processes_to_close");
         if kind == DeploymentKind::Install {
+            block.push("show_welcome");
             call.push_str(" -Silent");
         } else {
             call.push_str(&format!(" -CloseProcessesCountdown {}", b.close_countdown));
+            keys.push("close_countdown");
         }
-        out.push(t(String::new()));
-        out.push(t("    ## Close the applications that must not run.".into()));
-        out.push(t(call));
+        keys.extend(block.iter().copied());
+        out.push(t(String::new(), &block));
+        out.push(t(
+            "    ## Close the applications that must not run.".into(),
+            &block,
+        ));
+        out.push(t(call, &keys));
     }
     if b.show_progress {
-        out.push(t(String::new()));
-        out.push(t("    Show-ADTInstallationProgress".into()));
+        out.push(t(String::new(), &["show_progress"]));
+        out.push(t(
+            "    Show-ADTInstallationProgress".into(),
+            &["show_progress"],
+        ));
     }
     out
 }
 
 fn post_behaviour(b: &Behaviour) -> Vec<Line> {
-    let t = |s: String| tagged("behaviour", s);
+    let t = |s: String, keys: &[&str]| {
+        tagged("behaviour", s).fields(keys.iter().map(|k| format!("behaviour.{k}")))
+    };
     let mut out = Vec::new();
     if b.show_completion {
         let message = b
             .completion_message
             .as_deref()
             .unwrap_or("The installation is complete.");
-        out.push(t(String::new()));
-        out.push(t(format!(
-            "    Show-ADTInstallationPrompt -Message {} -ButtonRightText 'OK' -NoWait",
-            quote(message)
-        )));
+        out.push(t(String::new(), &["show_completion"]));
+        out.push(t(
+            format!(
+                "    Show-ADTInstallationPrompt -Message {} -ButtonRightText 'OK' -NoWait",
+                quote(message)
+            ),
+            &["show_completion", "completion_message"],
+        ));
     }
     if b.restart_prompt {
         let mut call = String::from("    Show-ADTInstallationRestartPrompt");
@@ -454,63 +638,104 @@ fn post_behaviour(b: &Behaviour) -> Vec<Line> {
             Some(s) => call.push_str(&format!(" -CountdownSeconds {s}")),
             None => call.push_str(" -NoCountdown"),
         }
-        out.push(t(String::new()));
-        out.push(t(call));
+        out.push(t(String::new(), &["restart_prompt"]));
+        out.push(t(call, &["restart_prompt", "restart_countdown"]));
     }
     out
 }
 
 fn render_action(id: &str, action: &Action, catalog: &Catalog) -> Vec<Line> {
-    let mut body: Vec<String> = match (&action.command, &action.script) {
+    let key = |field: &str| format!("{id}.{field}");
+    // Each line with the fields it is written from. Either wrapper, turned on or off,
+    // indents every line inside it, so those lines carry the wrappers' keys as well.
+    let inside = || [key("condition"), key("continue_on_error")];
+    let mut body: Vec<(String, Vec<String>)> = match (&action.command, &action.script) {
         (Some(cmd), _) => {
             let params: Vec<_> = action
                 .params
                 .iter()
                 .map(|(k, v)| (k.clone(), v.clone()))
                 .collect();
-            vec![invocation(catalog, cmd, &params)]
+            let keys = inside()
+                .into_iter()
+                .chain([key("command")])
+                .chain(action.params.keys().map(|k| key(&format!("params.{k}"))))
+                .collect();
+            vec![(invocation(catalog, cmd, &params), keys)]
         }
-        (None, Some(script)) => script.lines().map(|l| l.trim_end().to_string()).collect(),
+        (None, Some(script)) => script
+            .lines()
+            .map(|l| {
+                let mut keys = inside().to_vec();
+                keys.push(key("script"));
+                (l.trim_end().to_string(), keys)
+            })
+            .collect(),
         (None, None) => Vec::new(),
     };
-    while body.last().is_some_and(String::is_empty) {
+    while body.last().is_some_and(|(l, _)| l.is_empty()) {
         body.pop();
     }
     let description = action.description.as_deref().unwrap_or("");
+    let wrap = |body: Vec<(String, Vec<String>)>| {
+        body.into_iter()
+            .map(|(l, keys)| (indent(&l, 4), keys))
+            .collect::<Vec<_>>()
+    };
 
+    // try/catch sits inside the condition: it is there or not by continue_on_error, and
+    // the condition indents it.
     if action.continue_on_error {
-        let mut wrapped = vec!["try".to_string(), "{".to_string()];
-        wrapped.extend(body.iter().map(|l| indent(l, 4)));
+        let k = || inside().to_vec();
+        let mut wrapped = vec![("try".to_string(), k()), ("{".to_string(), k())];
+        wrapped.extend(wrap(body));
+        let mut log = k();
+        log.push(key("description"));
         wrapped.extend([
-            "}".to_string(),
-            "catch".to_string(),
-            "{".to_string(),
-            format!(
-                "    Write-ADTLogEntry -Message (\"{{0}} failed and was skipped: {{1}}\" -f {}, $_.Exception.Message) -Severity 2",
-                quote(if description.is_empty() { id } else { description })
+            ("}".to_string(), k()),
+            ("catch".to_string(), k()),
+            ("{".to_string(), k()),
+            (
+                format!(
+                    "    Write-ADTLogEntry -Message (\"{{0}} failed and was skipped: {{1}}\" -f {}, $_.Exception.Message) -Severity 2",
+                    quote(if description.is_empty() { id } else { description })
+                ),
+                log,
             ),
-            "}".to_string(),
+            ("}".to_string(), k()),
         ]);
         body = wrapped;
     }
+    // The outermost wrapper: only the condition decides these lines.
     if let Some(cond) = action.condition.as_deref().filter(|c| !c.trim().is_empty()) {
-        let mut wrapped = vec![format!("if ({cond})"), "{".to_string()];
-        wrapped.extend(body.iter().map(|l| indent(l, 4)));
-        wrapped.push("}".to_string());
+        let k = || vec![key("condition")];
+        let mut wrapped = vec![(format!("if ({cond})"), k()), ("{".to_string(), k())];
+        wrapped.extend(wrap(body));
+        wrapped.push(("}".to_string(), k()));
         body = wrapped;
     }
 
     let mut out = Vec::new();
     if !description.is_empty() {
-        out.push(tagged(id, format!("    ## {}", comment(description))));
+        out.push(
+            tagged(id, format!("    ## {}", comment(description))).fields([
+                id.to_string(),
+                key("description"),
+                key("phase"),
+            ]),
+        );
     }
-    for l in body {
+    for (l, keys) in body {
+        let keys = [id.to_string(), key("enabled"), key("phase")]
+            .into_iter()
+            .chain(keys);
         if action.enabled {
-            out.push(tagged(id, indent(&l, 4).trim_end().to_string()));
+            out.push(tagged(id, indent(&l, 4).trim_end().to_string()).fields(keys));
         } else {
             // A value or condition can hold a line break; each line it makes is commented.
+            let keys: Vec<String> = keys.collect();
             for c in comment_lines(&l, "    # [disabled] ") {
-                out.push(tagged(id, c.trim_end().to_string()));
+                out.push(tagged(id, c.trim_end().to_string()).fields(keys.iter().cloned()));
             }
         }
     }
@@ -644,5 +869,505 @@ mod tests {
                 .iter()
                 .all(|l| l.contains("-lt [System.Version]'2.0.0.0'"))
         );
+    }
+
+    /// A package with something in every part the fields reach.
+    fn rich() -> Project {
+        let mut p = Project::new(App::new("Igor Pavlov", "7-Zip", "24.09"));
+        p.app.author = Some("A. Selle".into());
+        p.deployment.deploy_mode = DeployMode::Silent;
+        p.behaviour.processes_to_close = vec![
+            adtwrap_types::ProcessToClose::Name("7zFM".into()),
+            adtwrap_types::ProcessToClose::Name("7zG".into()),
+        ];
+        p.behaviour.restart_prompt = true;
+        p.behaviour.restart_countdown = Some(600);
+        p.behaviour.show_completion = true;
+        p.upgrade = vec![
+            UpgradeRule::ProductCode {
+                product_code: "{23170F69-40C1-2702-2301-000001000000}".into(),
+                description: Some("Remove 7-Zip 23.01".into()),
+            },
+            UpgradeRule::Name {
+                name: "7-Zip".into(),
+                name_match: NameMatch::Contains,
+                application_type: ApplicationType::Msi,
+                older_than: Some("24.09".into()),
+                exe_arguments: None,
+                description: None,
+            },
+        ];
+        let mut pre = Action::command(Phase::Pre, "Uninstall-ADTApplication", "Remove EXE 7-Zip")
+            .with("Name", "7-Zip")
+            .with("ArgumentList", "/S");
+        pre.continue_on_error = true;
+        p.install.push(pre);
+        p.install.push(
+            Action::command(Phase::Main, "Start-ADTMsiProcess", "Install the MSI")
+                .with("Action", "Install")
+                .with("FilePath", "7z.msi"),
+        );
+        p.install.push(Action {
+            description: Some("Associate archive types".into()),
+            phase: Phase::Post,
+            condition: Some("Test-Path -LiteralPath 'C:\\a.reg'".into()),
+            script: Some("Start-ADTProcess -FilePath 'reg.exe'\nWrite-ADTLogEntry 'done'".into()),
+            ..Action::default()
+        });
+        p.uninstall.push(
+            Action::command(Phase::Main, "Start-ADTMsiProcess", "Uninstall")
+                .with("Action", "Uninstall")
+                .with("ProductCode", "{23170F69-40C1-2702-2409-000001000000}"),
+        );
+        // Both wrappers around a script.
+        p.repair.push(Action {
+            description: Some("Repair the association".into()),
+            phase: Phase::Main,
+            condition: Some("Test-Path 'r.reg'".into()),
+            continue_on_error: true,
+            script: Some("Start-ADTProcess -FilePath 'reg.exe'".into()),
+            ..Action::default()
+        });
+        p
+    }
+
+    /// The lines of every span of `key`, one list per span.
+    fn spans_of(out: &Script, key: &str) -> Vec<Vec<String>> {
+        let lines: Vec<&str> = out.text.lines().collect();
+        out.fields
+            .iter()
+            .filter(|f| f.key == key)
+            .map(|f| {
+                lines[f.start - 1..f.end]
+                    .iter()
+                    .map(|l| l.to_string())
+                    .collect()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_field_names_the_lines_it_writes() {
+        let out = render_project(&rich());
+        let one = |key: &str| {
+            let s = spans_of(&out, key);
+            assert_eq!(s.len(), 1, "{key}: {s:#?}");
+            s.into_iter().next().unwrap()
+        };
+        let only = |key: &str, text: &str| {
+            let s = one(key);
+            assert!(s.len() == 1 && s[0].contains(text), "{key}: {s:#?}");
+        };
+        only(
+            "deployment.deploy_mode",
+            "[System.String]$DeployMode = 'Silent',",
+        );
+        only(
+            "deployment.suppress_reboot_exit_code",
+            "$SuppressRebootPassThru,",
+        );
+        only("app.vendor", "AppVendor = 'Igor Pavlov'");
+        only("app.author", "AppScriptAuthor = 'A. Selle'");
+        only("deployment.require_admin", "RequireAdmin = $true");
+        only("behaviour.processes_to_close[1]", "AppProcessesToClose");
+        // Deferral is only offered on install.
+        only("behaviour.allow_defer", "Show-ADTInstallationWelcome");
+        only("behaviour.allow_defer", "-AllowDefer -DeferTimes 3");
+        only("behaviour.restart_countdown", "-CountdownSeconds 600");
+        only(
+            "install[1].params.FilePath",
+            "Start-ADTMsiProcess -Action 'Install' -FilePath '7z.msi'",
+        );
+        only("install[1].description", "## Install the MSI");
+        let older = one("upgrade[1].older_than");
+        assert!(older.len() == 2 && older[1].contains("-lt [System.Version]'24.09.0.0'"));
+        assert_eq!(
+            one("install[2].condition")[0],
+            "    if (Test-Path -LiteralPath 'C:\\a.reg')"
+        );
+        assert_eq!(one("upgrade[0]").len(), 3);
+        assert_eq!(one("upgrade[0].description"), ["    ## Remove 7-Zip 23.01"]);
+        // The comment of a rule without a description is made from its name.
+        assert_eq!(one("upgrade[1].name").len(), 2);
+
+        // Progress and closing apps are in all three functions.
+        let progress = spans_of(&out, "behaviour.show_progress");
+        assert_eq!(progress.len(), 3, "{progress:#?}");
+        assert!(
+            progress
+                .iter()
+                .all(|s| s.last().unwrap() == "    Show-ADTInstallationProgress")
+        );
+        let countdown = spans_of(&out, "behaviour.close_countdown");
+        assert_eq!(countdown.len(), 3, "{countdown:#?}");
+        assert!(
+            countdown
+                .iter()
+                .all(|s| s.len() == 1 && s[0].contains("-CloseProcessesCountdown 60"))
+        );
+        // The list itself: the session line and the three welcome blocks.
+        assert_eq!(spans_of(&out, "behaviour.processes_to_close").len(), 4);
+
+        // Each wrapper line carries only the keys that change it: the condition's own
+        // lines do not move with continue on error, the try/catch lines move with both.
+        let lines: Vec<&str> = out.text.lines().collect();
+        let line_of = |text: &str| lines.iter().position(|l| l.trim() == text).unwrap() + 1;
+        let in_spans = |key: &str, n: usize| {
+            out.fields
+                .iter()
+                .any(|f| f.key == key && (f.start..=f.end).contains(&n))
+        };
+        let cond = line_of("if (Test-Path 'r.reg')");
+        // Under the `if` come its `{` and then the `try`.
+        let tr = cond + 2;
+        assert_eq!(lines[tr - 1].trim(), "try");
+        assert!(in_spans("repair[0].condition", cond));
+        assert!(!in_spans("repair[0].continue_on_error", cond));
+        assert!(in_spans("repair[0].condition", tr) && in_spans("repair[0].continue_on_error", tr));
+        assert!(!in_spans("repair[0].script", tr));
+
+        let mut p = rich();
+        p.deployment.oobe_detection = false;
+        let out = render_project(&p);
+        let s = spans_of(&out, "deployment.oobe_detection");
+        assert_eq!(s.len(), 1);
+        assert_eq!(
+            s[0],
+            [
+                "",
+                "    # Session behaviour.",
+                "    NoOobeDetection = $true"
+            ]
+        );
+    }
+
+    /// The new lines that differ from `old`, 1-based. Lines only removed are left out:
+    /// there is no new line to mark.
+    fn changed(old: &str, new: &str) -> Vec<usize> {
+        let a: Vec<&str> = old.lines().collect();
+        let b: Vec<&str> = new.lines().collect();
+        let pre = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+        let suf = a[pre..]
+            .iter()
+            .rev()
+            .zip(b[pre..].iter().rev())
+            .take_while(|(x, y)| x == y)
+            .count();
+        let (a, b) = (&a[pre..a.len() - suf], &b[pre..b.len() - suf]);
+        let (n, m) = (a.len(), b.len());
+        let mut lcs = vec![vec![0usize; m + 1]; n + 1];
+        for i in (0..n).rev() {
+            for j in (0..m).rev() {
+                lcs[i][j] = if a[i] == b[j] {
+                    lcs[i + 1][j + 1] + 1
+                } else {
+                    lcs[i + 1][j].max(lcs[i][j + 1])
+                };
+            }
+        }
+        let (mut i, mut j, mut out) = (0, 0, Vec::new());
+        while j < m {
+            if i < n && a[i] == b[j] {
+                i += 1;
+                j += 1;
+            } else if i < n && lcs[i + 1][j] >= lcs[i][j + 1] {
+                i += 1;
+            } else {
+                out.push(pre + j + 1);
+                j += 1;
+            }
+        }
+        out
+    }
+
+    /// A change to one field of a package.
+    type Edit = fn(&mut Project);
+
+    fn upgrade_name(p: &mut Project, f: impl FnOnce(&mut UpgradeRule)) {
+        f(&mut p.upgrade[1]);
+    }
+
+    #[test]
+    fn every_line_an_edit_changes_is_in_its_field() {
+        let edits: &[(&str, Edit)] = &[
+            ("app.vendor", |p| p.app.vendor = "Pavlov".into()),
+            ("app.name", |p| p.app.name = "7z".into()),
+            ("app.version", |p| p.app.version = "25.0".into()),
+            ("app.arch", |p| p.app.arch = adtwrap_types::Arch::Arm64),
+            ("app.lang", |p| p.app.lang = "SV".into()),
+            ("app.revision", |p| p.app.revision = "02".into()),
+            ("app.author", |p| p.app.author = None),
+            ("app.script_version", |p| {
+                p.app.script_version = "2.0.0".into()
+            }),
+            ("deployment.deploy_mode", |p| {
+                p.deployment.deploy_mode = DeployMode::Auto
+            }),
+            ("deployment.require_admin", |p| {
+                p.deployment.require_admin = !p.deployment.require_admin
+            }),
+            ("deployment.suppress_reboot_exit_code", |p| {
+                p.deployment.suppress_reboot_exit_code = !p.deployment.suppress_reboot_exit_code
+            }),
+            ("deployment.terminal_server_mode", |p| {
+                p.deployment.terminal_server_mode = !p.deployment.terminal_server_mode
+            }),
+            ("deployment.oobe_detection", |p| {
+                p.deployment.oobe_detection = !p.deployment.oobe_detection
+            }),
+            ("deployment.session_detection", |p| {
+                p.deployment.session_detection = !p.deployment.session_detection
+            }),
+            ("deployment.mount_wim", |p| {
+                p.deployment.mount_wim = !p.deployment.mount_wim
+            }),
+            ("deployment.success_exit_codes", |p| {
+                p.deployment.success_exit_codes = vec![0, 1707]
+            }),
+            ("deployment.reboot_exit_codes", |p| {
+                p.deployment.reboot_exit_codes = vec![3010]
+            }),
+            ("deployment.install_name", |p| {
+                p.deployment.install_name = Some("7-Zip".into())
+            }),
+            ("deployment.install_title", |p| {
+                p.deployment.install_title = Some("7-Zip 24".into())
+            }),
+            ("behaviour.processes_to_close", |p| {
+                p.behaviour.processes_to_close.clear()
+            }),
+            ("behaviour.processes_to_close[0]", |p| {
+                if let Some(x) = p.behaviour.processes_to_close.get_mut(0) {
+                    *x = adtwrap_types::ProcessToClose::Name("7z".into());
+                }
+            }),
+            ("behaviour.show_welcome", |p| {
+                p.behaviour.show_welcome = !p.behaviour.show_welcome
+            }),
+            ("behaviour.allow_defer", |p| {
+                p.behaviour.allow_defer = !p.behaviour.allow_defer
+            }),
+            ("behaviour.defer_times", |p| p.behaviour.defer_times = 5),
+            ("behaviour.defer_days", |p| p.behaviour.defer_days = Some(7)),
+            ("behaviour.close_countdown", |p| {
+                p.behaviour.close_countdown = 120
+            }),
+            ("behaviour.persist_prompt", |p| {
+                p.behaviour.persist_prompt = !p.behaviour.persist_prompt
+            }),
+            ("behaviour.check_disk_space", |p| {
+                p.behaviour.check_disk_space = !p.behaviour.check_disk_space
+            }),
+            ("behaviour.minimize_windows", |p| {
+                p.behaviour.minimize_windows = !p.behaviour.minimize_windows
+            }),
+            ("behaviour.block_execution", |p| {
+                p.behaviour.block_execution = !p.behaviour.block_execution
+            }),
+            ("behaviour.custom_message", |p| {
+                p.behaviour.custom_message = Some("Save first".into())
+            }),
+            ("behaviour.show_progress", |p| {
+                p.behaviour.show_progress = !p.behaviour.show_progress
+            }),
+            ("behaviour.show_completion", |p| {
+                p.behaviour.show_completion = !p.behaviour.show_completion
+            }),
+            ("behaviour.completion_message", |p| {
+                p.behaviour.completion_message = Some("Done".into())
+            }),
+            ("behaviour.restart_prompt", |p| {
+                p.behaviour.restart_prompt = !p.behaviour.restart_prompt
+            }),
+            ("behaviour.restart_countdown", |p| {
+                p.behaviour.restart_countdown = None
+            }),
+            ("install[0].continue_on_error", |p| {
+                p.install[0].continue_on_error = !p.install[0].continue_on_error
+            }),
+            ("install[0].description", |p| {
+                p.install[0].description = Some("Remove it".into())
+            }),
+            ("install[0].params.Name", |p| {
+                p.install[0].params.insert("Name".into(), "7-Zip*".into());
+            }),
+            ("install[1].command", |p| {
+                p.install[1].command = Some("Start-ADTProcess".into())
+            }),
+            ("install[1].params.FilePath", |p| {
+                p.install[1]
+                    .params
+                    .insert("FilePath".into(), "7z2409.msi".into());
+            }),
+            ("install[1].description", |p| {
+                p.install[1].description = None
+            }),
+            ("install[1].condition", |p| {
+                p.install[1].condition = Some("$true".into())
+            }),
+            ("install[1].enabled", |p| {
+                p.install[1].enabled = !p.install[1].enabled
+            }),
+            ("install[1].phase", |p| p.install[1].phase = Phase::Post),
+            ("install[2].condition", |p| {
+                p.install[2].condition = Some("Test-Path 'b'".into())
+            }),
+            ("install[2].script", |p| {
+                p.install[2].script = Some("Write-ADTLogEntry 'x'".into())
+            }),
+            ("uninstall[0].params.ProductCode", |p| {
+                p.uninstall[0]
+                    .params
+                    .insert("ProductCode".into(), "{0}".into());
+            }),
+            ("uninstall[0].condition", |p| {
+                p.uninstall[0].condition = Some("Test-Path 'c'".into())
+            }),
+            ("uninstall[0].continue_on_error", |p| {
+                p.uninstall[0].continue_on_error = !p.uninstall[0].continue_on_error
+            }),
+            ("repair[0].condition", |p| p.repair[0].condition = None),
+            ("repair[0].continue_on_error", |p| {
+                p.repair[0].continue_on_error = !p.repair[0].continue_on_error
+            }),
+            ("repair[0].script", |p| {
+                p.repair[0].script = Some(
+                    "Start-ADTProcess -FilePath 'x.exe'
+exit 0"
+                        .into(),
+                )
+            }),
+            ("repair[0].description", |p| p.repair[0].description = None),
+            ("upgrade[0].product_code", |p| {
+                if let UpgradeRule::ProductCode { product_code, .. } = &mut p.upgrade[0] {
+                    *product_code = "{1}".into();
+                }
+            }),
+            ("upgrade[0].description", |p| {
+                if let UpgradeRule::ProductCode { description, .. } = &mut p.upgrade[0] {
+                    *description = None;
+                }
+            }),
+            ("upgrade[1].name", |p| {
+                upgrade_name(p, |r| {
+                    if let UpgradeRule::Name { name, .. } = r {
+                        *name = "7z".into();
+                    }
+                })
+            }),
+            ("upgrade[1].name_match", |p| {
+                upgrade_name(p, |r| {
+                    if let UpgradeRule::Name { name_match, .. } = r {
+                        *name_match = NameMatch::Exact;
+                    }
+                })
+            }),
+            ("upgrade[1].application_type", |p| {
+                upgrade_name(p, |r| {
+                    if let UpgradeRule::Name {
+                        application_type, ..
+                    } = r
+                    {
+                        *application_type = ApplicationType::All;
+                    }
+                })
+            }),
+            ("upgrade[1].older_than", |p| {
+                upgrade_name(p, |r| {
+                    if let UpgradeRule::Name { older_than, .. } = r {
+                        *older_than = None;
+                    }
+                })
+            }),
+            ("upgrade[1].exe_arguments", |p| {
+                upgrade_name(p, |r| {
+                    if let UpgradeRule::Name {
+                        application_type,
+                        exe_arguments,
+                        ..
+                    } = r
+                    {
+                        *application_type = ApplicationType::Exe;
+                        *exe_arguments = Some("/S".into());
+                    }
+                })
+            }),
+            ("upgrade[1].description", |p| {
+                upgrade_name(p, |r| {
+                    if let UpgradeRule::Name { description, .. } = r {
+                        *description = Some("Old ones".into());
+                    }
+                })
+            }),
+        ];
+        // The same edits over packages that take other branches of the generator.
+        let mut bases = vec![rich()];
+        let mut p = rich();
+        p.behaviour.show_welcome = false;
+        bases.push(p);
+        let mut p = rich();
+        p.behaviour.processes_to_close.clear();
+        bases.push(p);
+        let mut p = rich();
+        p.behaviour.defer_days = Some(7);
+        bases.push(p);
+        let mut p = rich();
+        p.uninstall[0].condition = Some("Test-Path 'u'".into());
+        p.uninstall[0].continue_on_error = true;
+        bases.push(p);
+
+        let mut changes = vec![false; edits.len()];
+        for base in &bases {
+            check_edits(base, edits, &mut changes);
+        }
+        for ((key, _), changed) in edits.iter().zip(changes) {
+            assert!(changed, "{key} changes nothing in any package");
+        }
+
+        // A parameter removed has no line left: no span names it, and the window marks
+        // the diff instead.
+        let base = rich();
+        let mut p = base.clone();
+        p.install[1].params.shift_remove("FilePath");
+        let (old, new) = (render_project(&base), render_project(&p));
+        assert!(!changed(&old.text, &new.text).is_empty());
+        assert!(
+            new.fields
+                .iter()
+                .all(|f| f.key != "install[1].params.FilePath")
+        );
+    }
+
+    /// Every changed line of every edit of `base` is in a span of the edit's key; marks
+    /// in `changes` the edits that change anything.
+    fn check_edits(base: &Project, edits: &[(&str, Edit)], changes: &mut [bool]) {
+        let before = render_project(base);
+        for ((key, edit), changes) in edits.iter().zip(changes.iter_mut()) {
+            let mut p = base.clone();
+            edit(&mut p);
+            let after = render_project(&p);
+            *changes |= before.text != after.text;
+            // Both ways: the edit, and undoing it.
+            for (old, new) in [(&before, &after), (&after, &before)] {
+                let text: Vec<&str> = new.text.lines().collect();
+                for n in changed(&old.text, &new.text) {
+                    // A blank line can match either side of an insertion.
+                    if text[n - 1].trim().is_empty() {
+                        continue;
+                    }
+                    assert!(
+                        new.fields
+                            .iter()
+                            .any(|f| f.key == *key && (f.start..=f.end).contains(&n)),
+                        "{key}: line {n} `{}` is not in its spans {:?}",
+                        text[n - 1],
+                        new.fields
+                            .iter()
+                            .filter(|f| f.key == *key)
+                            .collect::<Vec<_>>()
+                    );
+                }
+            }
+        }
     }
 }

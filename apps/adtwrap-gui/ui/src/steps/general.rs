@@ -50,7 +50,9 @@ pub fn view() -> impl IntoView {
                             o.icon = Some(url)
                         }
                     });
-                    c.edit(|p| p.app.icon = Some("Assets/AppIcon.png".into()));
+                    c.edit_at("app.icon", |p| {
+                        p.app.icon = Some("Assets/AppIcon.png".into())
+                    });
                 }
                 Err(e) => c.say(e),
             }
@@ -101,17 +103,17 @@ pub fn view() -> impl IntoView {
                     <span class="inherit">"PNG, or the icon of an EXE or MSI"</span>
                 </div>
                 <div class="grid">
-                    {text("Vendor", |p| p.app.vendor.clone(), |p, v| p.app.vendor = v)}
-                    {text("Name", |p| p.app.name.clone(), |p, v| p.app.name = v)}
-                    {text("Version", |p| p.app.version.clone(), |p, v| p.app.version = v)}
-                    {select("Architecture", ARCH, |p| p.app.arch.as_str().to_string(), |p, v| {
+                    {text("Vendor", "app.vendor", |p| p.app.vendor.clone(), |p, v| p.app.vendor = v)}
+                    {text("Name", "app.name", |p| p.app.name.clone(), |p, v| p.app.name = v)}
+                    {text("Version", "app.version", |p| p.app.version.clone(), |p, v| p.app.version = v)}
+                    {select("Architecture", "app.arch", ARCH, |p| p.app.arch.as_str().to_string(), |p, v| {
                         if let Some(a) = untag::<Arch>(&v) { p.app.arch = a }
                     })}
-                    {text("Language", |p| p.app.lang.clone(), |p, v| p.app.lang = v)}
-                    {text("Revision", |p| p.app.revision.clone(), |p, v| p.app.revision = v)}
-                    {text_opt("Author", |p| p.app.author.clone(), |p, v| p.app.author = v)}
-                    {text("Script version", |p| p.app.script_version.clone(), |p, v| p.app.script_version = v)}
-                    {area_opt("Description", |p| p.app.description.clone(), |p, v| p.app.description = v)}
+                    {text("Language", "app.lang", |p| p.app.lang.clone(), |p, v| p.app.lang = v)}
+                    {text("Revision", "app.revision", |p| p.app.revision.clone(), |p, v| p.app.revision = v)}
+                    {text_opt("Author", "app.author", |p| p.app.author.clone(), |p, v| p.app.author = v)}
+                    {text("Script version", "app.script_version", |p| p.app.script_version.clone(), |p, v| p.app.script_version = v)}
+                    {area_opt("Description", "app.description", |p| p.app.description.clone(), |p, v| p.app.description = v)}
                 </div>
             </div>
         </section>
@@ -133,7 +135,7 @@ pub fn view() -> impl IntoView {
                     {[(adtwrap_types::InstallAs::System, "The computer (SYSTEM)"), (adtwrap_types::InstallAs::User, "The signed-in user")].into_iter().map(|(who, l)| {
                         view! { <button type="button"
                             aria-pressed=move || c.project.with(|p| p.as_ref().is_some_and(|p| p.deployment.install_as == who)).to_string()
-                            on:click=move |_| c.edit(|p| {
+                            on:click=move |_| c.edit_keys(["deployment.install_as", "deployment.require_admin"], |p| {
                                 p.deployment.install_as = who;
                                 // A user install runs without administrator rights.
                                 if who == adtwrap_types::InstallAs::User { p.deployment.require_admin = false; }
@@ -143,18 +145,18 @@ pub fn view() -> impl IntoView {
                 <span class="hint">"Intune's Install behavior and SCCM's installation behavior. A per-user installer runs as the signed-in user, also in Windows Sandbox."</span>
             </div>
             <div class="toggles">
-                {toggle("Require administrator", "Stop when not elevated.", |p| p.deployment.require_admin, |p, v| p.deployment.require_admin = v)}
-                {toggle("Report 3010 as success", "SuppressRebootPassThru: a pending restart is not a failure.", |p| p.deployment.suppress_reboot_exit_code, |p, v| p.deployment.suppress_reboot_exit_code = v)}
-                {toggle("OOBE detection", "Switch to Silent while Windows setup runs.", |p| p.deployment.oobe_detection, |p, v| p.deployment.oobe_detection = v)}
-                {toggle("Session detection", "In Auto mode, decide whether a UI can be shown.", |p| p.deployment.session_detection, |p, v| p.deployment.session_detection = v)}
-                {toggle("Terminal Server mode", "Put RDS hosts in install mode for the run.", |p| p.deployment.terminal_server_mode, |p, v| p.deployment.terminal_server_mode = v)}
-                {toggle("Mount WIM", "Mount the first WIM in Files.", |p| p.deployment.mount_wim, |p, v| p.deployment.mount_wim = v)}
+                {toggle("Require administrator", "deployment.require_admin", "Stop when not elevated.", |p| p.deployment.require_admin, |p, v| p.deployment.require_admin = v)}
+                {toggle("Report 3010 as success", "deployment.suppress_reboot_exit_code", "SuppressRebootPassThru: a pending restart is not a failure.", |p| p.deployment.suppress_reboot_exit_code, |p, v| p.deployment.suppress_reboot_exit_code = v)}
+                {toggle("OOBE detection", "deployment.oobe_detection", "Switch to Silent while Windows setup runs.", |p| p.deployment.oobe_detection, |p, v| p.deployment.oobe_detection = v)}
+                {toggle("Session detection", "deployment.session_detection", "In Auto mode, decide whether a UI can be shown.", |p| p.deployment.session_detection, |p, v| p.deployment.session_detection = v)}
+                {toggle("Terminal Server mode", "deployment.terminal_server_mode", "Put RDS hosts in install mode for the run.", |p| p.deployment.terminal_server_mode, |p, v| p.deployment.terminal_server_mode = v)}
+                {toggle("Mount WIM", "deployment.mount_wim", "Mount the first WIM in Files.", |p| p.deployment.mount_wim, |p, v| p.deployment.mount_wim = v)}
             </div>
             <div class="grid" style="margin-top:12px">
-                {ints("Success exit codes", |p| p.deployment.success_exit_codes.clone(), |p, v| p.deployment.success_exit_codes = v)}
-                {ints("Restart exit codes", |p| p.deployment.reboot_exit_codes.clone(), |p, v| p.deployment.reboot_exit_codes = v)}
-                {text_opt("Install name", |p| p.deployment.install_name.clone(), |p, v| p.deployment.install_name = v)}
-                {text_opt("Install title", |p| p.deployment.install_title.clone(), |p, v| p.deployment.install_title = v)}
+                {ints("Success exit codes", "deployment.success_exit_codes", |p| p.deployment.success_exit_codes.clone(), |p, v| p.deployment.success_exit_codes = v)}
+                {ints("Restart exit codes", "deployment.reboot_exit_codes", |p| p.deployment.reboot_exit_codes.clone(), |p, v| p.deployment.reboot_exit_codes = v)}
+                {text_opt("Install name", "deployment.install_name", |p| p.deployment.install_name.clone(), |p, v| p.deployment.install_name = v)}
+                {text_opt("Install title", "deployment.install_title", |p| p.deployment.install_title.clone(), |p, v| p.deployment.install_title = v)}
                 <div class="field">
                     <label>"Template"</label>
                     <select aria-label="Template" prop:disabled=move || c.read_only()
@@ -172,11 +174,11 @@ pub fn view() -> impl IntoView {
         <section class="group" data-feature="intune">
             <h3>"Company Portal" <span class="inherit">"Intune"</span></h3>
             <div class="grid">
-                {text_opt("Information URL", |p| p.portal.information_url.clone(), |p, v| p.portal.information_url = v)}
-                {text("Categories", |p| p.portal.categories.join(", "), |p, v| {
+                {text_opt("Information URL", "portal.information_url", |p| p.portal.information_url.clone(), |p, v| p.portal.information_url = v)}
+                {text("Categories", "portal.categories", |p| p.portal.categories.join(", "), |p, v| {
                     p.portal.categories = v.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()
                 })}
-                {area_opt("Notes", |p| p.portal.notes.clone(), |p, v| p.portal.notes = v)}
+                {area_opt("Notes", "portal.notes", |p| p.portal.notes.clone(), |p, v| p.portal.notes = v)}
             </div>
         </section>
     }

@@ -181,6 +181,9 @@ pub struct Ctx {
     pub flash_tick: RwSignal<u64>,
     /// The fields edited since the last save, gathered over the debounce window.
     pending_keys: StoredValue<Vec<String>>,
+    /// An edit without a key came in the same window (adding, removing or moving a row):
+    /// the keys no longer say everything, or still name the rows by their old index.
+    pending_unkeyed: StoredValue<bool>,
     generation: StoredValue<u64>,
     notes_gen: StoredValue<u64>,
     /// NOTES.md text waiting to be saved, with the package it belongs to.
@@ -226,6 +229,7 @@ impl Ctx {
             flash: StoredValue::new(Flash::default()),
             flash_tick: RwSignal::new(0),
             pending_keys: StoredValue::new(Vec::new()),
+            pending_unkeyed: StoredValue::new(false),
             generation: StoredValue::new(0),
             notes_gen: StoredValue::new(0),
             notes_pending: StoredValue::new(None),
@@ -269,16 +273,26 @@ impl Ctx {
 
     /// Changes the open project; saving and the preview follow shortly after.
     pub fn edit(&self, f: impl FnOnce(&mut Project)) {
-        self.change(None, f);
+        self.change(Vec::new(), f);
     }
 
     /// Like [`Ctx::edit`], for a field the preview can name: `key` as `validate.rs` names
     /// it (`deployment.deploy_mode`, `install[3].params.Path`).
     pub fn edit_at(&self, key: impl Into<String>, f: impl FnOnce(&mut Project)) {
-        self.change(Some(key.into()), f);
+        self.change(vec![key.into()], f);
     }
 
-    fn change(&self, key: Option<String>, f: impl FnOnce(&mut Project)) {
+    /// Like [`Ctx::edit_at`], for an edit that changes several fields at once.
+    pub fn edit_keys<S: Into<String>>(
+        &self,
+        keys: impl IntoIterator<Item = S>,
+        f: impl FnOnce(&mut Project),
+    ) {
+        self.change(keys.into_iter().map(Into::into).collect(), f);
+    }
+
+    /// `keys` empty: the edit names no field, and the preview marks by diff alone.
+    fn change(&self, keys: Vec<String>, f: impl FnOnce(&mut Project)) {
         if self.read_only() {
             self.say("The package is open read-only");
             return;
@@ -288,10 +302,14 @@ impl Ctx {
                 f(p);
             }
         });
-        if let Some(key) = key {
-            self.pending_keys.update_value(|keys| {
-                if !keys.contains(&key) {
-                    keys.push(key);
+        if keys.is_empty() {
+            self.pending_unkeyed.set_value(true);
+        } else {
+            self.pending_keys.update_value(|pending| {
+                for key in keys {
+                    if !pending.contains(&key) {
+                        pending.push(key);
+                    }
                 }
             });
         }
@@ -399,6 +417,12 @@ impl Ctx {
         };
         let mut keys = Vec::new();
         self.pending_keys.update_value(|k| keys = std::mem::take(k));
+        let unkeyed = self.pending_unkeyed.get_value();
+        self.pending_unkeyed.set_value(false);
+        if unkeyed {
+            // Mark by diff alone.
+            keys.clear();
+        }
         if !self.read_only() {
             match api::call::<Project>(
                 "save_project",
@@ -710,7 +734,15 @@ fn flash_for(why: &Refresh, old: Option<&Preview>, new: &Preview) -> Flash {
             ..Flash::default()
         };
     }
-    let Some(hunks) = linediff::diff(before, after) else {
+    // A span of an edited field wins over the diff; see `linediff::by_field`.
+    let diff = linediff::diff(before, after);
+    let spans: Vec<(&str, usize, usize)> = new
+        .script
+        .iter()
+        .flat_map(|s| &s.fields)
+        .map(|f| (f.key.as_str(), f.start, f.end))
+        .collect();
+    let Some(hunks) = linediff::by_field(keys, &spans, diff.as_deref()).or(diff) else {
         return Flash::default();
     };
     let changed: usize = hunks.iter().map(Hunk::new_lines).sum();

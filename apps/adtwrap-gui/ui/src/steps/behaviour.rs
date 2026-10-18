@@ -30,7 +30,7 @@ pub fn behaviour() -> impl IntoView {
         })
     };
     let proc_set = move |i: usize, name: Option<String>, desc: Option<String>| {
-        c.edit(|p| {
+        c.edit_at(format!("behaviour.processes_to_close[{i}]"), |p| {
             if let Some(x) = p.behaviour.processes_to_close.get_mut(i) {
                 let n = name.unwrap_or_else(|| x.name().to_string());
                 let d = desc.unwrap_or_else(|| x.description().unwrap_or_default().to_string());
@@ -55,7 +55,7 @@ pub fn behaviour() -> impl IntoView {
                     prop:value=move || proc_get(i).1 prop:readOnly=move || c.read_only()
                     on:input=move |ev| proc_set(i, None, Some(event_target_value(&ev))) /></td>
                 <td><button class="x" type="button" aria-label="Remove" prop:disabled=move || c.read_only()
-                    on:click=move |_| c.edit(|p| { if i < p.behaviour.processes_to_close.len() { p.behaviour.processes_to_close.remove(i); } })>"✕"</button></td>
+                    on:click=move |_| c.edit_at("behaviour.processes_to_close", |p| { if i < p.behaviour.processes_to_close.len() { p.behaviour.processes_to_close.remove(i); } })>"✕"</button></td>
             </tr>
         }
     };
@@ -65,18 +65,18 @@ pub fn behaviour() -> impl IntoView {
         <section class="group">
             <h3>"Welcome and closing apps"</h3>
             <div class="toggles">
-                {toggle("Show the welcome dialog", "Ask before installing; close apps in the list below.", |p| p.behaviour.show_welcome, |p, v| p.behaviour.show_welcome = v)}
-                {toggle("Allow deferral", "Let the user postpone.", |p| p.behaviour.allow_defer, |p, v| p.behaviour.allow_defer = v)}
-                {toggle("Keep the prompt on top", "PersistPrompt.", |p| p.behaviour.persist_prompt, |p, v| p.behaviour.persist_prompt = v)}
-                {toggle("Check disk space", "Stop when there is not enough room.", |p| p.behaviour.check_disk_space, |p, v| p.behaviour.check_disk_space = v)}
-                {toggle("Minimise other windows", "", |p| p.behaviour.minimize_windows, |p, v| p.behaviour.minimize_windows = v)}
-                {toggle("Block the apps while installing", "BlockExecution.", |p| p.behaviour.block_execution, |p, v| p.behaviour.block_execution = v)}
+                {toggle("Show the welcome dialog", "behaviour.show_welcome", "Ask before installing; close apps in the list below.", |p| p.behaviour.show_welcome, |p, v| p.behaviour.show_welcome = v)}
+                {toggle("Allow deferral", "behaviour.allow_defer", "Let the user postpone.", |p| p.behaviour.allow_defer, |p, v| p.behaviour.allow_defer = v)}
+                {toggle("Keep the prompt on top", "behaviour.persist_prompt", "PersistPrompt.", |p| p.behaviour.persist_prompt, |p, v| p.behaviour.persist_prompt = v)}
+                {toggle("Check disk space", "behaviour.check_disk_space", "Stop when there is not enough room.", |p| p.behaviour.check_disk_space, |p, v| p.behaviour.check_disk_space = v)}
+                {toggle("Minimise other windows", "behaviour.minimize_windows", "", |p| p.behaviour.minimize_windows, |p, v| p.behaviour.minimize_windows = v)}
+                {toggle("Block the apps while installing", "behaviour.block_execution", "BlockExecution.", |p| p.behaviour.block_execution, |p, v| p.behaviour.block_execution = v)}
             </div>
             <div class="grid" style="margin-top:12px">
-                {number("Deferrals allowed", |p| p.behaviour.defer_times, |p, v| p.behaviour.defer_times = v)}
-                {number_opt("Defer for at most (days)", |p| p.behaviour.defer_days, |p, v| p.behaviour.defer_days = v)}
-                {number("Close-apps countdown (s)", |p| p.behaviour.close_countdown, |p, v| p.behaviour.close_countdown = v)}
-                {area_opt("Custom message in the dialog", |p| p.behaviour.custom_message.clone(), |p, v| p.behaviour.custom_message = v)}
+                {number("Deferrals allowed", "behaviour.defer_times", |p| p.behaviour.defer_times, |p, v| p.behaviour.defer_times = v)}
+                {number_opt("Defer for at most (days)", "behaviour.defer_days", |p| p.behaviour.defer_days, |p, v| p.behaviour.defer_days = v)}
+                {number("Close-apps countdown (s)", "behaviour.close_countdown", |p| p.behaviour.close_countdown, |p, v| p.behaviour.close_countdown = v)}
+                {area_opt("Custom message in the dialog", "behaviour.custom_message", |p| p.behaviour.custom_message.clone(), |p, v| p.behaviour.custom_message = v)}
             </div>
         </section>
         <section class="group">
@@ -87,20 +87,20 @@ pub fn behaviour() -> impl IntoView {
             </table></div>
             <div class="row-actions">
                 <button class="btn small" type="button" prop:disabled=move || c.read_only()
-                    on:click=move |_| c.edit(|p| p.behaviour.processes_to_close.push(ProcessToClose::Name(String::new())))>"+ Process"</button>
+                    on:click=move |_| c.edit_at("behaviour.processes_to_close", |p| p.behaviour.processes_to_close.push(ProcessToClose::Name(String::new())))>"+ Process"</button>
             </div>
             <p class="note">"Names without .exe, as PSADT expects them."</p>
         </section>
         <section class="group">
             <h3>"Progress and the end of the run"</h3>
             <div class="toggles">
-                {toggle("Show progress", "", |p| p.behaviour.show_progress, |p, v| p.behaviour.show_progress = v)}
-                {toggle("Show a completion message", "", |p| p.behaviour.show_completion, |p, v| p.behaviour.show_completion = v)}
-                {toggle("Prompt for a restart", "", |p| p.behaviour.restart_prompt, |p, v| p.behaviour.restart_prompt = v)}
+                {toggle("Show progress", "behaviour.show_progress", "", |p| p.behaviour.show_progress, |p, v| p.behaviour.show_progress = v)}
+                {toggle("Show a completion message", "behaviour.show_completion", "", |p| p.behaviour.show_completion, |p, v| p.behaviour.show_completion = v)}
+                {toggle("Prompt for a restart", "behaviour.restart_prompt", "", |p| p.behaviour.restart_prompt, |p, v| p.behaviour.restart_prompt = v)}
             </div>
             <div class="grid" style="margin-top:12px">
-                {text_opt("Completion message", |p| p.behaviour.completion_message.clone(), |p, v| p.behaviour.completion_message = v)}
-                {number_opt("Restart countdown (s)", |p| p.behaviour.restart_countdown, |p, v| p.behaviour.restart_countdown = v)}
+                {text_opt("Completion message", "behaviour.completion_message", |p| p.behaviour.completion_message.clone(), |p, v| p.behaviour.completion_message = v)}
+                {number_opt("Restart countdown (s)", "behaviour.restart_countdown", |p| p.behaviour.restart_countdown, |p, v| p.behaviour.restart_countdown = v)}
             </div>
         </section>
     }
@@ -166,12 +166,12 @@ pub fn configuration() -> impl IntoView {
                     on:input=move |ev| {
                         let v = typed(&event_target_value(&ev));
                         let (s, k) = (s2.clone(), k2.clone());
-                        c.edit(|p| { p.config.entry(s).or_default().insert(k, v); });
+                        c.edit_at(format!("config.{s}.{k}"), |p| { p.config.entry(s).or_default().insert(k, v); });
                     } /></td>
                 <td><button class="x" type="button" aria-label="Remove" prop:disabled=move || c.read_only()
                     on:click=move |_| {
                         let (s, k) = (s3.clone(), k3.clone());
-                        c.edit(|p| {
+                        c.edit_at(format!("config.{s}.{k}"), |p| {
                             if let Some(m) = p.config.get_mut(&s) {
                                 m.remove(&k);
                                 if m.is_empty() { p.config.remove(&s); }
@@ -189,7 +189,7 @@ pub fn configuration() -> impl IntoView {
         if k.is_empty() {
             return;
         }
-        c.edit(|p| {
+        c.edit_at(format!("config.{s}.{k}"), |p| {
             p.config
                 .entry(s)
                 .or_default()

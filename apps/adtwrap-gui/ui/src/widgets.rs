@@ -1,5 +1,6 @@
-//! Form fields bound to the open project. Each takes a getter and a setter over
-//! [`Project`]; editing goes through [`Ctx::edit`], which saves and refreshes the preview.
+//! Form fields bound to the open project. Each takes the field's key (as `validate.rs`
+//! names it, e.g. `app.vendor`), a getter and a setter over [`Project`]; editing goes
+//! through [`Ctx::edit_at`], which saves, refreshes the preview and marks the field's lines.
 
 use adtwrap_types::Project;
 use leptos::prelude::*;
@@ -19,6 +20,7 @@ fn read<T: Default>(get: impl Fn(&Project) -> T) -> T {
 
 pub fn text(
     label: &'static str,
+    key: &'static str,
     get: impl Fn(&Project) -> String + Copy + Send + Sync + 'static,
     set: impl Fn(&mut Project, String) + Copy + Send + Sync + 'static,
 ) -> impl IntoView {
@@ -29,18 +31,20 @@ pub fn text(
             <input type="text" aria-label=label
                 prop:value=move || read(get)
                 prop:readOnly=move || c.read_only()
-                on:input=move |ev| { let v = event_target_value(&ev); c.edit(|p| set(p, v)) } />
+                on:input=move |ev| { let v = event_target_value(&ev); c.edit_at(key, |p| set(p, v)) } />
         </div>
     }
 }
 
 pub fn text_opt(
     label: &'static str,
+    key: &'static str,
     get: impl Fn(&Project) -> Option<String> + Copy + Send + Sync + 'static,
     set: impl Fn(&mut Project, Option<String>) + Copy + Send + Sync + 'static,
 ) -> impl IntoView {
     text(
         label,
+        key,
         move |p| get(p).unwrap_or_default(),
         move |p, v| set(p, opt(v)),
     )
@@ -48,6 +52,7 @@ pub fn text_opt(
 
 pub fn area_opt(
     label: &'static str,
+    key: &'static str,
     get: impl Fn(&Project) -> Option<String> + Copy + Send + Sync + 'static,
     set: impl Fn(&mut Project, Option<String>) + Copy + Send + Sync + 'static,
 ) -> impl IntoView {
@@ -58,18 +63,20 @@ pub fn area_opt(
             <textarea aria-label=label
                 prop:value=move || read(move |p| get(p).unwrap_or_default())
                 prop:readOnly=move || c.read_only()
-                on:input=move |ev| { let v = event_target_value(&ev); c.edit(|p| set(p, opt(v))) }></textarea>
+                on:input=move |ev| { let v = event_target_value(&ev); c.edit_at(key, |p| set(p, opt(v))) }></textarea>
         </div>
     }
 }
 
 pub fn number(
     label: &'static str,
+    key: &'static str,
     get: impl Fn(&Project) -> u32 + Copy + Send + Sync + 'static,
     set: impl Fn(&mut Project, u32) + Copy + Send + Sync + 'static,
 ) -> impl IntoView {
     text(
         label,
+        key,
         move |p| get(p).to_string(),
         move |p, v| {
             if let Ok(n) = v.trim().parse() {
@@ -81,11 +88,13 @@ pub fn number(
 
 pub fn number_opt(
     label: &'static str,
+    key: &'static str,
     get: impl Fn(&Project) -> Option<u32> + Copy + Send + Sync + 'static,
     set: impl Fn(&mut Project, Option<u32>) + Copy + Send + Sync + 'static,
 ) -> impl IntoView {
     text(
         label,
+        key,
         move |p| get(p).map(|n| n.to_string()).unwrap_or_default(),
         move |p, v| {
             let t = v.trim();
@@ -101,11 +110,13 @@ pub fn number_opt(
 /// Comma-separated integers, e.g. exit codes.
 pub fn ints(
     label: &'static str,
+    key: &'static str,
     get: impl Fn(&Project) -> Vec<i64> + Copy + Send + Sync + 'static,
     set: impl Fn(&mut Project, Vec<i64>) + Copy + Send + Sync + 'static,
 ) -> impl IntoView {
     text(
         label,
+        key,
         move |p| {
             get(p)
                 .iter()
@@ -129,6 +140,7 @@ pub fn ints(
 
 pub fn toggle(
     label: &'static str,
+    key: &'static str,
     hint: &'static str,
     get: impl Fn(&Project) -> bool + Copy + Send + Sync + 'static,
     set: impl Fn(&mut Project, bool) + Copy + Send + Sync + 'static,
@@ -139,7 +151,7 @@ pub fn toggle(
             <input type="checkbox"
                 prop:checked=move || read(get)
                 prop:disabled=move || c.read_only()
-                on:change=move |ev| { let v = event_target_checked(&ev); c.edit(|p| set(p, v)) } />
+                on:change=move |ev| { let v = event_target_checked(&ev); c.edit_at(key, |p| set(p, v)) } />
             <span>{label}<small>{hint}</small></span>
         </label>
     }
@@ -148,6 +160,7 @@ pub fn toggle(
 /// A select over fixed `(value, label)` options.
 pub fn select(
     label: &'static str,
+    key: &'static str,
     options: &'static [(&'static str, &'static str)],
     get: impl Fn(&Project) -> String + Copy + Send + Sync + 'static,
     set: impl Fn(&mut Project, String) + Copy + Send + Sync + 'static,
@@ -158,7 +171,7 @@ pub fn select(
             <label>{label}</label>
             <select aria-label=label
                 prop:disabled=move || c.read_only()
-                on:change=move |ev| { let v = event_target_value(&ev); c.edit(|p| set(p, v)) }>
+                on:change=move |ev| { let v = event_target_value(&ev); c.edit_at(key, |p| set(p, v)) }>
                 {options.iter().map(|(v, l)| {
                     let v = *v;
                     view! { <option value=v selected=move || read(get) == v>{*l}</option> }
