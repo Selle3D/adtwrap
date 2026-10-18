@@ -7,7 +7,7 @@
 
 use adtwrap_types::Project;
 
-use crate::ps::quote;
+use crate::ps::{BOM, comment, quote};
 
 /// What the script needs besides the project.
 pub struct SccmInfo<'a> {
@@ -107,9 +107,9 @@ finally {{
     Pop-Location
 }}
 "#,
-        name = a.name,
-        version_plain = a.version,
-        generator = info.generator,
+        name = comment(&a.name),
+        version_plain = comment(&a.version),
+        generator = comment(info.generator),
         site_server = opt(info.site_server),
         site_code = opt(info.site_code),
         content_share = opt(info.content_share),
@@ -128,7 +128,7 @@ finally {{
             "InstallForUser -LogonRequirementType OnlyWhenUserLoggedOn"
         },
     );
-    script.replace('\n', "\r\n")
+    format!("{BOM}{}", script.replace('\n', "\r\n"))
 }
 
 #[cfg(test)]
@@ -155,6 +155,7 @@ mod tests {
         assert!(s.contains("[string]$SiteCode = 'CON'"));
         assert!(s.contains("@('All DPs', 'Branch''s DPs')"));
         assert!(s.contains("-Publisher 'Igor Pavlov'"));
+        assert!(s.starts_with('\u{feff}'));
         if cfg!(windows) {
             let dir = tempfile::tempdir().unwrap();
             let f = dir.path().join("Publish-SCCM.ps1");
@@ -168,6 +169,62 @@ mod tests {
                 .output()
                 .unwrap();
             assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "0");
+        }
+    }
+
+    #[test]
+    fn hostile_values_stay_data() {
+        let evil = "X’;iex('calc');’ #>\r\niex('calc')\n<#";
+        let mut p = Project::new(App::new(evil, evil, evil));
+        p.app.description = Some("McDonald‘s ‚x‛".into());
+        let groups = vec!["X‛;iex('calc');‛".to_string()];
+        let s = render(
+            &p,
+            &SccmInfo {
+                package_name: "X‘;iex('calc');‘",
+                site_server: Some("cm01’;iex('calc');’"),
+                site_code: Some("CON"),
+                content_share: Some(r"\\cm01\Sources"),
+                dp_groups: &groups,
+                detect_script: "Detect-X‚;iex('calc');‚.ps1",
+                generator: "adtwrap #> test",
+            },
+        );
+        let synopsis = s.lines().nth(2).unwrap();
+        assert!(
+            synopsis.starts_with("    Creates X’;iex('calc');’"),
+            "{synopsis}"
+        );
+        assert!(!synopsis.contains("#>") && !synopsis.contains("<#"));
+        // The help block ends where the template ends it.
+        assert_eq!(s.lines().find(|l| l.contains("#>")), Some("#>"));
+        let Some(parsed) = crate::ps::parsed::parse(&s) else {
+            return;
+        };
+        assert_eq!(parsed.errors, Vec::<String>::new());
+        assert!(
+            !parsed
+                .commands
+                .iter()
+                .any(|c| c.eq_ignore_ascii_case("iex")),
+            "{:?}",
+            parsed.commands
+        );
+        for v in [
+            evil,
+            "McDonald‘s ‚x‛",
+            "X‛;iex('calc');‛",
+            "X‘;iex('calc');‘",
+            "cm01’;iex('calc');’",
+            "Detect-X‚;iex('calc');‚.ps1",
+        ] {
+            // The script's line endings become CRLF, inside strings too; that only
+            // changes the line breaks.
+            let found = parsed
+                .strings
+                .iter()
+                .any(|s| s.replace('\r', "") == v.replace('\r', ""));
+            assert!(found, "{v}: {:?}", parsed.strings);
         }
     }
 }

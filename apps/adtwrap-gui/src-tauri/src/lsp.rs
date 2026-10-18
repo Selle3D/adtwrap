@@ -39,7 +39,7 @@ fn pses_dir(app: &AppHandle) -> Option<PathBuf> {
 }
 
 fn quote(p: &std::path::Path) -> String {
-    format!("'{}'", p.display().to_string().replace('\'', "''"))
+    adtwrap_gen::ps::quote(&p.display().to_string())
 }
 
 /// Starts the server once; later calls report whether it is running.

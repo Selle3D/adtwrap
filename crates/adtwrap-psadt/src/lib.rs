@@ -295,7 +295,19 @@ fn verify_toolkit(dir: &Path) -> Result<Option<String>> {
 /// Runs `New-ADTTemplate` from a specific module manifest, with no profile and no
 /// prompts. The command is passed encoded, so paths need no shell quoting.
 fn from_local_module(psd1: &Path, dest: &Path) -> Result<()> {
-    let q = |p: &Path| p.display().to_string().replace('\'', "''");
+    // Every character PowerShell takes as a single quote is doubled, typographic ones too.
+    let q = |p: &Path| {
+        p.display()
+            .to_string()
+            .chars()
+            .fold(String::new(), |mut s, c| {
+                if matches!(c, '\'' | '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}') {
+                    s.push(c);
+                }
+                s.push(c);
+                s
+            })
+    };
     let name = "template";
     let script = format!(
         "$ErrorActionPreference = 'Stop'; Import-Module -Name '{}' -Force; New-ADTTemplate -Destination '{}' -Name '{name}' -Version 4",

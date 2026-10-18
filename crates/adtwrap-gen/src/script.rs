@@ -12,7 +12,7 @@ use adtwrap_types::{
 use serde::Serialize;
 
 use crate::Error;
-use crate::ps::{int_array, invocation, processes, quote};
+use crate::ps::{comment, comment_lines, int_array, invocation, processes, quote};
 
 /// Lines of the generated script that belong to one part of the project, so a window can
 /// highlight them. Lines are 1-based and inclusive.
@@ -343,10 +343,7 @@ fn upgrade(rules: &[UpgradeRule]) -> Vec<Line> {
             }
         };
         out.push(tagged(&id, String::new()));
-        out.push(tagged(
-            &id,
-            format!("    ## {}", description.replace('\n', " ")),
-        ));
+        out.push(tagged(&id, format!("    ## {}", comment(&description))));
         out.push(tagged(&id, call));
     }
     out
@@ -475,15 +472,17 @@ fn render_action(id: &str, action: &Action, catalog: &Catalog) -> Vec<Line> {
 
     let mut out = Vec::new();
     if !description.is_empty() {
-        out.push(tagged(id, format!("    ## {description}")));
+        out.push(tagged(id, format!("    ## {}", comment(description))));
     }
     for l in body {
-        let text = if action.enabled {
-            indent(&l, 4)
+        if action.enabled {
+            out.push(tagged(id, indent(&l, 4).trim_end().to_string()));
         } else {
-            format!("    # [disabled] {l}")
-        };
-        out.push(tagged(id, text.trim_end().to_string()));
+            // A value or condition can hold a line break; each line it makes is commented.
+            for c in comment_lines(&l, "    # [disabled] ") {
+                out.push(tagged(id, c.trim_end().to_string()));
+            }
+        }
     }
     out
 }
@@ -493,5 +492,93 @@ fn indent(line: &str, n: usize) -> String {
         String::new()
     } else {
         format!("{}{line}", " ".repeat(n))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use adtwrap_types::App;
+
+    const TEMPLATE: &str =
+        include_str!("../tests/fixtures/psadt-4.1.8-Invoke-AppDeployToolkit.ps1");
+
+    fn render_project(p: &Project) -> Script {
+        let cat = adtwrap_catalog::get_or_latest("4.1.8");
+        render(
+            TEMPLATE,
+            p,
+            cat,
+            &ScriptOptions {
+                date: "2026-10-18",
+                generator: "t",
+            },
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn line_breaks_in_values_stay_commented() {
+        let mut p = Project::new(App::new("McDonald’s", "X’;iex('calc');’", "1.0"));
+        p.upgrade.push(UpgradeRule::ProductCode {
+            product_code: "{00000000-0000-0000-0000-000000000000}".into(),
+            description: Some("Old\r\niex('calc')\rmore".into()),
+        });
+        p.install.push(
+            Action::command(
+                Phase::Main,
+                "Remove-ADTFile",
+                "Copy\r\niex('calc')\r#> <# x",
+            )
+            .with("Path", "X‘;iex('calc');‘"),
+        );
+        let mut script = Action {
+            description: Some("Disabled\niex('calc')".into()),
+            phase: Phase::Post,
+            condition: Some("Test-Path 'a'\niex('calc')".into()),
+            script: Some("Remove-Item 'a'\r\niex('calc')\riex('calc')".into()),
+            ..Action::default()
+        };
+        script.enabled = false;
+        p.install.push(script);
+        let mut command = Action::command(Phase::Post, "Remove-ADTFile", "Disabled command")
+            .with("Path", "a\r\niex('calc')\nb");
+        command.enabled = false;
+        p.install.push(command);
+
+        let out = render_project(&p);
+        let lines: Vec<&str> = out.text.lines().collect();
+        for id in ["install[1]", "install[2]"] {
+            let span = out.spans.iter().find(|s| s.id == id).unwrap();
+            for l in &lines[span.start - 1..span.end] {
+                assert!(
+                    l.starts_with("    ## ") || l.starts_with("    # [disabled]"),
+                    "{id}: {l:?}"
+                );
+            }
+        }
+        assert!(
+            lines.contains(&"    ## Copy  iex('calc')   x"),
+            "{}",
+            out.text
+        );
+        assert!(lines.contains(&"    ## Old  iex('calc') more"));
+        assert!(lines.contains(&"    # [disabled] iex('calc')"));
+
+        let Some(parsed) = crate::ps::parsed::parse(&out.text) else {
+            return;
+        };
+        assert_eq!(parsed.errors, Vec::<String>::new());
+        assert!(
+            !parsed
+                .commands
+                .iter()
+                .any(|c| c.eq_ignore_ascii_case("iex")),
+            "{:?}",
+            parsed.commands
+        );
+        for v in ["McDonald’s", "X’;iex('calc');’", "X‘;iex('calc');‘"] {
+            assert!(parsed.strings.iter().any(|s| s == v), "{v}");
+        }
     }
 }
