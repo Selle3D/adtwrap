@@ -45,6 +45,7 @@ impl Env {
             machine: self.machine.clone(),
             since: self.datetime.clone(),
             since_epoch: self.epoch,
+            token: adtwrap_workspace::lock::process_token(),
         }
     }
 }

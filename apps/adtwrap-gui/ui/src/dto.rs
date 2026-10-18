@@ -120,6 +120,13 @@ pub struct LockInfo {
     pub since: String,
 }
 
+/// The `lock-lost` event: someone took over the package this window had open.
+#[derive(Debug, Clone, Deserialize)]
+pub struct LockLost {
+    pub project_dir: String,
+    pub held_by: Option<LockInfo>,
+}
+
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct PackageView {
     pub dir: String,

@@ -20,6 +20,10 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .manage(commands::State::load())
         .manage(lsp::Lsp::default())
+        .setup(|app| {
+            commands::keep_lock(app.handle().clone());
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             commands::app_info,
             commands::settings_update,

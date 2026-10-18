@@ -414,6 +414,7 @@ pub fn test(
     log: Log<'_>,
 ) -> Result<Vec<TestRun>> {
     let t = Target::open(company, project_dir, log)?;
+    let _lock = crate::hold(&t.pd.root, env)?;
     let ignore = footprint_ignore(company, &t.pd.project);
     if opts.previous.is_some() && opts.place == Place::Local {
         return Err(Error::Other(
@@ -582,6 +583,7 @@ const PLACEHOLDER_KEY: &str = "<key written by the installer>";
 /// project when something changed; says what it did or why not.
 pub fn apply_test_findings(company: &Company, project_dir: &Path) -> Result<Vec<String>> {
     let pd = ProjectDir::open(project_dir)?;
+    let _lock = crate::hold(&pd.root, &Env::current())?;
     let runs = test_runs(&pd.root, company);
     let Some(run) = runs.iter().rev().find(|r| !r.uninstall_entries.is_empty()) else {
         return Ok(vec![

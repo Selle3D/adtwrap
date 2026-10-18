@@ -12,6 +12,15 @@ All notable changes to adtwrap are listed here. The format follows
   `!README.txt` and `PSGetModuleInfo.xml`. That is about 4 MB less per package.
   `COPYING.Lesser`, the certificate and the culture folders stay.
 
+### Fixed
+
+- Two packagers can no longer overwrite each other's package. A window checks the package
+  lock before every write; when a colleague took the package over (or the lock was
+  removed) it turns read-only, says who has it and writes nothing. An open package
+  refreshes its lock every five minutes, so after twelve hours it is no longer taken for
+  abandoned. Two windows of the same packager tell their locks apart. `adtwrap build`,
+  `import` and `test` refuse a package someone else has open.
+
 ## [0.2.0] - 2026-10-18
 
 ### Added

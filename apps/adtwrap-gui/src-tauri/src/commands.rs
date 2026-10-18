@@ -5,7 +5,7 @@
 //! nothing here starts a process except Explorer with a checked path.
 
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 
 use adtwrap_app::{BuildOptions, BuildReport, Env, NewPackage, NewRequest, Preview};
 use adtwrap_core::ProjectDir;
@@ -17,7 +17,7 @@ use adtwrap_workspace::{Company, PackagePath, Settings};
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_dialog::DialogExt;
 
 type R<T> = Result<T, String>;
@@ -32,6 +32,8 @@ pub struct State {
     load_error: Option<String>,
     /// The project folder whose lock this window holds.
     open: Mutex<Option<PathBuf>>,
+    /// For telling the front end the lock was lost.
+    app: OnceLock<AppHandle>,
 }
 
 impl State {
@@ -48,6 +50,7 @@ impl State {
             settings: Mutex::new(settings),
             load_error,
             open: Mutex::new(None),
+            app: OnceLock::new(),
         }
     }
 
@@ -94,6 +97,63 @@ impl State {
     fn holds(&self, dir: &Path) -> bool {
         self.open.lock().expect("open lock").as_deref() == Some(dir)
     }
+
+    /// Checks that this window still holds the lock on `dir` and refreshes it. When
+    /// someone took it over, the window stops holding it and the front end is told.
+    fn keep(&self, dir: &Path) -> R<()> {
+        let Err(err) = lock::refresh(dir, &Env::current().lock_info()) else {
+            return Ok(());
+        };
+        // A share out of reach leaves the lock ours; the write would fail anyway.
+        if let adtwrap_workspace::Error::LockLost(by) = &err {
+            self.lost(dir, by.as_deref().cloned());
+            return Err(format!("{err}; nothing was written"));
+        }
+        Err(e(err))
+    }
+
+    fn lost(&self, dir: &Path, held_by: Option<LockInfo>) {
+        {
+            let mut open = self.open.lock().expect("open lock");
+            if open.as_deref() != Some(dir) {
+                return;
+            }
+            *open = None;
+        }
+        if let Some(app) = self.app.get() {
+            let _ = app.emit(
+                "lock-lost",
+                LockLost {
+                    project_dir: display(dir),
+                    held_by,
+                },
+            );
+        }
+    }
+}
+
+#[derive(Clone, Serialize)]
+struct LockLost {
+    project_dir: String,
+    held_by: Option<LockInfo>,
+}
+
+/// Refreshes the lock of the open package every [`lock::REFRESH`], so a package that
+/// stays open is not taken for abandoned, and a window that lost its lock finds out
+/// before the packager makes the next change.
+pub fn keep_lock(app: AppHandle) {
+    let state = app.state::<State>();
+    let _ = state.app.set(app.clone());
+    std::thread::spawn(move || {
+        loop {
+            std::thread::sleep(lock::REFRESH);
+            let state = app.state::<State>();
+            let open = state.open.lock().expect("open lock").clone();
+            if let Some(dir) = open {
+                let _ = state.keep(&dir);
+            }
+        }
+    });
 }
 
 fn data_url(path: &Path) -> Option<String> {
@@ -415,9 +475,9 @@ pub async fn package(
         icon,
         revision: project.as_ref().map(|pd| pd.project.app.revision.clone()),
         handover: handover(&notes),
-        lock_is_mine: held.as_ref().is_some_and(|h| {
-            h.user.eq_ignore_ascii_case(&me.user) && h.machine.eq_ignore_ascii_case(&me.machine)
-        }),
+        lock_is_mine: held
+            .as_ref()
+            .is_some_and(|h| h.same_packager(&me.lock_info())),
         lock: held,
         documentation: names(&p.documentation(), ""),
         documentation_dir: p.documentation().display().to_string(),
@@ -515,9 +575,17 @@ pub async fn open_project(
     let pd = ProjectDir::open(&dir).map_err(e)?;
     let package = PackagePath::from_project_dir(&company.root, &pd.root)
         .ok_or("this is not a Project folder of a package")?;
-    state.release();
+    // Opening the package this window holds again (after an operation rewrote it) keeps
+    // the lock, or finds it lost; it never takes it back from another window.
+    let reopen = mode == "normal" && state.holds(&dir);
+    let reopen_lost = reopen && state.keep(&dir).is_err() && !state.holds(&dir);
+    if !reopen {
+        state.release();
+    }
     let me = Env::current().lock_info();
     let (read_only, held_by) = match mode.as_str() {
+        _ if reopen_lost => (true, lock::read(&dir)),
+        _ if reopen => (false, None),
         "readonly" => (true, lock::read(&dir)),
         "takeover" => {
             lock::take_over(&dir, &me).map_err(e)?;
@@ -571,6 +639,7 @@ fn writable(state: &State, project_dir: &str) -> R<(Company, PathBuf)> {
     if !state.holds(&dir) {
         return Err("the package is open read-only".into());
     }
+    state.keep(&dir)?;
     Ok((c, dir))
 }
 

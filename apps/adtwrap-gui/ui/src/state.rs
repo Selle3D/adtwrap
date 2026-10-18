@@ -663,6 +663,49 @@ impl Ctx {
         }
     }
 
+    /// Someone took over the package this window has open, or its lock was removed: the
+    /// window turns read-only and shows the package as it is on disk now. What was not
+    /// saved yet is not written.
+    pub fn lock_lost(self, project_dir: String, held_by: Option<LockInfo>) {
+        let ours = self.open.with_untracked(|o| {
+            o.as_ref()
+                .is_some_and(|o| o.project_dir == project_dir && !o.read_only)
+        });
+        if !ours {
+            return;
+        }
+        self.open.update(|o| {
+            if let Some(o) = o {
+                o.read_only = true;
+                o.held_by = held_by.clone();
+            }
+        });
+        self.say(match &held_by {
+            Some(h) => format!(
+                "{} took the package over on {}; it is read-only here now",
+                h.user, h.machine
+            ),
+            None => "The lock on this package was removed; it is read-only here now".into(),
+        });
+        let step = self.step.get_untracked();
+        spawn_local(async move {
+            if let Ok(o) = api::call::<OpenView>(
+                "open_project",
+                json!({ "project_dir": project_dir, "mode": "readonly" }),
+            )
+            .await
+                && self.project_dir().as_deref() == Some(o.project_dir.as_str())
+            {
+                self.project.set(Some(o.project.clone()));
+                crate::editor::set_files(&o.files);
+                self.open.set(Some(o));
+                self.step.set(step);
+                self.save.set(Save::Saved);
+                self.refresh_preview(Refresh::External).await;
+            }
+        });
+    }
+
     /// Saves what is pending, then closes the package and releases its lock.
     pub async fn close_package(self) {
         self.flush().await;

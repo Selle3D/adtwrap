@@ -83,6 +83,7 @@ pub fn build(
     log: Log<'_>,
 ) -> Result<BuildReport> {
     let pd = ProjectDir::open(project_dir)?;
+    let _lock = crate::hold(&pd.root, env)?;
     let project = &pd.project;
     let package = PackagePath::from_project_dir(&company.root, &pd.root).ok_or_else(|| {
         Error::Other(format!(

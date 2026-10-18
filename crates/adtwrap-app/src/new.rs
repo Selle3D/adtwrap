@@ -125,6 +125,7 @@ pub fn new_package(company: &Company, req: &NewRequest, env: &Env) -> Result<New
 /// kept; the project file is rewritten from the model, so comments in it are lost.
 pub fn import_installer(project_dir: &Path, installer: &Path) -> Result<Vec<String>> {
     let mut pd = ProjectDir::open(project_dir)?;
+    let _lock = crate::hold(&pd.root, &Env::current())?;
     let info = adtwrap_inspect::inspect(installer)?;
     let proposal = adtwrap_inspect::suggest(&info);
     let mut changes = Vec::new();

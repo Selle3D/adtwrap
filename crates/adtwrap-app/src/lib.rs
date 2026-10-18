@@ -63,6 +63,15 @@ pub(crate) fn io(what: impl AsRef<Path>) -> impl FnOnce(std::io::Error) -> Error
     move |e| Error::Io(what, e)
 }
 
+/// Holds the package's lock while an operation writes to it, so a command-line run does
+/// not write over a package someone else has open; see [`adtwrap_workspace::lock::hold`].
+pub(crate) fn hold(project_root: &Path, env: &Env) -> Result<adtwrap_workspace::lock::Hold> {
+    Ok(adtwrap_workspace::lock::hold(
+        project_root,
+        &env.lock_info(),
+    )?)
+}
+
 /// Receives one line of progress at a time.
 pub type Log<'a> = &'a mut dyn FnMut(&str);
 

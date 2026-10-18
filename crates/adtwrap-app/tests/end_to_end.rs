@@ -64,6 +64,47 @@ fn msi_to_release_to_next_version() {
     );
     assert!(validate(&made.project_dir, "4.1.8").unwrap().is_empty());
 
+    // A colleague has the package open: a build from the command line must not write.
+    let colleague = adtwrap_workspace::lock::LockInfo {
+        user: "J. Berg".into(),
+        machine: "PKG-02".into(),
+        since: "now".into(),
+        since_epoch: env.epoch,
+        token: "their window".into(),
+    };
+    adtwrap_workspace::lock::take_over(&made.project_dir, &colleague).unwrap();
+    let refused = build(
+        &settings,
+        &company,
+        &made.project_dir,
+        &BuildOptions::default(),
+        &env,
+        &mut |_| {},
+    );
+    assert!(
+        matches!(
+            refused,
+            Err(adtwrap_app::Error::Workspace(
+                adtwrap_workspace::Error::Locked { .. }
+            ))
+        ),
+        "{refused:?}"
+    );
+    assert!(
+        !made
+            .project_dir
+            .parent()
+            .unwrap()
+            .join("Release")
+            .join("PSADT")
+            .exists()
+    );
+    assert_eq!(
+        adtwrap_workspace::lock::read(&made.project_dir).unwrap(),
+        colleague
+    );
+    std::fs::remove_file(adtwrap_workspace::lock::path(&made.project_dir)).unwrap();
+
     if adtwrap_psadt::local_module_versions()
         .iter()
         .all(|v| v != "4.1.8")

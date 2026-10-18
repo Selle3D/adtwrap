@@ -38,11 +38,24 @@ pub enum Error {
         machine: String,
         since: String,
     },
+    /// The lock this window held was taken over (by whom, when known) or removed.
+    #[error("{}", lost(.0.as_deref()))]
+    LockLost(Option<Box<lock::LockInfo>>),
     #[error(transparent)]
     Core(#[from] adtwrap_core::Error),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
+
+fn lost(by: Option<&lock::LockInfo>) -> String {
+    match by {
+        Some(l) => format!(
+            "{} took this package over on {}; it is read-only here now",
+            l.user, l.machine
+        ),
+        None => "the lock on this package was removed; it is read-only here now".into(),
+    }
+}
 
 pub(crate) fn io(what: impl AsRef<Path>) -> impl FnOnce(std::io::Error) -> Error {
     let what = what.as_ref().display().to_string();

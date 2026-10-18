@@ -3,6 +3,7 @@
 use leptos::prelude::*;
 
 use crate::api;
+use crate::dto::LockLost;
 use crate::menu::ContextMenu;
 use crate::modals::Modals;
 use crate::script::ScriptPane;
@@ -45,6 +46,8 @@ pub fn App() -> impl IntoView {
     api::listen::<String>("publish-log", move |line| {
         c.publish_log.update(|l| l.push(line))
     });
+    // Someone took the open package over: this window turns read-only.
+    api::listen::<LockLost>("lock-lost", move |l| c.lock_lost(l.project_dir, l.held_by));
     // Closing the window: what is still waiting is saved first, then the window closes.
     api::listen::<()>("close-requested", move |()| c.quit());
 
@@ -172,7 +175,7 @@ fn EditorView() -> impl IntoView {
                 <div class="panel">
                     {move || c.open.with(|o| o.as_ref().filter(|o| o.read_only).map(|o| {
                         let who = o.held_by.as_ref().map(|h| format!("{} on {} since {}", h.user, h.machine, h.since))
-                            .unwrap_or_else(|| "you chose read-only".into());
+                            .unwrap_or_else(|| "nobody holds the lock".into());
                         let dir = o.project_dir.clone();
                         view! {
                             <div class="readonly-banner">
