@@ -49,6 +49,8 @@ All notable changes to adtwrap are listed here. The format follows
 - Paths in snippets are expanded.
 - The SCCM script and the deployment notes follow per-user installs and the deploy mode.
 - Signing covers every changed script file.
+- adtwrap.exe and adtwrap-gui.exe start without the Visual C++ Redistributable (the C runtime is
+  linked statically).
 - `.intunewin` files over 4 GiB are written correctly. Package folders over 8 GiB are refused with a
   message naming the limit.
 - The window no longer crashes when you switch steps during a run, and edits are saved before

@@ -39,7 +39,14 @@ $version = (Select-String -Path (Join-Path $root 'Cargo.toml') -Pattern '^versio
 Write-Host '== PowerShell Editor Services'
 & (Join-Path $PSScriptRoot 'Get-Pses.ps1')
 
-Invoke-Step 'command line' { cargo build --release --locked -p adtwrap-cli --manifest-path (Join-Path $root 'Cargo.toml') }
+# From the repository, so cargo reads .cargo\config.toml (static C runtime).
+Push-Location $root
+try {
+    Invoke-Step 'command line' { cargo build --release --locked -p adtwrap-cli }
+}
+finally {
+    Pop-Location
+}
 $cli = Join-Path $root 'target\release\adtwrap.exe'
 New-Item -ItemType Directory -Force (Join-Path $tauri 'bin') | Out-Null
 Copy-Item $cli (Join-Path $tauri 'bin\adtwrap.exe') -Force

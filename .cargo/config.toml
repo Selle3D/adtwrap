@@ -1,0 +1,5 @@
+# Link the C runtime statically, so adtwrap.exe and adtwrap-gui.exe start on a clean Windows
+# without the Visual C++ Redistributable (a fresh Windows Sandbox has none). Cargo finds this
+# file from any folder under the repository, the window's workspace in apps\ included.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
