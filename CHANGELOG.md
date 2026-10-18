@@ -3,20 +3,6 @@
 All notable changes to adtwrap are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
-
-### Added
-
-- Omnissa Workspace ONE UEM as a third deployment tool, off by default (Settings → Deployment
-  tools, or `adtwrap features --workspaceone on`). A build writes `Release\WorkspaceONE` with
-  the package zipped and an exit-code detection script, and README-DEPLOY lists the console
-  values. Upload is by hand.
-
-### Fixed
-
-- The SCCM script, the manifest and README-DEPLOY now give the same command lines; the manifest
-  and README-DEPLOY left out the package's deploy mode.
-
 ## [0.2.0] - 2026-10-18
 
 ### Added
@@ -39,6 +25,10 @@ All notable changes to adtwrap are listed here. The format follows
   per user.
 - A right-click menu in the window in place of WebView2's.
 - App icons are read out of MSIs that have no Icon table.
+- Omnissa Workspace ONE UEM as a third deployment tool, off by default (Settings → Deployment
+  tools, or `adtwrap features --workspaceone on`). A build writes `Release\WorkspaceONE` with
+  the package zipped and an exit-code detection script, and README-DEPLOY lists the console
+  values. Upload is by hand.
 
 ### Changed
 
@@ -70,6 +60,8 @@ All notable changes to adtwrap are listed here. The format follows
 - The window no longer crashes when you switch steps during a run, and edits are saved before
   the window closes or you switch package.
 - The update-check toggle, which did nothing, is hidden.
+- The SCCM script, the manifest and README-DEPLOY now give the same command lines; the manifest
+  and README-DEPLOY left out the package's deploy mode.
 
 ### Upgrading from 0.1.0
 
