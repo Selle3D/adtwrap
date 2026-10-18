@@ -1,0 +1,81 @@
+# Changelog
+
+All notable changes to adtwrap are listed here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+
+## [0.2.0] - 2026-10-18
+
+### Added
+
+- Windows Sandbox leftover checks. The sandbox records files, registry, services, scheduled
+  tasks, firewall rules and machine environment before the first step and after every step. An
+  uninstall that leaves something behind fails the test.
+- Noise filtering for those checks: a built-in list of what Windows changes by itself, a
+  company list in `.adtwrap\footprint-ignore.txt` and a package list under `[test] ignore` in
+  `adtwrap.toml`. The window's "Ignore this" writes to them. `--no-footprint` turns recording
+  off. `tools\Measure-SandboxNoise.ps1` and `adtwrap footprint` help keep the built-in list
+  current.
+- Sandbox sessions: `adtwrap sandbox start`, `step`, `changes`, `update`, `connect`, `status`
+  and `end` keep one sandbox open between steps.
+- Scenario checks with `adtwrap test --check`: `uninstall-missing`, `reinstall`, `repair`,
+  `launch` (with a screenshot) and `close-running`.
+- Detection suggestions from a first install, and `--apply-findings` to use them.
+- Per-user installers: General → Install for → "The signed-in user" runs the toolkit and
+  detection as the signed-in user. `adtwrap new` picks it for installers that only install
+  per user.
+- A right-click menu in the window in place of WebView2's.
+- App icons are read out of MSIs that have no Icon table.
+
+### Changed
+
+- Sandbox runs are faster.
+- `SHA256SUMS.txt` lists only the files of the version being released.
+
+### Security
+
+- Quoting and comment injection in generated scripts is closed.
+- Icon and template paths must be relative to the project.
+- A company template can no longer overwrite verified toolkit files.
+- `Publish-SCCM.ps1` is rendered again from the project and company settings before it runs.
+  adtwrap refuses a script on the share that differs, and runs a copy from a folder only the
+  current user can write.
+- Downloads use the system proxy and the Windows certificate store.
+- PowerShell Editor Services starts only when it is bundled and signed.
+
+### Fixed
+
+- Arguments for an EXE uninstaller in an upgrade rule no longer reach MSI removals.
+- `.reg` default values are named correctly.
+- Paths in snippets are expanded.
+- The SCCM script and the deployment notes follow per-user installs and the deploy mode.
+- Signing covers every changed script file.
+- `.intunewin` files over 4 GiB are written correctly. Package folders over 8 GiB are refused with a
+  message naming the limit.
+- The window no longer crashes when you switch steps during a run, and edits are saved before
+  the window closes or you switch package.
+- The update-check toggle, which did nothing, is hidden.
+
+### Upgrading from 0.1.0
+
+- Build packages again to get the corrected scripts, documentation and, if Configuration
+  Manager is on, `Publish-SCCM.ps1`. Publishing refuses a script that differs from what
+  adtwrap generates now.
+- Sandbox tests now compare the machine before and after each step. A package that passed
+  before can now fail if it leaves files or registry entries behind; add ignores for noise
+  that is not the package's.
+
+### Known limitations
+
+- The adtwrap MSI, zip and executables are not code-signed.
+- With Smart App Control on, every unsigned MSI can add about two minutes in Windows Sandbox.
+  Settings → "Turn off Smart App Control in Windows Sandbox" turns it off in the sandbox only.
+- Uploading to Intune is not available; upload the `.intunewin` yourself.
+
+## [0.1.0]
+
+First release. A core, a command line and a window that turn an MSI or EXE into a verified
+PSAppDeployToolkit 4.1.8 package with detection, manifest and documentation, test runs in
+Windows Sandbox or locally, and an MSI and a portable zip of adtwrap itself. Also in 0.1.0:
+upgrade rules, a native `.intunewin` build, publishing to Configuration Manager, script
+signing with the company certificate, snippets and `.reg` import, PowerShell Editor Services
+completion, a Sandbox folder setting and `adtwrap test --previous`.

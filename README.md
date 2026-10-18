@@ -3,10 +3,25 @@
 A Windows desktop app (and command line) that wraps MSI and EXE installers in
 [PSAppDeployToolkit](https://psappdeploytoolkit.com/) v4 packages.
 
-> Status: phase 5. The core, the command line and the window work end to end: an MSI or EXE
-> becomes a verified PSAppDeployToolkit 4.1.8 release with detection, manifest and
-> documentation, and can be test-run in Windows Sandbox or locally. adtwrap itself ships as an MSI and a
-> portable zip.
+Version 0.2.0. See [CHANGELOG.md](CHANGELOG.md) for what changed.
+
+**What works**
+
+- An MSI or EXE becomes a verified PSAppDeployToolkit 4.1.8 release with detection, manifest
+  and documentation, from the command line or the window.
+- Test runs in Windows Sandbox or on this machine, with leftover checks, scenario checks and
+  detection suggestions.
+- Upgrade rules that remove earlier versions before the install.
+- A native `.intunewin` file for Intune, and `Publish-SCCM.ps1` for Configuration Manager.
+- Signing of generated scripts with the company certificate.
+- adtwrap itself ships as an MSI and a portable zip.
+
+**What comes later**
+
+- Uploading to Intune through Microsoft Graph (today you upload the `.intunewin` yourself).
+- Azure Trusted Signing.
+- Workspace ONE UEM export.
+- Code-signed adtwrap binaries.
 
 ## Quick start
 
@@ -26,7 +41,52 @@ $a = ".\target\release\adtwrap.exe"
 
 Each package lives in `<company>\<Vendor>\<App>\<Version>\` with `Documentation\` (NOTES.md for
 the next packager, the packaging report, the changelog and deployment notes), `Project\`
-(`adtwrap.toml`, `Files`, `SupportFiles`, `Assets`) and `Release\` (`PSADT`, `Intune`, `Detection`).
+(`adtwrap.toml`, `Files`, `SupportFiles`, `Assets`) and `Release\` (`PSADT`, `Intune`, `Detection`, and `SCCM` with `Publish-SCCM.ps1`). `Intune` and
+`SCCM` appear only while that tool is switched on.
+
+### Commands
+
+Every command takes `--settings <dir>`, `-c/--company <name>` and `--sandbox-memory <MB>`.
+Project arguments default to the current folder.
+
+| Command | What it does |
+| --- | --- |
+| `company add <name> <folder>` / `list` / `use <name>` / `remove <name>` | Register, list, activate or forget a company. `remove` leaves the folder alone. |
+| `new [--from file] [--vendor --name --app-version --arch --lang --template]` | Create a package from an installer and/or typed values. |
+| `import <installer> [project]` | Read an installer into an existing project. Comments in `adtwrap.toml` are not kept. |
+| `inspect <installer>` | Show what adtwrap reads from an installer. |
+| `validate [project] [--strict]` | Check a project; exits non-zero on errors (on warnings too with `--strict`). |
+| `build [project] [--psadt-version] [--source auto\|local-module\|download] [--note "text"]` | Build `Release\`. `--note` adds a line to the changelog. |
+| `test [project] [--place sandbox\|local] [--steps] [--previous] [--check] [--apply-findings] [--network] [--keep-open] [--no-footprint]` | Run the built package. `local` installs on this machine. |
+| `new-version <project> <version> [--from file]` | Start a new version from the previous one. |
+| `sandbox start` / `step` / `changes` / `update` / `connect` / `status` / `end` | One sandbox that stays open between steps (see Sessions). |
+| `index [filter] [--rescan]` | List the company's packages; `--rescan` rebuilds the index from the folders. |
+| `catalog list [filter]` / `catalog show <name>` | The PSADT command catalog. |
+| `footprint <file.tsv> [--judge] [--builtin]` | Show what a sandbox difference file leaves after the ignore lists. |
+| `psadt` | PSAppDeployToolkit versions available locally. |
+| `features [--intune on\|off] [--sccm on\|off]` | Turn the deployment tools on or off. |
+
+### Upgrade and Publish
+
+The **Upgrade** step lists earlier versions to remove before the install: by MSI product code,
+or by display name (with a name match, an "older than" version and, for an EXE uninstaller, its
+arguments). They run in Pre-Install, after the welcome dialog, with `Uninstall-ADTApplication`.
+Test them with `adtwrap test --previous <version>`.
+
+The **Publish** step hands a build to the deployment tools. Build first; it uses what is in
+`Release\`.
+
+- **Configuration Manager.** "Dry run (WhatIf)" shows what `Publish-SCCM.ps1` would do;
+  "Publish" copies the content to the company's content share, creates the application and
+  its detection script, and distributes it. The window needs the Configuration Manager console
+  on the same computer. adtwrap makes the script again from the project and company settings
+  and refuses to run the one in `Release\SCCM` if it differs, so build again after any change.
+- **Intune.** adtwrap builds the `.intunewin` file. You upload it in the Intune admin center as
+  a Windows app (Win32); `README-DEPLOY.md` in the package lists the commands and the detection
+  script. Uploading from adtwrap is not available yet.
+
+Settings → Deployment tools switches Intune and SCCM on or off (also `adtwrap features`). A tool that
+is off is hidden in the window and skipped at build; with both off the Publish step is hidden.
 
 ### Testing in Windows Sandbox
 
@@ -105,6 +165,8 @@ crates\adtwrap-gen        script, config and documentation generation
 crates\adtwrap-psadt      toolkit acquisition (local module or verified download)
 crates\adtwrap-workspace  companies and the Vendor\App\Version folder structure
 crates\adtwrap-runner     local and Windows Sandbox test runs
+crates\adtwrap-intune     native .intunewin packages
+crates\adtwrap-process    starting helper processes (Windows PowerShell by full path)
 crates\adtwrap-app        application layer
 crates\adtwrap-cli        adtwrap.exe
 apps\adtwrap-gui          Tauri 2 + Leptos window (own workspace)
@@ -121,6 +183,9 @@ registered company folder. Scripts are edited in Monaco, vendored under `ui\vend
 Editor Services in place (`tools\Get-Pses.ps1`, pinned and hash-checked; the release build
 bundles it) the editor also gets full PowerShell completion, hover and PSScriptAnalyzer
 diagnostics.
+
+Trunk and the Tauri CLI are needed only to build or run the window; the command line builds with
+plain `cargo build --release`.
 
 ```powershell
 cargo install --locked trunk tauri-cli
@@ -140,7 +205,8 @@ Set `ADTWRAP_SETTINGS_DIR` to a scratch folder to try the window without touchin
 
 The MSI installs per machine (Program Files) with the window and `adtwrap.exe`; the zip holds
 the same two executables. The window needs the Microsoft Edge WebView2 runtime, which
-Windows 11 includes; the MSI does not download it. Neither file is code-signed yet.
+Windows 11 includes; the MSI does not download it. Neither file is code-signed yet, so
+Windows may warn when you run them. See [CHANGELOG.md](CHANGELOG.md) for each release.
 
 ## Development
 
