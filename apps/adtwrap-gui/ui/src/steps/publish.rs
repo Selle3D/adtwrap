@@ -21,7 +21,7 @@ pub fn view() -> impl IntoView {
     c.span.set(None);
     let info = RwSignal::new(None::<PublishInfo>);
     let log = c.publish_log;
-    let running = RwSignal::new(false);
+    let running = c.publishing;
     if let Some(dir) = c.project_dir() {
         spawn_local(async move {
             match api::call::<PublishInfo>("publish_info", json!({ "project_dir": dir })).await {

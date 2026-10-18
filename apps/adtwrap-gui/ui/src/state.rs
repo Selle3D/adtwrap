@@ -122,9 +122,21 @@ pub struct Ctx {
     pub build_result: RwSignal<Option<Result<BuildReport, String>>>,
     pub build_note: RwSignal<String>,
     pub test_log: RwSignal<Vec<String>>,
+    /// Test runs and the sandbox session outlive the Build & Test view: a run that ends
+    /// after you left the step still lands here, and the buttons stay off until it does.
+    pub test_running: RwSignal<bool>,
+    pub test_info: RwSignal<Option<TestInfo>>,
+    pub session: RwSignal<Option<SessionInfo>>,
+    pub session_busy: RwSignal<bool>,
+    pub publishing: RwSignal<bool>,
     pub publish_log: RwSignal<Vec<String>>,
+    /// "saved", "saving…" or "not saved" for NOTES.md.
+    pub notes_state: RwSignal<&'static str>,
     pub menu: RwSignal<Option<crate::menu::Menu>>,
     generation: StoredValue<u64>,
+    notes_gen: StoredValue<u64>,
+    /// NOTES.md text waiting to be saved, with the package it belongs to.
+    notes_pending: StoredValue<Option<(String, String)>>,
     toast_gen: StoredValue<u64>,
 }
 
@@ -155,9 +167,17 @@ impl Ctx {
             build_result: RwSignal::new(None),
             build_note: RwSignal::new(String::new()),
             test_log: RwSignal::new(Vec::new()),
+            test_running: RwSignal::new(false),
+            test_info: RwSignal::new(None),
+            session: RwSignal::new(None),
+            session_busy: RwSignal::new(false),
+            publishing: RwSignal::new(false),
             publish_log: RwSignal::new(Vec::new()),
+            notes_state: RwSignal::new("saved"),
             menu: RwSignal::new(None),
             generation: StoredValue::new(0),
+            notes_gen: StoredValue::new(0),
+            notes_pending: StoredValue::new(None),
             toast_gen: StoredValue::new(0),
         }
     }
@@ -219,6 +239,88 @@ impl Ctx {
             },
             Duration::from_millis(450),
         );
+    }
+
+    /// Saves what is still waiting: the project's last edits and NOTES.md. Everything that
+    /// replaces the open package (close, open, company switch, reload, quit) awaits it.
+    pub async fn flush(self) {
+        if let Some((dir, text)) = self.take_notes() {
+            self.save_notes(dir, text).await;
+        }
+        if self.save.get_untracked() == Save::Pending {
+            // The debounce timer finds a newer generation and does nothing.
+            self.generation.update_value(|n| *n += 1);
+            self.save_now().await;
+        }
+    }
+
+    /// NOTES.md changed; it is saved shortly after, for the package open now.
+    pub fn edit_notes(&self, text: String) {
+        let Some(dir) = self.project_dir() else {
+            return;
+        };
+        self.notes_pending.set_value(Some((dir, text)));
+        self.notes_state.set("saving…");
+        let n = self.notes_gen.get_value() + 1;
+        self.notes_gen.set_value(n);
+        let me = *self;
+        set_timeout(
+            move || {
+                if me.notes_gen.get_value() == n
+                    && let Some((dir, text)) = me.take_notes()
+                {
+                    spawn_local(async move { me.save_notes(dir, text).await });
+                }
+            },
+            Duration::from_millis(600),
+        );
+    }
+
+    /// NOTES.md as last typed: the text still waiting to be saved, or the saved one.
+    pub fn notes(&self) -> String {
+        let dir = self.project_dir();
+        self.notes_pending
+            .with_value(|p| {
+                p.as_ref()
+                    .filter(|(d, _)| Some(d) == dir.as_ref())
+                    .map(|(_, t)| t.clone())
+            })
+            .or_else(|| {
+                self.open
+                    .with_untracked(|o| o.as_ref().map(|o| o.notes.clone()))
+            })
+            .unwrap_or_default()
+    }
+
+    fn take_notes(&self) -> Option<(String, String)> {
+        self.notes_gen.update_value(|n| *n += 1);
+        let mut pending = None;
+        self.notes_pending.update_value(|p| pending = p.take());
+        pending
+    }
+
+    async fn save_notes(self, dir: String, text: String) {
+        match api::run(
+            "notes_save",
+            json!({ "project_dir": dir, "text": text.clone() }),
+        )
+        .await
+        {
+            Ok(()) => {
+                self.notes_state.set("saved");
+                self.open.update(|o| {
+                    if let Some(o) = o
+                        && o.project_dir == dir
+                    {
+                        o.notes = text
+                    }
+                });
+            }
+            Err(e) => {
+                self.notes_state.set("not saved");
+                self.say(e);
+            }
+        }
     }
 
     /// Saves the project (when editable) and refreshes the preview.
@@ -326,6 +428,7 @@ impl Ctx {
         then: impl FnOnce(Ctx) + 'static,
     ) {
         spawn_local(async move {
+            self.flush().await;
             match api::call::<OpenView>(
                 "open_project",
                 json!({ "project_dir": project_dir, "mode": mode }),
@@ -346,6 +449,8 @@ impl Ctx {
                     self.open.set(Some(o));
                     self.preview.set(None);
                     self.save.set(Save::Saved);
+                    self.notes_state.set("saved");
+                    self.test_info.set(None);
                     self.build_log.set(Vec::new());
                     self.build_result.set(None);
                     self.span.set(None);
@@ -374,6 +479,7 @@ impl Ctx {
         if let Some(dir) = self.project_dir() {
             let step = self.step.get_untracked();
             spawn_local(async move {
+                self.flush().await;
                 if let Ok(o) = api::call::<OpenView>(
                     "open_project",
                     json!({ "project_dir": dir, "mode": "normal" }),
@@ -390,13 +496,38 @@ impl Ctx {
         }
     }
 
-    pub fn close_package(self) {
-        spawn_local(async move {
-            let _ = api::run("close_project", api::None {}).await;
-        });
+    /// Saves what is pending, then closes the package and releases its lock.
+    pub async fn close_package(self) {
+        self.flush().await;
+        let _ = api::run("close_project", api::None {}).await;
         self.open.set(None);
         self.project.set(None);
         self.preview.set(None);
+    }
+
+    /// Re-reads the test runs of the open package and the sandbox session.
+    pub fn load_tests(self) {
+        let Some(dir) = self.project_dir() else {
+            return;
+        };
+        spawn_local(async move {
+            if let Ok(i) = api::call::<TestInfo>("test_info", json!({ "project_dir": dir })).await
+                && self.project_dir().as_deref() == Some(dir.as_str())
+            {
+                self.test_info.set(Some(i));
+            }
+            if let Ok(s) = api::call::<Option<SessionInfo>>("session_status", json!({})).await {
+                self.session.set(s);
+            }
+        });
+    }
+
+    /// Saves what is pending, then closes the window.
+    pub fn quit(self) {
+        spawn_local(async move {
+            self.flush().await;
+            let _ = api::run("quit", api::None {}).await;
+        });
     }
 
     pub fn build(self) {

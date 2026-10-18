@@ -45,6 +45,8 @@ pub fn App() -> impl IntoView {
     api::listen::<String>("publish-log", move |line| {
         c.publish_log.update(|l| l.push(line))
     });
+    // Closing the window: what is still waiting is saved first, then the window closes.
+    api::listen::<()>("close-requested", move |()| c.quit());
 
     let classes = move || {
         let f = c.features();
@@ -90,10 +92,11 @@ fn TitleBar() -> impl IntoView {
             .unwrap_or_default()
     };
     let switch = move |name: String| {
-        c.close_package();
         c.view.set(View::Start);
         c.selected.set(None);
         leptos::task::spawn_local(async move {
+            // The package of the old company is saved and closed first.
+            c.close_package().await;
             match api::call("company_use", serde_json::json!({ "name": name })).await {
                 Ok(s) => {
                     c.set_settings(s);
@@ -224,7 +227,7 @@ fn StatusBar() -> impl IntoView {
                 {save}
                 <span class="diag">
                     <button class="linkbtn e" type="button" on:click=move |_| c.step.set(Step::Build)>
-                        {move || format!("{} errors", c.counts().0)}
+                        {move || { let e = c.counts().0; format!("{e} error{}", if e == 1 { "" } else { "s" }) }}
                     </button>
                     <button class="linkbtn w" type="button" on:click=move |_| c.step.set(Step::Build)>
                         {move || { let w = c.counts().1; format!("{w} warning{}", if w == 1 { "" } else { "s" }) }}

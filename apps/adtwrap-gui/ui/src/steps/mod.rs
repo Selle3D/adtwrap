@@ -73,7 +73,7 @@ pub fn Rail() -> impl IntoView {
                     None => Item::off("Show in Explorer"),
                 },
                 Item::new("Close package", move || {
-                    c.close_package();
+                    leptos::task::spawn_local(async move { c.close_package().await });
                     c.view.set(View::Start);
                 }),
             ],

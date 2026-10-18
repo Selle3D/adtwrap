@@ -8,7 +8,7 @@ use serde_json::json;
 
 use super::head;
 use crate::api;
-use crate::dto::{SessionInfo, TestInfo, TestRun};
+use crate::dto::TestRun;
 use crate::state::ctx;
 
 pub fn view() -> impl IntoView {
@@ -118,7 +118,7 @@ const SEQUENCES: &[(&str, &str)] = &[
 /// followed live; every run is recorded in the packaging report.
 fn test_section() -> impl IntoView {
     let c = ctx();
-    let info = RwSignal::new(None::<TestInfo>);
+    let info = c.test_info;
     let place = RwSignal::new("sandbox".to_string());
     let sequence = RwSignal::new("Install,Uninstall".to_string());
     let mode = RwSignal::new("Silent".to_string());
@@ -127,28 +127,26 @@ fn test_section() -> impl IntoView {
     let previous = RwSignal::new(String::new());
     let footprint = RwSignal::new(true);
     let checks = RwSignal::new(Vec::<&'static str>::new());
-    let running = RwSignal::new(false);
+    let running = c.test_running;
     let opened = RwSignal::new(None::<usize>);
     // "sequence": a fresh sandbox per run; "session": one sandbox, step by step.
     let how = RwSignal::new("sequence".to_string());
-    let session = RwSignal::new(None::<SessionInfo>);
-    let load = move || {
-        let Some(dir) = c.project_dir() else { return };
-        spawn_local(async move {
-            if let Ok(i) = api::call::<TestInfo>("test_info", json!({ "project_dir": dir })).await {
-                if !i.sandbox && place.get_untracked() == "sandbox" {
-                    place.set("local".into());
-                }
-                info.set(Some(i));
-            }
-            if let Ok(s) = api::call::<Option<SessionInfo>>("session_status", json!({})).await {
-                if s.is_some() {
-                    how.set("session".into());
-                }
-                session.set(s);
-            }
-        });
-    };
+    let session = c.session;
+    // The runs and the session live in Ctx, so a run that ends after this view is gone
+    // still lands; the view only follows them.
+    Effect::new(move || {
+        if info.with(|i| i.as_ref().is_some_and(|i| !i.sandbox))
+            && place.try_get_untracked().as_deref() == Some("sandbox")
+        {
+            place.set("local".into());
+        }
+    });
+    Effect::new(move || {
+        if session.with(Option::is_some) {
+            how.set("session".into());
+        }
+    });
+    let load = move || c.load_tests();
     load();
     let sandbox = move || info.with(|i| i.as_ref().is_some_and(|i| i.sandbox));
     let run = move |_| {
@@ -315,7 +313,7 @@ fn test_section() -> impl IntoView {
         })
     };
     let session_mode = move || place.get() == "sandbox" && how.get() == "session";
-    let busy = RwSignal::new(false);
+    let busy = c.session_busy;
     let session_call = move |command: &'static str, args: serde_json::Value| {
         busy.set(true);
         c.test_log.set(Vec::new());

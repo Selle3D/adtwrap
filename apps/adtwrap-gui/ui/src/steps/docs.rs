@@ -1,7 +1,5 @@
 //! 7 Documentation: NOTES.md for the next packager, and the package's documents.
 
-use std::time::Duration;
-
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use serde_json::json;
@@ -14,47 +12,7 @@ use crate::state::{Modal, ctx};
 pub fn view() -> impl IntoView {
     let c = ctx();
     c.span.set(None);
-    let notes = RwSignal::new(
-        c.open
-            .with_untracked(|o| o.as_ref().map(|o| o.notes.clone()).unwrap_or_default()),
-    );
-    let state = RwSignal::new("saved");
-    let generation = StoredValue::new(0u64);
-    let save = move |text: String| {
-        let n = generation.get_value() + 1;
-        generation.set_value(n);
-        state.set("saving…");
-        set_timeout(
-            move || {
-                if generation.get_value() != n {
-                    return;
-                }
-                let Some(dir) = c.project_dir() else { return };
-                spawn_local(async move {
-                    match api::run(
-                        "notes_save",
-                        json!({ "project_dir": dir, "text": text.clone() }),
-                    )
-                    .await
-                    {
-                        Ok(()) => {
-                            state.set("saved");
-                            c.open.update(|o| {
-                                if let Some(o) = o {
-                                    o.notes = text
-                                }
-                            });
-                        }
-                        Err(e) => {
-                            state.set("not saved");
-                            c.say(e);
-                        }
-                    }
-                });
-            },
-            Duration::from_millis(600),
-        );
-    };
+    let notes = RwSignal::new(c.notes());
     let docs = move || {
         c.open.with(|o| {
             o.as_ref().map(|o| {
@@ -83,11 +41,11 @@ pub fn view() -> impl IntoView {
     view! {
         {head("Documentation", "Write down what the next packager needs: quirks, decisions, test results and a handover for the next version. NOTES.md is carried into every new version.")}
         <section class="group">
-            <h3>"NOTES.md"<span class="spacer"></span><span class="save-state">{move || state.get()}</span></h3>
+            <h3>"NOTES.md"<span class="spacer"></span><span class="save-state">{move || c.notes_state.get()}</span></h3>
             <div class="split">
                 <textarea class="md-src" spellcheck="true" aria-label="NOTES.md"
                     prop:value=notes prop:readOnly=move || c.read_only()
-                    on:input=move |ev| { let v = event_target_value(&ev); notes.set(v.clone()); save(v) }></textarea>
+                    on:input=move |ev| { let v = event_target_value(&ev); notes.set(v.clone()); c.edit_notes(v) }></textarea>
                 <div class="md-out" on:click=stop_links inner_html=move || md::to_html(&notes.get())></div>
             </div>
         </section>

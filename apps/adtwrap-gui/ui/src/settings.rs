@@ -211,11 +211,6 @@ pub fn SettingsView() -> impl IntoView {
                                 {versions}
                             </select></div>
                     </div>
-                    <div class="toggles" style="margin-top:12px">
-                        <label class="toggle"><input type="checkbox" prop:checked=move || s().psadt.check_for_updates
-                            on:change=move |ev| c.patch_settings(json!({ "psadt": { "check_for_updates": event_target_checked(&ev) } })) />
-                            <span>"Check for new releases"<small>"Only when the network is available; never blocks a build."</small></span></label>
-                    </div>
                     <div class="row-actions">
                         <button class="btn small" type="button" prop:disabled=fetching on:click=fetch>
                             {move || if fetching.get() { "Fetching…" } else { "Fetch the default version now" }}</button>

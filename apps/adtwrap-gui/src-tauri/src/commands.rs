@@ -560,6 +560,12 @@ pub fn close_project(state: tauri::State<'_, State>) {
     state.release();
 }
 
+/// Closes the window once the front end has saved what was pending.
+#[tauri::command(rename_all = "snake_case")]
+pub fn quit(window: tauri::Window) -> R<()> {
+    window.destroy().map_err(|e| e.to_string())
+}
+
 fn writable(state: &State, project_dir: &str) -> R<(Company, PathBuf)> {
     let (c, dir) = state.guard(project_dir)?;
     if !state.holds(&dir) {

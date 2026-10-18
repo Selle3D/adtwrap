@@ -155,7 +155,10 @@ pub fn view() -> impl IntoView {
         }
     });
     let insert = move |action: Action| {
-        let k = kind.get_untracked();
+        // The .reg import inserts after awaiting; the step may be gone by then.
+        let Some(k) = kind.try_get_untracked() else {
+            return;
+        };
         let phase = action.phase;
         let mut at = 0;
         c.edit(|p| {

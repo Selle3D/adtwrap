@@ -7,7 +7,13 @@
 mod commands;
 mod lsp;
 
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
 use tauri::{Emitter, Manager};
+
+/// Set once the window was asked to close and the front end is saving.
+static CLOSING: AtomicBool = AtomicBool::new(false);
 
 fn main() {
     tauri::Builder::default()
@@ -27,6 +33,7 @@ fn main() {
             commands::read_doc,
             commands::open_project,
             commands::close_project,
+            commands::quit,
             commands::save_project,
             commands::preview,
             commands::build,
@@ -66,6 +73,19 @@ fn main() {
             tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) => {
                 let paths: Vec<String> = paths.iter().map(|p| p.display().to_string()).collect();
                 let _ = window.emit("file-dropped", paths);
+            }
+            // The front end saves pending edits and NOTES.md, then calls `quit`. Should it
+            // not answer, the window closes anyway after a while or on a second request.
+            tauri::WindowEvent::CloseRequested { api, .. } => {
+                if !CLOSING.swap(true, Ordering::SeqCst) {
+                    api.prevent_close();
+                    let _ = window.emit("close-requested", ());
+                    let window = window.clone();
+                    std::thread::spawn(move || {
+                        std::thread::sleep(Duration::from_secs(10));
+                        let _ = window.destroy();
+                    });
+                }
             }
             tauri::WindowEvent::Destroyed => {
                 window.state::<commands::State>().release();
