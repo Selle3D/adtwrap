@@ -68,12 +68,12 @@ Configuration Manager console (try it with `-WhatIf` first). By hand:
 1. Upload `Release\Intune\{{ intunewin }}` as a Windows app (Win32).
 2. Install and uninstall commands: the command lines above. Install behaviour: {% if install_as == "user" %}User{% else %}System{% endif %}.
 3. Detection rules: custom script `Release\Detection\{{ detect_script }}`.
-{%- if portal.information_url %}
+{% if portal.information_url %}
 4. Information URL: {{ portal.information_url }}
-{%- endif %}
-{%- if portal.categories %}
-5. Categories: {{ portal.categories | join(", ") }}
-{%- endif %}
+{% endif %}
+{% if portal.categories %}
+{{ 5 if portal.information_url else 4 }}. Categories: {{ portal.categories | join(", ") }}
+{% endif %}
 {% endif %}
 
 

@@ -395,6 +395,63 @@ mod tests {
         assert!(ws1.contains("## Workspace ONE") && !ws1.contains("## Intune"));
     }
 
+    /// Every numbered item starts its own line, numbered on from the one before.
+    fn assert_list_items_on_own_lines(text: &str) {
+        let mut expected = 1;
+        for line in text.lines() {
+            if line.starts_with("## ") {
+                expected = 1;
+            }
+            let b = line.as_bytes();
+            for i in 0..b.len() {
+                if !b[i].is_ascii_digit() || (i > 0 && b[i - 1].is_ascii_digit()) {
+                    continue;
+                }
+                let end = i + b[i..].iter().take_while(|c| c.is_ascii_digit()).count();
+                let item = b[end..].starts_with(b". ")
+                    && b.get(end + 2).is_some_and(|c| c.is_ascii_uppercase());
+                // "Code: 3010. The package…" is a sentence, not an item; an item run
+                // onto the line before sits right after that line's text or full stop.
+                let before = line[..i].trim_end();
+                let glued = i > 0 && !b[i - 1].is_ascii_whitespace();
+                if !item || (!glued && !before.is_empty() && !before.ends_with('.')) {
+                    continue;
+                }
+                assert_eq!(i, 0, "numbered item after other text: {line:?}\n{text}");
+                assert_eq!(
+                    line[..end].parse::<usize>().unwrap(),
+                    expected,
+                    "list numbering skips: {line:?}\n{text}"
+                );
+                expected += 1;
+            }
+        }
+    }
+
+    #[test]
+    fn deploy_list_items_start_their_own_lines() {
+        for mask in 0..64u32 {
+            let on = |bit: u32| mask & (1 << bit) != 0;
+            let mut p = project();
+            if on(3) {
+                p.portal.information_url = Some("https://www.7-zip.org".into());
+            }
+            if on(4) {
+                p.portal.categories = vec!["Utilities".into(), "Archivers".into()];
+            }
+            if on(5) {
+                p.deployment.install_as = adtwrap_types::InstallAs::User;
+            }
+            let text = readme_deploy(&p, &info(on(0), on(1), on(2))).unwrap();
+            assert_list_items_on_own_lines(&text);
+            if on(0) {
+                let url = text.contains("\n4. Information URL: https://www.7-zip.org\n");
+                let categories = text.contains(". Categories: Utilities, Archivers\n");
+                assert_eq!((url, categories), (on(3), on(4)), "{text}");
+            }
+        }
+    }
+
     #[test]
     fn deploy_notes_follow_install_as_and_deploy_mode() {
         let system = readme_deploy(&project(), &info(true, true, true)).unwrap();
