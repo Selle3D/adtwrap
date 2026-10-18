@@ -376,7 +376,10 @@ pub async fn package(
     let project = ProjectDir::open(&p.project()).ok();
     let icon = project
         .as_ref()
-        .and_then(|pd| pd.project.app.icon.as_ref().map(|i| pd.root.join(i)))
+        .and_then(|pd| {
+            let icon = pd.project.app.icon.as_deref()?;
+            adtwrap_core::join_inside(&pd.root, icon)
+        })
         .and_then(|i| data_url(&i));
     let notes = std::fs::read_to_string(p.documentation().join(adtwrap_workspace::package::NOTES))
         .unwrap_or_default();
@@ -536,8 +539,9 @@ pub async fn open_project(
             .project
             .app
             .icon
-            .as_ref()
-            .and_then(|i| data_url(&pd.root.join(i))),
+            .as_deref()
+            .and_then(|i| adtwrap_core::join_inside(&pd.root, i))
+            .and_then(|i| data_url(&i)),
         files: pd.package_files(),
         notes: std::fs::read_to_string(docs.join(adtwrap_workspace::package::NOTES))
             .unwrap_or_default(),
@@ -1076,10 +1080,14 @@ pub async fn publish_sccm(
     let (company, dir) = state.guard(&project_dir)?;
     let p = PackagePath::from_project_dir(&company.root, &dir)
         .ok_or("this is not a Project folder of a package")?;
-    let script = p.release().join("SCCM").join("Publish-SCCM.ps1");
-    if !script.is_file() {
-        return Err("build the package first (with Configuration Manager switched on)".into());
-    }
+    // Never the copy on the share: a checked one in a folder only this user can write.
+    let run = adtwrap_app::publish::sccm_script_to_run(
+        &state.settings(),
+        &company,
+        &p.project(),
+        &Env::current(),
+    )
+    .map_err(e)?;
     let mut cmd = adtwrap_process::powershell_command();
     cmd.args([
         "-NoProfile",
@@ -1088,7 +1096,9 @@ pub async fn publish_sccm(
         "Bypass",
         "-File",
     ])
-    .arg(&script);
+    .arg(&run.script)
+    .arg("-Release")
+    .arg(&run.release);
     if what_if {
         cmd.arg("-WhatIf");
     }

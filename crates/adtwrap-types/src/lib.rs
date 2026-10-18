@@ -7,6 +7,7 @@ pub mod catalog;
 pub mod diag;
 pub mod footprint;
 pub mod project;
+pub mod relpath;
 
 pub use catalog::{Catalog, CommandInfo, ParamInfo, ParameterSet, SetParameter};
 pub use diag::{Diagnostic, Severity};

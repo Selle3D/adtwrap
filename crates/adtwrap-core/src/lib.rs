@@ -37,6 +37,15 @@ pub enum Error {
 
 pub type Result<T> = std::result::Result<T, Error>;
 
+/// `root.join(rel)`, but only when `rel` is a plain relative path that stays inside
+/// `root` (see [`adtwrap_types::relpath`]). Checked before the disk is touched, so a value
+/// naming a network share is never opened.
+pub fn join_inside(root: &Path, rel: &str) -> Option<PathBuf> {
+    adtwrap_types::relpath::relative_path_problem(rel)
+        .is_none()
+        .then(|| root.join(rel))
+}
+
 /// A project folder: `adtwrap.toml` plus `Files`, `SupportFiles` and `Assets`.
 #[derive(Debug, Clone)]
 pub struct ProjectDir {

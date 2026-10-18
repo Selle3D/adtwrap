@@ -4,6 +4,7 @@
 use std::path::Path;
 
 use adtwrap_catalog::validate_action;
+use adtwrap_types::relpath::{plain_name_problem, relative_path_problem};
 use adtwrap_types::{
     Catalog, DeploymentKind, DetectionRule, Diagnostic, FileCheck, InstallAs, ParamValue, Project,
     UpgradeRule,
@@ -29,12 +30,29 @@ pub fn validate(
             out.push(Diagnostic::error(format!("app.{key}"), "is required"));
         }
     }
-    if let Some(icon) = &app.icon
-        && !root.join(icon).is_file()
+    // Checked as text first: a network path must never reach the file system.
+    if let Some(icon) = &app.icon {
+        match crate::join_inside(root, icon) {
+            None => out.push(Diagnostic::error(
+                "app.icon",
+                format!(
+                    "`{icon}` {}",
+                    relative_path_problem(icon).unwrap_or("is not allowed")
+                ),
+            )),
+            Some(path) if !path.is_file() => out.push(Diagnostic::warning(
+                "app.icon",
+                format!("`{icon}` does not exist in the project"),
+            )),
+            Some(_) => {}
+        }
+    }
+    if let Some(template) = &project.template
+        && let Some(why) = plain_name_problem(template)
     {
-        out.push(Diagnostic::warning(
-            "app.icon",
-            format!("`{icon}` does not exist in the project"),
+        out.push(Diagnostic::error(
+            "template",
+            format!("`{template}` {why}; name a template in the company's templates folder"),
         ));
     }
 
@@ -276,6 +294,39 @@ mod tests {
     #[test]
     fn clean_project_has_no_findings() {
         assert_eq!(run(&project(), &["7z.msi"]), vec![]);
+    }
+
+    #[test]
+    fn icon_and_template_must_stay_inside_their_folders() {
+        for icon in [
+            r"\\attacker\share\icon.png",
+            "//attacker/share/icon.png",
+            r"C:\Windows\icon.png",
+            r"..\..\Other\icon.png",
+        ] {
+            let mut p = project();
+            p.app.icon = Some(icon.into());
+            let d = run(&p, &["7z.msi"]);
+            assert!(
+                d.iter().any(|d| d.is_error() && d.location == "app.icon"),
+                "{icon}: {d:?}"
+            );
+        }
+        for template in [r"..\..\evil", r"\\attacker\templates\x", "a/b"] {
+            let mut p = project();
+            p.template = Some(template.into());
+            let d = run(&p, &["7z.msi"]);
+            assert!(
+                d.iter().any(|d| d.is_error() && d.location == "template"),
+                "{template}: {d:?}"
+            );
+        }
+        // A plain relative icon that is missing is only a warning; a plain name is fine.
+        let mut p = project();
+        p.app.icon = Some("Assets/missing.png".into());
+        p.template = Some("Contoso Standard".into());
+        let d = run(&p, &["7z.msi"]);
+        assert!(d.iter().all(|d| !d.is_error()), "{d:?}");
     }
 
     #[test]

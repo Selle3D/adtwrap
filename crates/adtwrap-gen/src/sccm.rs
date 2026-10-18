@@ -56,16 +56,18 @@ param(
     [string]$SiteCode = {site_code},
     [string]$ContentShare = {content_share},
     [string[]]$DistributionPointGroup = {groups},
-    [string]$ApplicationName = {package_name}
+    [string]$ApplicationName = {package_name},
+    # The package's Release folder. adtwrap runs a fresh copy of this script from a private
+    # folder and passes it; run by hand, it is the folder this script sits in.
+    [string]$Release = (Split-Path -Parent $PSScriptRoot)
 )
 
 $ErrorActionPreference = 'Stop'
 if (-not $SiteCode -or -not $ContentShare) {{
     throw 'Set the site code and the content share (company settings in adtwrap, or -SiteCode and -ContentShare).'
 }}
-$release = Split-Path -Parent $PSScriptRoot
-$source = Join-Path $release 'PSADT'
-$detection = Join-Path $release ('Detection\' + {detect_script})
+$source = Join-Path $Release 'PSADT'
+$detection = Join-Path $Release ('Detection\' + {detect_script})
 $content = Join-Path $ContentShare ({vendor} + '\' + {app} + '\' + {version})
 
 if ($PSCmdlet.ShouldProcess($content, 'Copy the package content')) {{

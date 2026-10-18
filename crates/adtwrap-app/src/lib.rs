@@ -13,6 +13,7 @@ mod build;
 mod env;
 mod new;
 pub mod project;
+pub mod publish;
 pub mod session;
 pub mod sign;
 pub mod test;

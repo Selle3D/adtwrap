@@ -142,7 +142,7 @@ pub fn build(
                 company.templates_dir().display()
             ))
         })?;
-        copy_tree(&dir, &release)?;
+        overlay_template(&template_name, &dir, &toolkit, &release)?;
         log(&format!("template {template_name} overlaid"));
     }
 
@@ -188,10 +188,7 @@ pub fn build(
 
     // 7. Detection and manifest.
     let package_name = adtwrap_gen::package_name(&settings.package_pattern, &project.app);
-    let detect_name = format!(
-        "Detect-{}.ps1",
-        adtwrap_gen::package_name("{name}", &project.app)
-    );
+    let detect_name = detect_script_name(project);
     let detection_dir = package.release_detection();
     std::fs::create_dir_all(&detection_dir).map_err(io(&detection_dir))?;
     write_text(
@@ -267,21 +264,9 @@ pub fn build(
     }
     if settings.features.sccm {
         std::fs::create_dir_all(&sccm_dir).map_err(io(&sccm_dir))?;
-        let s = &company.config.sccm;
         write_text(
-            &sccm_dir.join("Publish-SCCM.ps1"),
-            &adtwrap_gen::sccm::render(
-                project,
-                &adtwrap_gen::sccm::SccmInfo {
-                    package_name: &package_name,
-                    site_server: s.site_server.as_deref(),
-                    site_code: s.site_code.as_deref(),
-                    content_share: s.content_share.as_deref(),
-                    dp_groups: &s.dp_groups,
-                    detect_script: &detect_name,
-                    generator: &env.generator,
-                },
-            ),
+            &sccm_dir.join(crate::publish::SCCM_SCRIPT),
+            &crate::publish::sccm_script(settings, company, project, env),
         )?;
         log("wrote SCCM\\Publish-SCCM.ps1");
     }
@@ -372,6 +357,73 @@ fn copy_tree(from: &Path, to: &Path) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Whether `rel` (relative to the toolkit folder) is part of the signed toolkit that
+/// [`adtwrap_psadt::acquire`] verified: the module folder and the launcher. A template may
+/// change the script skeleton, config, strings, assets and extensions, never these.
+fn is_verified_toolkit_file(rel: &Path) -> bool {
+    let mut parts = rel.components();
+    let Some(first) = parts.next() else {
+        return false;
+    };
+    let first = first.as_os_str().to_string_lossy();
+    if parts.next().is_some() {
+        first.eq_ignore_ascii_case("PSAppDeployToolkit")
+    } else {
+        first.eq_ignore_ascii_case("Invoke-AppDeployToolkit.exe")
+    }
+}
+
+/// Copies a company template over the toolkit in `release`. Files of the verified toolkit
+/// are never taken from the template: a template may carry them (a copy of a whole
+/// `New-ADTTemplate` folder does), but only byte for byte as verified, else the build stops.
+fn overlay_template(name: &str, dir: &Path, toolkit: &Toolkit, release: &Path) -> Result<()> {
+    let files: Vec<walkdir::DirEntry> = walkdir::WalkDir::new(dir)
+        .into_iter()
+        .collect::<std::result::Result<_, _>>()
+        .map_err(|e| Error::Other(e.to_string()))?;
+    let mut replaced = Vec::new();
+    for entry in &files {
+        let rel = entry.path().strip_prefix(dir).expect("under the walk root");
+        if entry.file_type().is_dir() || !is_verified_toolkit_file(rel) {
+            continue;
+        }
+        let ours = std::fs::read(toolkit.dir.join(rel)).ok();
+        let theirs = std::fs::read(entry.path()).map_err(io(entry.path()))?;
+        if ours.as_deref() != Some(theirs.as_slice()) {
+            replaced.push(rel.display().to_string());
+        }
+    }
+    if !replaced.is_empty() {
+        return Err(Error::Other(format!(
+            "template `{name}` would replace files of the verified PSAppDeployToolkit {}: {}.              Remove the PSAppDeployToolkit folder and Invoke-AppDeployToolkit.exe from the              template; adtwrap adds the verified toolkit itself.",
+            toolkit.version,
+            replaced.join(", ")
+        )));
+    }
+    for entry in &files {
+        let rel = entry.path().strip_prefix(dir).expect("under the walk root");
+        let dest = release.join(rel);
+        let name = entry.file_name().to_string_lossy();
+        if entry.file_type().is_dir() {
+            std::fs::create_dir_all(&dest).map_err(io(&dest))?;
+        } else if !is_verified_toolkit_file(rel)
+            && !BOOKKEEPING.contains(&name.as_ref())
+            && !is_housekeeping(entry.path())
+        {
+            std::fs::copy(entry.path(), &dest).map_err(io(entry.path()))?;
+        }
+    }
+    Ok(())
+}
+
+/// `Detect-<name>.ps1` in `Release\Detection`.
+pub(crate) fn detect_script_name(project: &Project) -> String {
+    format!(
+        "Detect-{}.ps1",
+        adtwrap_gen::package_name("{name}", &project.app)
+    )
 }
 
 fn list_files(root: &Path) -> Vec<ManifestFile> {
@@ -475,11 +527,15 @@ fn patch_config(
         Ok(())
     };
     let b = &company.config.branding;
-    let app_icon = project.app.icon.as_ref().map(|i| project_root.join(i));
+    let app_icon = project
+        .app
+        .icon
+        .as_deref()
+        .and_then(|i| adtwrap_core::join_inside(project_root, i));
     let logo = b
         .icon
         .as_ref()
-        .map(|i| company.asset(i))
+        .and_then(|i| company.asset(i))
         .filter(|p| p.is_file());
     let from_app = logo.is_none();
     image(
@@ -495,7 +551,7 @@ fn patch_config(
     let dark = b
         .icon_dark
         .as_ref()
-        .map(|i| company.asset(i))
+        .and_then(|i| company.asset(i))
         .filter(|p| p.is_file());
     let dark_from_app = dark.is_none() && b.icon.is_none();
     image(
@@ -512,7 +568,7 @@ fn patch_config(
     )?;
     image(
         "Banner",
-        b.banner.as_ref().map(|i| company.asset(i)),
+        b.banner.as_ref().and_then(|i| company.asset(i)),
         "company",
         &mut values,
     )?;
@@ -574,4 +630,95 @@ pub(crate) fn read_tests(package: &PackagePath) -> Vec<docs::TestRun> {
         .ok()
         .and_then(|t| serde_json::from_str(&t).ok())
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn write(path: &Path, text: &str) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+
+    /// A verified toolkit, a release copied from it and a template folder.
+    fn setup() -> (tempfile::TempDir, Toolkit, PathBuf, PathBuf) {
+        let tmp = tempfile::tempdir().unwrap();
+        let kit = tmp.path().join("toolkit");
+        write(&kit.join("Invoke-AppDeployToolkit.ps1"), "skeleton");
+        write(&kit.join("Invoke-AppDeployToolkit.exe"), "launcher");
+        write(
+            &kit.join(r"PSAppDeployToolkit\PSAppDeployToolkit.psm1"),
+            "module",
+        );
+        write(&kit.join(r"Config\config.psd1"), "config");
+        let release = tmp.path().join("release");
+        copy_tree(&kit, &release).unwrap();
+        let template = tmp.path().join("template");
+        write(
+            &template.join("Invoke-AppDeployToolkit.ps1"),
+            "company skeleton",
+        );
+        write(&template.join(r"Config\config.psd1"), "company config");
+        let toolkit = Toolkit {
+            version: "4.1.8".into(),
+            dir: kit,
+            source: "local module".into(),
+            signer: None,
+            sha256: None,
+            acquired: "2026-10-18".into(),
+        };
+        (tmp, toolkit, release, template)
+    }
+
+    #[test]
+    fn template_overlays_its_own_files() {
+        let (_tmp, toolkit, release, template) = setup();
+        // An unchanged copy of the toolkit's files is allowed and left as it was.
+        write(&template.join("Invoke-AppDeployToolkit.exe"), "launcher");
+        write(
+            &template.join(r"PSAppDeployToolkit\PSAppDeployToolkit.psm1"),
+            "module",
+        );
+        write(
+            &template.join(r"PSAppDeployToolkit.Extensions\Contoso.psm1"),
+            "extension",
+        );
+        overlay_template("contoso", &template, &toolkit, &release).unwrap();
+        let read = |rel: &str| std::fs::read_to_string(release.join(rel)).unwrap();
+        assert_eq!(read("Invoke-AppDeployToolkit.ps1"), "company skeleton");
+        assert_eq!(read(r"Config\config.psd1"), "company config");
+        assert_eq!(
+            read(r"PSAppDeployToolkit.Extensions\Contoso.psm1"),
+            "extension"
+        );
+        assert_eq!(
+            read(r"PSAppDeployToolkit\PSAppDeployToolkit.psm1"),
+            "module"
+        );
+    }
+
+    #[test]
+    fn template_cannot_replace_the_verified_toolkit() {
+        for (rel, text) in [
+            (r"PSAppDeployToolkit\PSAppDeployToolkit.psm1", "tampered"),
+            (r"psappdeploytoolkit\Extra.ps1", "added"),
+            ("INVOKE-APPDEPLOYTOOLKIT.EXE", "tampered"),
+        ] {
+            let (_tmp, toolkit, release, template) = setup();
+            write(&template.join(rel), text);
+            let err = overlay_template("contoso", &template, &toolkit, &release)
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("verified PSAppDeployToolkit 4.1.8"), "{err}");
+            // Nothing was copied, the release still holds the verified files.
+            let read = |rel: &str| std::fs::read_to_string(release.join(rel)).unwrap();
+            assert_eq!(
+                read(r"PSAppDeployToolkit\PSAppDeployToolkit.psm1"),
+                "module"
+            );
+            assert_eq!(read("Invoke-AppDeployToolkit.exe"), "launcher");
+            assert_eq!(read("Invoke-AppDeployToolkit.ps1"), "skeleton");
+        }
+    }
 }

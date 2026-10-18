@@ -15,6 +15,8 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+mod net;
+
 const RELEASES: &str =
     "https://api.github.com/repos/PSAppDeployToolkit/PSAppDeployToolkit/releases";
 const ASSET: &str = "PSAppDeployToolkit_Template_v4.zip";
@@ -382,17 +384,10 @@ struct Asset {
     digest: Option<String>,
 }
 
-fn agent() -> ureq::Agent {
-    ureq::Agent::config_builder()
-        .timeout_global(Some(std::time::Duration::from_secs(120)))
-        .build()
-        .into()
-}
-
 /// The template asset's URL and SHA256 for a release.
 fn release_asset(version: &str) -> Result<(String, Option<String>)> {
     let url = format!("{RELEASES}/tags/{version}");
-    let body = agent()
+    let body = net::agent(&url)
         .get(&url)
         .header("User-Agent", "adtwrap")
         .header("Accept", "application/vnd.github+json")
@@ -415,7 +410,7 @@ fn release_asset(version: &str) -> Result<(String, Option<String>)> {
 }
 
 fn from_download(url: &str, sha256: Option<&str>, dest: &Path) -> Result<()> {
-    let bytes = agent()
+    let bytes = net::agent(url)
         .get(url)
         .header("User-Agent", "adtwrap")
         .call()

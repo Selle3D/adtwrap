@@ -158,7 +158,7 @@ fn company_path(company: &Company, p: &str) -> PathBuf {
     if path.is_absolute() {
         path.into()
     } else {
-        company.asset(p)
+        company.meta_dir().join(p)
     }
 }
 

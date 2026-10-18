@@ -138,9 +138,10 @@ impl Company {
         self.meta_dir().join("templates")
     }
 
-    /// A branding file, resolved against `.adtwrap`.
-    pub fn asset(&self, rel: &str) -> PathBuf {
-        self.meta_dir().join(rel)
+    /// A branding file, resolved against `.adtwrap`; `None` when `rel` is not a relative
+    /// path inside it.
+    pub fn asset(&self, rel: &str) -> Option<PathBuf> {
+        adtwrap_core::join_inside(&self.meta_dir(), rel)
     }
 
     /// Template names in `.adtwrap\templates`.
@@ -157,6 +158,9 @@ impl Company {
     }
 
     pub fn template_dir(&self, name: &str) -> Option<PathBuf> {
+        if adtwrap_types::relpath::plain_name_problem(name).is_some() {
+            return None;
+        }
         let dir = self.templates_dir().join(name);
         dir.is_dir().then_some(dir)
     }
@@ -193,6 +197,22 @@ mod tests {
         let back = Company::open("Contoso", dir.path()).unwrap();
         assert_eq!(back.config, c.config);
         assert_eq!(back.templates(), ["contoso-standard"]);
+    }
+
+    #[test]
+    fn templates_and_assets_stay_inside_adtwrap() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = Company::init("Contoso", dir.path()).unwrap();
+        // A folder beside `templates` that `..` would otherwise reach.
+        std::fs::create_dir_all(c.meta_dir().join("assets")).unwrap();
+        assert_eq!(c.template_dir(r"..\assets"), None);
+        assert_eq!(c.template_dir(r"\\attacker\share"), None);
+        assert_eq!(c.asset(r"\\attacker\share\logo.png"), None);
+        assert_eq!(c.asset(r"..\..\logo.png"), None);
+        assert_eq!(
+            c.asset(r"assets\logo.png"),
+            Some(c.meta_dir().join(r"assets\logo.png"))
+        );
     }
 
     #[test]
