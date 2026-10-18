@@ -322,6 +322,16 @@ mod tests {
     }
 
     #[test]
+    fn session_defaults_are_not_mandatory() {
+        // -Title and -Subtitle are only mandatory without an open session; generated
+        // scripts always have one.
+        let a = Action::command(Phase::Main, "Show-ADTInstallationPrompt", "x")
+            .with("Message", "Please close the app.");
+        let d = validate_action(cat(), "install[0]", &a);
+        assert!(d.is_empty(), "{d:?}");
+    }
+
+    #[test]
     fn variables_in_values_warn() {
         let a = Action::command(Phase::Main, "Remove-ADTFile", "x")
             .with("Path", r"$envCommonDesktop\a.lnk");

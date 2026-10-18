@@ -46,7 +46,37 @@ function Get-TypeName([type]$type) {
     $name
 }
 
+# Some dynamic parameters are declared `Mandatory = !$adtSession`: required only without an
+# open session. This export runs without one, but generated scripts always have one, so
+# those parameters count as optional. Returns their names, read from the dynamicparam block.
+function Get-SessionOptionalParameter($cmd) {
+    $names = @{}
+    $ast = if ($cmd.ScriptBlock) { $cmd.ScriptBlock.Ast } else { $null }
+    if (-not $ast -or -not $ast.PSObject.Properties['Body'] -or -not $ast.Body.DynamicParamBlock) { return $names }
+    $news = $ast.Body.DynamicParamBlock.FindAll({
+            param($n)
+            $n -is [System.Management.Automation.Language.InvokeMemberExpressionAst] -and
+            $n.Static -and $n.Member.Extent.Text -eq 'new' -and
+            $n.Expression.TypeName.FullName -match '(^|\.)RuntimeDefinedParameter$'
+        }, $true)
+    foreach ($new in $news) {
+        $first = @($new.Arguments)[0]
+        if ($first -isnot [System.Management.Automation.Language.StringConstantExpressionAst]) { continue }
+        $sessionOnly = $new.FindAll({
+                param($n)
+                if ($n -isnot [System.Management.Automation.Language.HashtableAst]) { return $false }
+                foreach ($pair in $n.KeyValuePairs) {
+                    if ($pair.Item1.Extent.Text -eq 'Mandatory' -and $pair.Item2.Extent.Text -match '^!\$adtSession(\s+-and\s.*)?$') { return $true }
+                }
+                $false
+            }, $true)
+        if (@($sessionOnly).Count) { $names[$first.Value] = $true }
+    }
+    $names
+}
+
 $commands = foreach ($cmd in (Get-Command -Module $module | Sort-Object Name)) {
+    $sessionOptional = Get-SessionOptionalParameter $cmd
     $help = Get-Help -Name $cmd.Name -Full -ErrorAction SilentlyContinue
     $paramHelp = @{}
     if ($help -and $help.PSObject.Properties['parameters'] -and $help.parameters -and $help.parameters.PSObject.Properties['parameter']) {
@@ -58,7 +88,7 @@ $commands = foreach ($cmd in (Get-Command -Module $module | Sort-Object Name)) {
             name       = $set.Name
             is_default = $set.IsDefault
             parameters = @($set.Parameters | Where-Object { $common -notcontains $_.Name } | ForEach-Object {
-                    [ordered]@{ name = $_.Name; mandatory = $_.IsMandatory; position = $(if ($_.Position -ge 0) { $_.Position } else { $null }) }
+                    [ordered]@{ name = $_.Name; mandatory = $_.IsMandatory -and -not $sessionOptional[$_.Name]; position = $(if ($_.Position -ge 0) { $_.Position } else { $null }) }
                 })
         }
     }

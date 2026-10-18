@@ -174,12 +174,7 @@ mod tests {
     fn builtin_snippets_validate_cleanly() {
         let cat = adtwrap_catalog::get_or_latest(adtwrap_catalog::LATEST);
         for sn in builtin() {
-            let mut diags = adtwrap_catalog::validate_action(cat, "snippet", &sn.action);
-            // The 4.1.8 catalog was exported without a session, so it lists -Title and
-            // -Subtitle as mandatory; with a session PSADT fills them in itself.
-            diags.retain(|d| {
-                d.message != "`Show-ADTInstallationPrompt` needs `-Title`, `-Subtitle`"
-            });
+            let diags = adtwrap_catalog::validate_action(cat, "snippet", &sn.action);
             assert!(diags.is_empty(), "{}: {diags:?}", sn.title);
         }
     }
