@@ -85,15 +85,19 @@ param(
     [string]$ApplicationName = {package_name},
     # The package's Release folder. adtwrap runs a fresh copy of this script from a private
     # folder and passes it; run by hand, it is the folder this script sits in.
-    [string]$Release = (Split-Path -Parent $PSScriptRoot)
+    [string]$Release = (Split-Path -Parent $PSScriptRoot),
+    # The toolkit folder to copy and the detection script to use. adtwrap passes copies it
+    # checked against the build, in a folder only the packager can write.
+    [string]$Content = (Join-Path $Release 'PSADT'),
+    [string]$Detection = (Join-Path $Release ('Detection\' + {detect_script}))
 )
 
 $ErrorActionPreference = 'Stop'
 if (-not $SiteCode -or -not $ContentShare) {{
     throw 'Set the site code and the content share (company settings in adtwrap, or -SiteCode and -ContentShare).'
 }}
-$source = Join-Path $Release 'PSADT'
-$detection = Join-Path $Release ('Detection\' + {detect_script})
+$source = $Content
+$detection = $Detection
 $content = Join-Path $ContentShare ({vendor} + '\' + {app} + '\' + {version})
 
 if ($PSCmdlet.ShouldProcess($content, 'Copy the package content')) {{
@@ -196,6 +200,10 @@ mod tests {
         assert!(s.contains("[string]$SiteCode = 'CON'"));
         assert!(s.contains("@('All DPs', 'Branch''s DPs')"));
         assert!(s.contains("-Publisher 'Igor Pavlov'"));
+        assert!(s.contains(
+            r"[string]$Detection = (Join-Path $Release ('Detection\' + 'Detect-7-Zip.ps1'))"
+        ));
+        assert!(s.contains("$source = $Content\r\n$detection = $Detection\r\n"));
         assert!(s.starts_with('\u{feff}'));
         if cfg!(windows) {
             let dir = tempfile::tempdir().unwrap();

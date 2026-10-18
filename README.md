@@ -205,7 +205,10 @@ registered company folder. Scripts are edited in Monaco, vendored under `ui\vend
 (version and hash in `VERSION` there), with completion from the PSADT catalog. With PowerShell
 Editor Services in place (`tools\Get-Pses.ps1`, pinned and hash-checked; the release build
 bundles it) the editor also gets full PowerShell completion, hover and PSScriptAnalyzer
-diagnostics.
+diagnostics. The build records the SHA-256 of every PSES file in the window's executable; the
+window starts PSES only when the folder matches that list exactly and its entry script carries
+Microsoft's signature, and keeps the files locked while PSES runs. Fetch PSES before building
+the window, or the list is empty and PSES is never started.
 
 **Steps.** The rail on the left groups the twelve steps and numbers them 01 to 12:
 

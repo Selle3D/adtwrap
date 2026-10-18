@@ -6,7 +6,15 @@
 //! project and company settings, refuses when the share's copy differs (its Authenticode
 //! signature block aside, which a signed build appends), and runs a copy from a folder only
 //! the current user can write. That copy keeps the signature, for AllSigned machines.
+//!
+//! The same goes for what the script hands on: the detection script (checked the same way)
+//! and `Release\PSADT`, whose files must match the SHA-256 list the build wrote to its
+//! manifest and, when the company signs its builds, carry valid signatures where they are
+//! PowerShell. Both are copied to the private folder as they are checked, and the script is
+//! given those copies, so nothing on the share is read after the check.
 
+use std::collections::HashMap;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 use adtwrap_core::ProjectDir;
@@ -50,14 +58,18 @@ pub fn intune_values(
     )
 }
 
-/// A checked copy of `Publish-SCCM.ps1`, ready to run as
-/// `powershell.exe -File <script> -Release <release>`. The private folder is removed when
-/// this is dropped, so keep it until the script has finished.
+/// A checked copy of `Publish-SCCM.ps1`, ready to run as `powershell.exe -File <script>
+/// -Release <release> -Content <content> -Detection <detection>`. The private folder is
+/// removed when this is dropped, so keep it until the script has finished.
 pub struct SccmScript {
     _dir: tempfile::TempDir,
     pub script: PathBuf,
     /// The package's `Release` folder on the share, for the script's `-Release`.
     pub release: PathBuf,
+    /// The checked copy of `Release\PSADT`, for `-Content`.
+    pub content: PathBuf,
+    /// The checked copy of the detection script, for `-Detection`.
+    pub detection: PathBuf,
 }
 
 /// Renders the script for the package in `project_dir`, checks it against the copy the
@@ -94,9 +106,8 @@ pub fn sccm_script_to_run(
     }
     // The script hands the detection script to Configuration Manager, which runs it as
     // SYSTEM on every client: it must be the one adtwrap generates too.
-    let detection = release
-        .join("Detection")
-        .join(crate::build::detect_script_name(&pd.project));
+    let detect_name = crate::build::detect_script_name(&pd.project);
+    let detection = release.join("Detection").join(&detect_name);
     let detect = std::fs::read_to_string(&detection).unwrap_or_default();
     if without_signature(&detect) != adtwrap_gen::detect::render(&pd.project, &env.generator) {
         return Err(Error::Other(format!(
@@ -111,11 +122,137 @@ pub fn sccm_script_to_run(
         .map_err(io(std::env::temp_dir()))?;
     let script = dir.path().join(SCCM_SCRIPT);
     std::fs::write(&script, &on_share).map_err(io(&script))?;
+    let private_detection = dir.path().join(&detect_name);
+    std::fs::write(&private_detection, &detect).map_err(io(&private_detection))?;
+    let content = dir.path().join("PSADT");
+    copy_checked(
+        &release.join("PSADT"),
+        &release
+            .join("Detection")
+            .join(adtwrap_workspace::index::MANIFEST),
+        &content,
+        crate::sign::enabled(company),
+    )?;
     Ok(SccmScript {
         _dir: dir,
         script,
         release,
+        content,
+        detection: private_detection,
     })
+}
+
+#[derive(serde::Deserialize)]
+struct BuiltFiles {
+    files: Vec<crate::build::ManifestFile>,
+}
+
+/// The manifest's way of naming a file, compared as Windows compares paths.
+fn manifest_key(rel: &str) -> String {
+    rel.replace('/', "\\").to_lowercase()
+}
+
+/// Copies `source` (`Release\PSADT`) to `dest`, file by file, checking each file's SHA-256
+/// against `manifest` from the bytes it copies, so the copy is exactly what was checked.
+/// The files must be those the build listed, no more and no fewer, and no links. With
+/// `signed`, every PowerShell file of the copy must carry a valid Authenticode signature.
+fn copy_checked(source: &Path, manifest: &Path, dest: &Path, signed: bool) -> Result<()> {
+    let again = |what: String| {
+        Error::Other(format!(
+            "{what}. Build the package again before publishing."
+        ))
+    };
+    let built: BuiltFiles = std::fs::read_to_string(manifest)
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .ok_or_else(|| again(format!("{} cannot be read", manifest.display())))?;
+    let mut expected = HashMap::new();
+    for f in built.files {
+        let Some(hash) = f.sha256 else {
+            return Err(again(format!(
+                "{} was written by an earlier adtwrap, without the files' SHA-256",
+                manifest.display()
+            )));
+        };
+        expected.insert(manifest_key(&f.path), hash.to_lowercase());
+    }
+    let mut copied = Vec::new();
+    for entry in walkdir::WalkDir::new(source) {
+        let entry = entry.map_err(|e| Error::Other(format!("{}: {e}", source.display())))?;
+        let path = entry.path();
+        if entry.path_is_symlink() {
+            return Err(again(format!("{} is a link", path.display())));
+        }
+        let rel = path.strip_prefix(source).unwrap_or(path);
+        let to = dest.join(rel);
+        if entry.file_type().is_dir() {
+            std::fs::create_dir_all(&to).map_err(io(&to))?;
+            continue;
+        }
+        let key = manifest_key(&rel.display().to_string());
+        let Some(want) = expected.remove(&key) else {
+            return Err(again(format!(
+                "{} is not one of the files the build wrote",
+                path.display()
+            )));
+        };
+        if copy_hashed(path, &to)? != want {
+            return Err(again(format!(
+                "{} was changed after the build",
+                path.display()
+            )));
+        }
+        copied.push(to);
+    }
+    if let Some(missing) = expected.keys().next() {
+        return Err(again(format!(
+            "{} is missing from {}",
+            missing,
+            source.display()
+        )));
+    }
+    if signed {
+        for f in copied.iter().filter(|f| is_powershell(f)) {
+            if !adtwrap_inspect::verify_signature(f).is_some_and(|s| s.valid) {
+                let rel = f.strip_prefix(dest).unwrap_or(f);
+                return Err(again(format!(
+                    "{} has no valid signature, though the company signs its builds",
+                    source.join(rel).display()
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn is_powershell(f: &Path) -> bool {
+    f.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+        ["ps1", "psm1", "psd1"]
+            .iter()
+            .any(|x| x.eq_ignore_ascii_case(e))
+    })
+}
+
+/// Copies `from` to `to` and returns the SHA-256 of the bytes copied.
+fn copy_hashed(from: &Path, to: &Path) -> Result<String> {
+    use sha2::{Digest, Sha256};
+    let mut src = std::fs::File::open(from).map_err(io(from))?;
+    let mut out = std::fs::File::create(to).map_err(io(to))?;
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 1 << 20];
+    loop {
+        let n = src.read(&mut buf).map_err(io(from))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+        out.write_all(&buf[..n]).map_err(io(to))?;
+    }
+    Ok(hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect())
 }
 
 /// `script` without the signature block `Set-AuthenticodeSignature` appends: the lines from
@@ -158,6 +295,31 @@ mod tests {
     use super::*;
     use crate::{NewRequest, new_package};
 
+    /// `Release\PSADT` with `files`, and a manifest that lists them as a build does.
+    fn write_built(release: &Path, files: &[(&str, &str)]) {
+        let psadt = release.join("PSADT");
+        let mut listed = Vec::new();
+        for (rel, text) in files {
+            let f = psadt.join(rel);
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(&f, text).unwrap();
+            listed.push(serde_json::json!({
+                "path": rel.replace('/', "\\"),
+                "size": text.len(),
+                "sha256": adtwrap_inspect::sha256_file(&f).unwrap(),
+            }));
+        }
+        let manifest = release
+            .join("Detection")
+            .join(adtwrap_workspace::index::MANIFEST);
+        std::fs::create_dir_all(manifest.parent().unwrap()).unwrap();
+        std::fs::write(
+            &manifest,
+            serde_json::json!({ "files": listed }).to_string(),
+        )
+        .unwrap();
+    }
+
     #[test]
     fn only_an_untouched_script_is_run_and_never_from_the_share() {
         let tmp = tempfile::tempdir().unwrap();
@@ -196,13 +358,77 @@ mod tests {
         let detect = adtwrap_gen::detect::render(&project, &env.generator);
         std::fs::create_dir_all(detection.parent().unwrap()).unwrap();
         std::fs::write(&detection, &detect).unwrap();
+        let err = sccm_script_to_run(&settings, &company, &made.project_dir, &env)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(err.contains("cannot be read"), "{err}");
+        let psadt_files = [
+            (
+                "Invoke-AppDeployToolkit.ps1",
+                "Write-Output 'ok'
+",
+            ),
+            ("Files/7z2409-x64.msi", "msi"),
+        ];
+        write_built(&release, &psadt_files);
         let run = sccm_script_to_run(&settings, &company, &made.project_dir, &env).unwrap();
         assert_eq!(run.release, release);
         assert!(!run.script.starts_with(&company.root));
         assert_eq!(std::fs::read_to_string(&run.script).unwrap(), text);
+        // The script gets checked copies of the detection script and Release\PSADT.
+        for f in [&run.detection, &run.content] {
+            assert!(
+                f.starts_with(run.script.parent().unwrap()),
+                "{}",
+                f.display()
+            );
+        }
+        assert_eq!(std::fs::read_to_string(&run.detection).unwrap(), detect);
+        assert_eq!(
+            std::fs::read_to_string(run.content.join("Files").join("7z2409-x64.msi")).unwrap(),
+            "msi"
+        );
         let private = run.script.clone();
         drop(run);
         assert!(!private.exists(), "the private copy is removed");
+
+        // Release\PSADT must be exactly as built.
+        let psadt = release.join("PSADT");
+        let refused = |why: &str| {
+            let err = sccm_script_to_run(&settings, &company, &made.project_dir, &env)
+                .err()
+                .unwrap()
+                .to_string();
+            assert!(err.contains(why), "{err}");
+        };
+        std::fs::write(psadt.join("Files").join("7z2409-x64.msi"), "evil").unwrap();
+        refused("was changed after the build");
+        write_built(&release, &psadt_files);
+        std::fs::write(psadt.join("Files").join("evil.dll"), "evil").unwrap();
+        refused("is not one of the files the build wrote");
+        std::fs::remove_file(psadt.join("Files").join("evil.dll")).unwrap();
+        std::fs::remove_file(psadt.join("Files").join("7z2409-x64.msi")).unwrap();
+        refused("is missing");
+        write_built(&release, &psadt_files);
+        let manifest = release
+            .join("Detection")
+            .join(adtwrap_workspace::index::MANIFEST);
+        let listed = std::fs::read_to_string(&manifest).unwrap();
+        std::fs::write(&manifest, listed.replace("\"sha256\"", "\"sha\"")).unwrap();
+        refused("earlier adtwrap");
+        write_built(&release, &psadt_files);
+        // A company that signs its builds: unsigned PowerShell is refused.
+        let mut signing = company.clone();
+        signing.config.signing.method = adtwrap_workspace::company::SigningMethod::Thumbprint;
+        let err = sccm_script_to_run(&settings, &signing, &made.project_dir, &env)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(
+            err.contains("Invoke-AppDeployToolkit.ps1 has no valid signature"),
+            "{err}"
+        );
 
         std::fs::write(
             &built,

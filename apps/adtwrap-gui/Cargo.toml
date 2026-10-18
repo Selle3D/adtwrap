@@ -23,3 +23,10 @@ strip = true
 
 [profile.release.package.adtwrap-ui]
 opt-level = "z"
+
+# PSES (about 300 MB) is hashed when the window is built and again before it starts it.
+[profile.dev.package.sha2]
+opt-level = 3
+
+[profile.release.package.sha2]
+opt-level = 3

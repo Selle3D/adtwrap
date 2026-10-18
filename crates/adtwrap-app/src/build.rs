@@ -68,10 +68,13 @@ struct Manifest<'a> {
     files: Vec<ManifestFile>,
 }
 
-#[derive(Serialize)]
-struct ManifestFile {
-    path: String,
-    size: u64,
+/// A file of `Release\PSADT`. Publishing checks the files against these before it copies them.
+#[derive(Serialize, serde::Deserialize)]
+pub(crate) struct ManifestFile {
+    pub path: String,
+    pub size: u64,
+    #[serde(default)]
+    pub sha256: Option<String>,
 }
 
 pub fn build(
@@ -257,7 +260,7 @@ pub fn build(
     }
     let warnings: Vec<String> = diags.iter().map(ToString::to_string).collect();
     let manifest = Manifest {
-        schema: 1,
+        schema: 2,
         generator: &env.generator,
         built: &env.date,
         built_at: &env.datetime,
@@ -279,7 +282,7 @@ pub fn build(
         detection: &project.detection,
         detection_script: &detect_name,
         warnings: warnings.clone(),
-        files: list_files(&release),
+        files: list_files(&release)?,
     };
     let manifest_path = detection_dir.join(adtwrap_workspace::index::MANIFEST);
     std::fs::write(
@@ -557,22 +560,25 @@ pub(crate) fn ws1_detect_script_name(project: &Project) -> String {
     )
 }
 
-fn list_files(root: &Path) -> Vec<ManifestFile> {
-    let mut out: Vec<ManifestFile> = walkdir::WalkDir::new(root)
+fn list_files(root: &Path) -> Result<Vec<ManifestFile>> {
+    let mut out = Vec::new();
+    for e in walkdir::WalkDir::new(root)
         .into_iter()
         .filter_map(std::result::Result::ok)
         .filter(|e| e.file_type().is_file())
-        .map(|e| ManifestFile {
+    {
+        out.push(ManifestFile {
             path: e
                 .path()
                 .strip_prefix(root)
                 .map(|p| p.display().to_string())
                 .unwrap_or_default(),
             size: e.metadata().map_or(0, |m| m.len()),
-        })
-        .collect();
+            sha256: Some(adtwrap_inspect::sha256_file(e.path()).map_err(io(e.path()))?),
+        });
+    }
     out.sort_by(|a, b| a.path.cmp(&b.path));
-    out
+    Ok(out)
 }
 
 /// The value a key ends up with: project `[config]`, else the company's defaults.

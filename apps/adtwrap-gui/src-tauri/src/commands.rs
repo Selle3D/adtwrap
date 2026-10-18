@@ -1333,7 +1333,11 @@ pub async fn publish_sccm(
     ])
     .arg(&run.script)
     .arg("-Release")
-    .arg(&run.release);
+    .arg(&run.release)
+    .arg("-Content")
+    .arg(&run.content)
+    .arg("-Detection")
+    .arg(&run.detection);
     if what_if {
         cmd.arg("-WhatIf");
     }

@@ -195,6 +195,14 @@ fn msi_to_release_to_next_version() {
         "every file and folder of Release\\PSADT"
     );
 
+    // Publishing takes the release as built: every file matches the manifest's SHA-256.
+    let run =
+        adtwrap_app::publish::sccm_script_to_run(&settings, &company, &made.project_dir, &env)
+            .unwrap();
+    assert!(run.content.join("Files").join("7z2409-x64.msi").is_file());
+    assert!(run.detection.ends_with("Detect-7-Zip.ps1"));
+    drop(run);
+
     let docs = made.project_dir.parent().unwrap().join("Documentation");
     let deploy = std::fs::read_to_string(docs.join("README-DEPLOY.md")).unwrap();
     assert!(

@@ -7,7 +7,9 @@
     Downloads the pinned PowerShellEditorServices release from GitHub, checks it against the
     SHA-256 below, and unpacks it to apps\adtwrap-gui\src-tauri\pses (not in git).
     tools\Build-Release.ps1 bundles that folder with the window. Without it the editor
-    still completes PSADT commands from the catalog.
+    still completes PSADT commands from the catalog. Run this before building the window:
+    its build.rs records the SHA-256 of every file here, and the window starts PSES only
+    from a folder that matches.
 #>
 [CmdletBinding()]
 param()
