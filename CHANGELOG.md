@@ -3,6 +3,15 @@
 All notable changes to adtwrap are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Changed
+
+- `Release\PSADT` leaves out what no client uses: the ADMX template (it belongs in the Group
+  Policy Central Store), the `New-ADTTemplate` frontends, the `.pdb` debug symbols in `lib`,
+  `!README.txt` and `PSGetModuleInfo.xml`. That is about 4 MB less per package.
+  `COPYING.Lesser`, the certificate and the culture folders stay.
+
 ## [0.2.0] - 2026-10-18
 
 ### Added

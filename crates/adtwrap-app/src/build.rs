@@ -127,7 +127,7 @@ pub fn build(
     if release.exists() {
         std::fs::remove_dir_all(&release).map_err(io(&release))?;
     }
-    copy_tree(&toolkit.dir, &release)?;
+    copy_toolkit(&toolkit.dir, &release)?;
 
     // 3. The company template, overlaid.
     let template_name = project
@@ -385,7 +385,46 @@ pub(crate) fn write_text(path: &Path, text: &str) -> Result<()> {
 }
 
 fn copy_tree(from: &Path, to: &Path) -> Result<()> {
-    for entry in walkdir::WalkDir::new(from).into_iter() {
+    copy_filtered(from, to, |_| false)
+}
+
+/// Copies the verified toolkit into `Release\PSADT`, leaving out what no client uses: the
+/// ADMX template (for Group Policy admins), the `New-ADTTemplate` frontends, debug symbols
+/// and the PowerShellGet bookkeeping. `COPYING.Lesser`, the certificate and the culture
+/// folders under `lib` stay.
+fn copy_toolkit(from: &Path, to: &Path) -> Result<()> {
+    copy_filtered(from, to, is_client_unused)
+}
+
+/// Whether `rel` (relative to the toolkit folder) is left out of `Release\PSADT`.
+pub(crate) fn is_client_unused(rel: &Path) -> bool {
+    let parts: Vec<String> = rel
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().to_ascii_lowercase())
+        .collect();
+    let [module, rest @ ..] = parts.as_slice() else {
+        return false;
+    };
+    if module != "psappdeploytoolkit" {
+        return false;
+    }
+    match rest {
+        // ADMX moves to opt\ADMX in 4.2.
+        [dir, ..] if dir == "admx" || dir == "frontend" => true,
+        [opt, dir, ..] if opt == "opt" && dir == "admx" => true,
+        [file] => file == "!readme.txt" || file == "psgetmoduleinfo.xml",
+        [lib, .., file] => lib == "lib" && file.ends_with(".pdb"),
+        [] => false,
+    }
+}
+
+fn copy_filtered(from: &Path, to: &Path, skip: impl Fn(&Path) -> bool) -> Result<()> {
+    let walk = walkdir::WalkDir::new(from).into_iter().filter_entry(|e| {
+        e.path()
+            .strip_prefix(from)
+            .map_or(true, |rel| rel.as_os_str().is_empty() || !skip(rel))
+    });
+    for entry in walk {
         let entry = entry.map_err(|e| Error::Other(e.to_string()))?;
         let rel = entry
             .path()
@@ -749,6 +788,52 @@ mod tests {
             read(r"PSAppDeployToolkit\PSAppDeployToolkit.psm1"),
             "module"
         );
+    }
+
+    #[test]
+    fn release_leaves_out_what_no_client_uses() {
+        let tmp = tempfile::tempdir().unwrap();
+        let kit = tmp.path().join("toolkit");
+        let dropped = [
+            r"PSAppDeployToolkit\ADMX\PSAppDeployToolkit.admx",
+            r"PSAppDeployToolkit\ADMX\en-US\PSAppDeployToolkit.adml",
+            r"PSAppDeployToolkit\opt\ADMX\PSAppDeployToolkit.admx",
+            r"PSAppDeployToolkit\Frontend\v3\Deploy-Application.exe",
+            r"PSAppDeployToolkit\Frontend\v4\Invoke-AppDeployToolkit.ps1",
+            r"PSAppDeployToolkit\lib\PSADT.pdb",
+            r"PSAppDeployToolkit\lib\PSADT.ClientServer.Client.PDB",
+            r"PSAppDeployToolkit\!README.txt",
+            r"PSAppDeployToolkit\PSGetModuleInfo.xml",
+        ];
+        let kept = [
+            "Invoke-AppDeployToolkit.exe",
+            "Invoke-AppDeployToolkit.ps1",
+            r"Config\config.psd1",
+            r"Strings\sv\strings.psd1",
+            r"PSAppDeployToolkit\PSAppDeployToolkit.psm1",
+            r"PSAppDeployToolkit\PSAppDeployToolkit.psd1",
+            r"PSAppDeployToolkit\PSAppDeployToolkit.cer",
+            r"PSAppDeployToolkit\COPYING.Lesser",
+            r"PSAppDeployToolkit\lib\PSADT.dll",
+            r"PSAppDeployToolkit\lib\sv-SE\iNKORE.UI.WPF.Modern.Controls.resources.dll",
+            // Only the module's own folders are pruned.
+            r"Files\ADMX\policy.admx",
+            r"SupportFiles\debug.pdb",
+        ];
+        for rel in dropped.iter().chain(&kept) {
+            write(&kit.join(rel), "x");
+        }
+        let release = tmp.path().join("release");
+        copy_toolkit(&kit, &release).unwrap();
+        for rel in dropped {
+            assert!(!release.join(rel).exists(), "{rel} was copied");
+        }
+        for rel in kept {
+            assert!(release.join(rel).is_file(), "{rel} is missing");
+        }
+        for dir in [r"PSAppDeployToolkit\ADMX", r"PSAppDeployToolkit\Frontend"] {
+            assert!(!release.join(dir).exists(), "{dir} was created");
+        }
     }
 
     #[test]
