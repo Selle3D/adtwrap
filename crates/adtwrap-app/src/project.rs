@@ -116,7 +116,7 @@ pub struct Preview {
     pub diagnostics: Vec<Diagnostic>,
     pub psadt_version: String,
     pub template: String,
-    /// The detection scripts, `config.psd1`, the strings file and `README-DEPLOY.md`, in
+    /// The detection scripts, the per-user stub, `config.psd1`, the strings file and `README-DEPLOY.md`, in
     /// that order. The data files need the toolkit and are left out without it.
     pub files: Vec<PreviewFile>,
 }
@@ -124,8 +124,8 @@ pub struct Preview {
 /// Another file a build writes, as it would write it.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct PreviewFile {
-    /// What the file is, whatever it is called: `detect`, `detect-ws1`, `config`,
-    /// `strings` or `readme`.
+    /// What the file is, whatever it is called: `detect`, `detect-ws1`, `per-user`,
+    /// `config`, `strings` or `readme`.
     pub role: &'static str,
     /// The file name, e.g. `Detect-7-Zip.ps1`.
     pub name: String,
@@ -204,6 +204,15 @@ pub fn preview(
             crate::build::ws1_detect_script_name(project),
             Style::ExitCode,
         ));
+    }
+    if project.per_user.is_active() {
+        let t = adtwrap_gen::per_user::render_tagged(project, &env.generator);
+        out.push(PreviewFile {
+            role: "per-user",
+            name: adtwrap_gen::per_user::stub_name(project),
+            text: t.text.trim_start_matches('\u{feff}').to_string(),
+            fields: t.fields,
+        });
     }
     // What the build would warn about while writing config.psd1 (a key the file does not
     // have, an accent that is no colour); nothing else reports these.
@@ -496,6 +505,27 @@ mod tests {
         let p = preview(&settings, Some(&company), &dir, &project, &env).unwrap();
         assert!(p.script.is_some());
         assert_eq!(roles(&p), ["detect", "config", "readme"]);
+        // The per-user stub comes after the detection scripts, with its fields.
+        let mut per_user = project.clone();
+        per_user
+            .per_user
+            .registry
+            .push(adtwrap_types::PerUserValue {
+                key: r"Software\7-Zip".into(),
+                name: "Theme".into(),
+                value: Some("Dark".into()),
+                ..Default::default()
+            });
+        let p = preview(&settings, Some(&company), &dir, &per_user, &env).unwrap();
+        assert_eq!(roles(&p), ["detect", "per-user", "config", "readme"]);
+        assert_eq!(p.files[1].name, "PerUser-Igor_Pavlov_7-Zip.ps1");
+        assert!(!p.files[1].text.starts_with('\u{feff}'));
+        assert_eq!(
+            line(&p.files[1], "per_user.registry[0].value"),
+            [
+                r"    Set-RegistryValue -Path 'HKCU:\Software\7-Zip' -Name 'Theme' -Type 'String' -Value 'Dark'"
+            ]
+        );
         // Without a company there are no templates to look in.
         let mut templated = project.clone();
         templated.template = Some("contoso".into());

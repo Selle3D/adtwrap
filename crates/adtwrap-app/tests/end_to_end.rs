@@ -225,6 +225,56 @@ fn msi_to_release_to_next_version() {
             .contains("{23170F69-40C1-2702-2409-000001000000}")
     );
 
+    // A value in each user's HKCU and a file in their AppData: the stub is in Files, the
+    // script registers it, and the deploy notes say how it reaches the users.
+    let mut project = adtwrap_core::ProjectDir::open(&made.project_dir)
+        .unwrap()
+        .project;
+    project.per_user.registry.push(adtwrap_types::PerUserValue {
+        key: r"Software\7-Zip\FM".into(),
+        name: "ShowDots".into(),
+        kind: adtwrap_types::RegistryType::DWord,
+        value: Some(1.into()),
+        ..Default::default()
+    });
+    project.per_user.files.push(adtwrap_types::PerUserFile {
+        source: "7zFM.ini".into(),
+        destination: "7-Zip".into(),
+        ..Default::default()
+    });
+    adtwrap_app::save_project(&made.project_dir, &project).unwrap();
+    let per_user_dir = made.project_dir.join("SupportFiles").join("PerUser");
+    std::fs::create_dir_all(&per_user_dir).unwrap();
+    std::fs::write(per_user_dir.join("7zFM.ini"), "[FM]\r\n").unwrap();
+    assert!(validate(&made.project_dir, "4.1.8").unwrap().is_empty());
+    build(
+        &settings,
+        &company,
+        &made.project_dir,
+        &opts,
+        &env,
+        &mut |_| {},
+    )
+    .unwrap();
+    let stub =
+        std::fs::read_to_string(psadt.join("Files").join("PerUser-Igor_Pavlov_7-Zip.ps1")).unwrap();
+    assert!(stub.starts_with('\u{feff}'));
+    assert!(stub.contains(
+        r"Set-RegistryValue -Path 'HKCU:\Software\7-Zip\FM' -Name 'ShowDots' -Type 'DWord' -Value 1"
+    ));
+    assert!(
+        psadt
+            .join("SupportFiles")
+            .join("PerUser")
+            .join("7zFM.ini")
+            .is_file()
+    );
+    let script = std::fs::read_to_string(psadt.join("Invoke-AppDeployToolkit.ps1")).unwrap();
+    assert!(script.contains("-Key 'Igor_Pavlov_7-Zip' -Description '7-Zip' -Version '24,9,0,1'"));
+    assert!(script.contains("Set-ADTActiveSetup -Key 'Igor_Pavlov_7-Zip' -PurgeActiveSetupKey"));
+    let deploy = std::fs::read_to_string(docs.join("README-DEPLOY.md")).unwrap();
+    assert!(deploy.contains("## Per-user settings"));
+
     std::fs::write(
         docs.join("NOTES.md"),
         "## Handover to next version\nCheck the file associations.\n",

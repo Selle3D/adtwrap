@@ -50,11 +50,16 @@ impl Editor {
         let (last, parents) = keys
             .split_last()
             .ok_or_else(|| self.err("empty key path"))?;
+        // A table made here goes after every table there is, not where the first table of
+        // the file is.
+        let mut next = last_position(self.doc.as_table()) + 1;
         let mut table = self.doc.as_table_mut();
         for key in parents {
             if !table.contains_key(key) {
                 let mut t = Table::new();
                 t.set_implicit(true);
+                t.set_position(Some(next));
+                next += 1;
                 table.insert(key, Item::Table(t));
             }
             table = table
@@ -71,6 +76,21 @@ impl Editor {
             }
             Some(v) => {
                 let path = self.path.clone();
+                // A list of tables, such as `per_user.registry`, as `[[per_user.registry]]`.
+                if let Some(mut aot) = to_tables(v) {
+                    // Where the list was, else after everything.
+                    let old: Vec<Option<isize>> = table
+                        .get(last)
+                        .and_then(Item::as_array_of_tables)
+                        .map(|a| a.iter().map(Table::position).collect())
+                        .unwrap_or_default();
+                    for (i, t) in aot.iter_mut().enumerate() {
+                        let at = old.get(i).or(old.last()).copied().flatten();
+                        t.set_position(Some(at.unwrap_or(next + i as isize)));
+                    }
+                    table.insert(last, Item::ArrayOfTables(aot));
+                    return Ok(());
+                }
                 let value = to_value(v).map_err(|message| Error::Edit { path, message })?;
                 match table.get_mut(last).and_then(Item::as_value_mut) {
                     // Keep the comment and spacing around an existing value.
@@ -105,6 +125,7 @@ impl Editor {
             message: format!("no {array}[{index}]"),
         })?;
         *table.decor_mut() = old.decor().clone();
+        table.set_position(old.position());
         *old = table;
         Ok(())
     }
@@ -195,6 +216,48 @@ fn to_value<T: Serialize>(v: &T) -> std::result::Result<Value, String> {
     }
 }
 
+/// The highest position of a table header in `table` and below it; -1 with none.
+fn last_position(table: &Table) -> isize {
+    let mut last = table.position().unwrap_or(-1);
+    for (_, item) in table.iter() {
+        match item {
+            Item::Table(t) => last = last.max(last_position(t)),
+            Item::ArrayOfTables(a) => {
+                for t in a.iter() {
+                    last = last.max(last_position(t));
+                }
+            }
+            _ => {}
+        }
+    }
+    last
+}
+
+/// `v` as an array of tables, when TOML writes it as one.
+fn to_tables<T: Serialize>(v: &T) -> Option<ArrayOfTables> {
+    #[derive(Serialize)]
+    struct Wrap<'a, T: Serialize> {
+        v: &'a T,
+    }
+    let text = toml::to_string(&Wrap { v }).ok()?;
+    let doc = text.parse::<DocumentMut>().ok()?;
+    let Some(Item::ArrayOfTables(aot)) = doc.get("v") else {
+        return None;
+    };
+    let mut out = ArrayOfTables::new();
+    for t in aot.iter() {
+        let mut t = t.clone();
+        t.decor_mut().clear();
+        for (_, item) in t.iter_mut() {
+            if let Item::Table(sub) = item {
+                sub.set_dotted(true);
+            }
+        }
+        out.push(t);
+    }
+    Some(out)
+}
+
 fn to_table<T: Serialize>(item: &T) -> std::result::Result<Table, String> {
     let text = toml::to_string(item).map_err(|e| e.to_string())?;
     let doc = text.parse::<DocumentMut>().map_err(|e| e.to_string())?;
@@ -249,6 +312,47 @@ FilePath = "7z.msi"
     }
 
     #[test]
+    fn lists_of_tables_are_written_as_tables() {
+        let mut e = ed();
+        let values = vec![adtwrap_types::PerUserValue {
+            key: r"Software\7-Zip".into(),
+            name: "Theme".into(),
+            value: Some("Dark".into()),
+            ..Default::default()
+        }];
+        e.set(&["per_user", "registry"], Some(&values)).unwrap();
+        e.set(&["per_user", "cleanup_on_uninstall"], Some(&false))
+            .unwrap();
+        let (text, p) = e.finish().unwrap();
+        assert!(text.contains("[[per_user.registry]]"), "{text}");
+        // After what the file had, with its parent table before it.
+        let at = |s: &str| text.find(s).unwrap_or_else(|| panic!("{s} in {text}"));
+        assert!(at("[app]") < at("[per_user]"), "{text}");
+        assert!(at("[per_user]") < at("[[per_user.registry]]"), "{text}");
+        // A table added later goes after them, and a list rewritten stays where it was.
+        e.set(&["per_user", "installer", "file"], Some(&"UserSetup.exe"))
+            .unwrap();
+        e.set(&["per_user", "registry"], Some(&values)).unwrap();
+        let (text, _) = e.finish().unwrap();
+        let at = |s: &str| text.find(s).unwrap_or_else(|| panic!("{s} in {text}"));
+        assert!(
+            at("[[per_user.registry]]") < at("[per_user.installer]"),
+            "{text}"
+        );
+        assert!(at("[app]") < at("[[per_user.registry]]"), "{text}");
+        assert_eq!(p.per_user.registry, values);
+        assert!(!p.per_user.cleanup_on_uninstall);
+        // And back to none.
+        e.set(
+            &["per_user", "registry"],
+            Some(&Vec::<adtwrap_types::PerUserValue>::new()),
+        )
+        .unwrap();
+        let (_, p) = e.finish().unwrap();
+        assert!(p.per_user.registry.is_empty());
+    }
+
+    #[test]
     fn set_creates_nested_tables_and_none_removes() {
         let mut e = ed();
         e.set(&["config", "Toolkit", "CompanyName"], Some(&"Contoso"))
@@ -291,6 +395,10 @@ FilePath = "7z.msi"
             "comment above the entry survives:\n{text}"
         );
         assert_eq!(p.install[0].params["FilePath"].as_str(), Some("8z.msi"));
+        // Both entries stay below the tables before them.
+        let first = text.find("[[install]]").unwrap();
+        assert!(text.find("[app]").unwrap() < first, "{text}");
+        assert!(text[first..].contains("Licence"), "{text}");
 
         e.reorder("install", 1, 0).unwrap();
         assert_eq!(

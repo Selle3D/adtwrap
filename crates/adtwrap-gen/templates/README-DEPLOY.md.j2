@@ -17,6 +17,18 @@ The package installs for the signed-in user, in that user's context: deploy it a
 {% else %}
 The package installs for the machine and runs as SYSTEM.
 {% endif %}
+{% if per_user %}
+## Per-user settings
+
+{% if per_user.installer %}The application installs per user: the package runs as SYSTEM and Active Setup runs `{{ per_user.installer }}` once for every user, in that user's own profile and without administrator rights. Deploy it to devices, not users (Intune install behaviour System, Configuration Manager Install for system).{% else %}Each user also gets settings in their own profile ({% if per_user.registry %}{{ per_user.registry }} registry value(s) under HKCU{% endif %}{% if per_user.registry and per_user.files %} and {% endif %}{% if per_user.files %}{{ per_user.files }} file(s){% endif %}), which a deployment running as SYSTEM cannot write as the user.{% endif %}
+
+- The install copies `{{ per_user.stub }}` and what it needs to `%ProgramFiles%\adtwrap\PerUser\{{ per_user.key }}` and registers Active Setup key `{{ per_user.key }}`, version `{{ per_user.version }}`, under `HKLM\SOFTWARE\Microsoft\Active Setup\Installed Components`.
+- The signed-in user gets it during the install. Every other user gets it at their next logon, once; a new version or revision of the package runs it again for everyone. A rebuild that changes the per-user settings needs a new revision, or users who already had them keep the old ones.
+- Each run is logged to `%TEMP%\adtwrap-PerUser-{{ per_user.key }}.log` and leaves a receipt in `%LOCALAPPDATA%\adtwrap\PerUser\{{ per_user.key }}.json`.
+{% if per_user.cleanup %}- After the machine uninstall, the key goes and `{{ per_user.key }}_Cleanup` is registered. It removes what the receipt lists{% if per_user.installer %} and runs the application's own per-user uninstaller{% endif %} at each user's next logon, the signed-in user's too; a newer version installed before then removes it, so nothing is cleaned away.
+{% else %}- Uninstall removes the key; what it put in the users' profiles stays.
+{% endif %}- Where AppLocker or App Control allows scripts only from Program Files and Windows, the stub runs; elsewhere it may run in Constrained Language mode, which it supports. When scripts must be signed, sign the package.
+{% endif %}
 
 ## Return codes
 

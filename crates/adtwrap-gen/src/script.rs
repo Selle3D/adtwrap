@@ -373,6 +373,10 @@ fn deployment_function(kind: DeploymentKind, p: &Project, catalog: &Catalog) -> 
                 out.extend(upgrade(&p.upgrade));
             }
         }
+        // After the machine uninstall succeeded: a failed one leaves every profile alone.
+        if phase == Phase::Post && kind == DeploymentKind::Uninstall && p.per_user.is_active() {
+            out.extend(per_user(crate::per_user::uninstall_lines(p)));
+        }
         for (i, action) in p
             .actions(kind)
             .iter()
@@ -385,10 +389,24 @@ fn deployment_function(kind: DeploymentKind, p: &Project, catalog: &Catalog) -> 
             out.extend(render_action(&id, action, catalog));
         }
         if phase == Phase::Post && kind == DeploymentKind::Install {
+            if p.per_user.is_active() {
+                out.extend(per_user(crate::per_user::install_lines(p)));
+            }
             out.extend(post_behaviour(&p.behaviour));
         }
     }
     out.push(line("}"));
+    out
+}
+
+/// The Active Setup lines of [`crate::per_user`], under a blank line.
+fn per_user(lines: Vec<(String, Vec<String>)>) -> Vec<Line> {
+    let mut out = vec![tagged("per_user", String::new()).fields(["per_user"])];
+    out.extend(
+        lines
+            .into_iter()
+            .map(|(l, keys)| tagged("per_user", indent(&l, 4)).fields(keys)),
+    );
     out
 }
 
@@ -920,6 +938,60 @@ mod tests {
         p
     }
 
+    /// [`rich`] with a registry value and a file for each user.
+    fn with_per_user() -> Project {
+        let mut p = rich();
+        p.per_user.registry.push(adtwrap_types::PerUserValue {
+            key: r"Software\7-Zip\FM".into(),
+            name: "ShowDots".into(),
+            kind: adtwrap_types::RegistryType::DWord,
+            value: Some(1.into()),
+            ..Default::default()
+        });
+        p.per_user.files.push(adtwrap_types::PerUserFile {
+            source: "7zFM.ini".into(),
+            ..Default::default()
+        });
+        p
+    }
+
+    #[test]
+    fn per_user_settings_go_through_active_setup() {
+        let out = render_project(&with_per_user());
+        let lines: Vec<&str> = out.text.lines().collect();
+        let at = |text: &str| {
+            lines
+                .iter()
+                .position(|l| l.trim() == text)
+                .unwrap_or_else(|| panic!("{text}\n{}", out.text))
+        };
+        let register = at(
+            r#"Set-ADTActiveSetup -StubExePath "$adtPerUser\PerUser-Igor_Pavlov_7-Zip.ps1" -Arguments '-Mode Install' -Key 'Igor_Pavlov_7-Zip' -Description '7-Zip' -Version '24,9,0,1' -ExecutionPolicy 'Bypass'"#,
+        );
+        let post = at("## MARK: Post-Install");
+        let pre_uninstall = at("## MARK: Pre-Uninstall");
+        assert!(post < register && register < pre_uninstall);
+        let purge = at("Set-ADTActiveSetup -Key 'Igor_Pavlov_7-Zip' -PurgeActiveSetupKey");
+        let cleanup = lines
+            .iter()
+            .position(|l| {
+                l.contains("-Key 'Igor_Pavlov_7-Zip_Cleanup'") && l.contains("-Mode Cleanup")
+            })
+            .unwrap();
+        // After the machine uninstall, so a failed one leaves the profiles alone.
+        let post_uninstall = at("## MARK: Post-Uninstallation");
+        assert!(pre_uninstall < at("## MARK: Uninstall"));
+        assert!(post_uninstall < purge && purge < cleanup && cleanup < at("## MARK: Pre-Repair"));
+        assert!(out.spans.iter().any(|s| s.id == "per_user"));
+        // Without anything for each user, nothing of it is written.
+        let plain = render_project(&rich());
+        assert!(!plain.text.contains("ActiveSetup"));
+        let Some(parsed) = crate::ps::parsed::parse(&out.text) else {
+            return;
+        };
+        assert_eq!(parsed.errors, Vec::<String>::new());
+    }
+
     /// The lines of every span of `key`, one list per span.
     fn spans_of(out: &Script, key: &str) -> Vec<Vec<String>> {
         let lines: Vec<&str> = out.text.lines().collect();
@@ -1251,6 +1323,20 @@ exit 0"
                     }
                 })
             }),
+            ("per_user", |p| p.per_user = Default::default()),
+            ("per_user.key", |p| p.per_user.key = "Contoso".into()),
+            ("per_user.cleanup_on_uninstall", |p| {
+                p.per_user.cleanup_on_uninstall = !p.per_user.cleanup_on_uninstall
+            }),
+            ("per_user.files", |p| p.per_user.files.clear()),
+            ("per_user.installer", |p| {
+                if p.per_user.is_active() {
+                    p.per_user.installer = Some(adtwrap_types::PerUserInstaller {
+                        file: "UserSetup.exe".into(),
+                        ..Default::default()
+                    });
+                }
+            }),
         ];
         // The same edits over packages that take other branches of the generator.
         let mut bases = vec![rich()];
@@ -1267,6 +1353,7 @@ exit 0"
         p.uninstall[0].condition = Some("Test-Path 'u'".into());
         p.uninstall[0].continue_on_error = true;
         bases.push(p);
+        bases.push(with_per_user());
 
         let mut changes = vec![false; edits.len()];
         for base in &bases {

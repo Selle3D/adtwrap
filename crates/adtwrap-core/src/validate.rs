@@ -7,7 +7,7 @@ use adtwrap_catalog::validate_action;
 use adtwrap_types::relpath::{plain_name_problem, relative_path_problem};
 use adtwrap_types::{
     ApplicationType, Catalog, DeploymentKind, DetectionRule, Diagnostic, FileCheck, InstallAs,
-    ParamValue, Project, UpgradeRule,
+    ParamValue, PerUser, Project, UpgradeRule,
 };
 
 /// Parameters whose value names a file the package should carry.
@@ -63,13 +63,17 @@ pub fn validate(
         ));
     }
 
-    if project.install.iter().all(|a| !a.enabled) {
+    // An installer that only installs per user may be all the package runs.
+    let per_user_installer = project.per_user.is_active() && project.per_user.installer.is_some();
+    if project.install.iter().all(|a| !a.enabled) && !per_user_installer {
         out.push(Diagnostic::error(
             "install",
             "there are no enabled install steps",
         ));
     }
-    if project.uninstall.iter().all(|a| !a.enabled) {
+    if project.uninstall.iter().all(|a| !a.enabled)
+        && !(per_user_installer && project.per_user.cleanup_on_uninstall)
+    {
         out.push(Diagnostic::warning(
             "uninstall",
             "there are no enabled uninstall steps",
@@ -109,7 +113,163 @@ pub fn validate(
 
     validate_detection(project, &mut out);
     validate_upgrade(project, &mut out);
+    validate_per_user(project, package_files, &mut out);
     out
+}
+
+/// Commands that already write into every user's profile.
+const ALL_USERS_COMMANDS: &[&str] = &[
+    "Invoke-ADTAllUsersRegistryAction",
+    "Copy-ADTFileToUserProfiles",
+];
+
+fn validate_per_user(project: &Project, package_files: &[String], out: &mut Vec<Diagnostic>) {
+    let pu = &project.per_user;
+    if !pu.is_active() {
+        return;
+    }
+    let has = |name: &str| package_files.iter().any(|f| f.eq_ignore_ascii_case(name));
+    if project.deployment.install_as == InstallAs::User {
+        out.push(Diagnostic::error(
+            "per_user",
+            "Active Setup is written to HKLM, which a package running as the user cannot do; set Install for to the machine or every user, or make these settings ordinary install steps",
+        ));
+    } else if !project.deployment.require_admin {
+        out.push(Diagnostic::warning(
+            "deployment.require_admin",
+            "the per-user part registers Active Setup in HKLM and copies to Program Files, which needs administrator rights; turn Require administrator on",
+        ));
+    }
+    if PerUser::active_setup_version(&project.app).is_none() {
+        out.push(Diagnostic::error(
+            "app.version",
+            "the per-user part needs a version of up to four numbers and a numeric revision, for Active Setup to compare",
+        ));
+    } else if project
+        .app
+        .revision
+        .trim()
+        .parse::<u32>()
+        .is_ok_and(|r| r > 99)
+    {
+        out.push(Diagnostic::warning(
+            "app.revision",
+            "Active Setup takes a revision up to 99; a higher one can look older than an earlier build",
+        ));
+    }
+    if !pu.key.trim().is_empty() && pu.key_for(&project.app) != pu.key.trim() {
+        out.push(Diagnostic::error(
+            "per_user.key",
+            "the Active Setup key may only have letters, digits, dots, dashes and underscores",
+        ));
+    }
+    for (i, v) in pu.registry.iter().enumerate() {
+        let at = format!("per_user.registry[{i}]");
+        match v.hkcu_key() {
+            None => out.push(Diagnostic::error(
+                format!("{at}.key"),
+                format!(
+                    "`{}` is not under HKCU; machine-wide values belong in the install steps",
+                    v.key
+                ),
+            )),
+            Some(k) if k.is_empty() => {
+                out.push(Diagnostic::error(format!("{at}.key"), "the key is empty"))
+            }
+            Some(_) => {}
+        }
+        if let Some(why) = v.value_problem() {
+            out.push(Diagnostic::error(format!("{at}.value"), why));
+        }
+    }
+    for (i, f) in pu.files.iter().enumerate() {
+        let at = format!("per_user.files[{i}]");
+        let source = f.source.trim().replace('/', "\\");
+        match relative_path_problem(&source) {
+            Some(why) => out.push(Diagnostic::error(
+                format!("{at}.source"),
+                format!("`{}` {why}", f.source),
+            )),
+            None if source.is_empty() => out.push(Diagnostic::error(
+                format!("{at}.source"),
+                "name a file in SupportFiles\\PerUser",
+            )),
+            None if !has(&format!("PerUser\\{source}")) => out.push(Diagnostic::error(
+                format!("{at}.source"),
+                format!("`{source}` is not in SupportFiles\\PerUser"),
+            )),
+            None => {}
+        }
+        let destination = f.destination.trim();
+        if !destination.is_empty()
+            && let Some(why) = relative_path_problem(destination)
+        {
+            out.push(Diagnostic::error(
+                format!("{at}.destination"),
+                format!("`{destination}` {why}; it is a folder under the profile folder"),
+            ));
+        }
+    }
+    if let Some(inst) = &pu.installer {
+        let file = inst.file.trim();
+        if file.is_empty() {
+            out.push(Diagnostic::error(
+                "per_user.installer.file",
+                "name the installer in Files",
+            ));
+        } else if let Some(why) = relative_path_problem(file) {
+            out.push(Diagnostic::error(
+                "per_user.installer.file",
+                format!("`{file}` {why}"),
+            ));
+        } else if !has(file) {
+            out.push(Diagnostic::error(
+                "per_user.installer.file",
+                format!("`{file}` is not in Files"),
+            ));
+        }
+        if inst.success_exit_codes.is_empty() {
+            out.push(Diagnostic::warning(
+                "per_user.installer.success_exit_codes",
+                "with no success codes every run of the installer counts as failed",
+            ));
+        }
+        // Nothing waits for these with a time limit: a dialog would hold the install and
+        // the user's logon until someone answers it.
+        if inst.arguments.trim().is_empty() {
+            out.push(Diagnostic::warning(
+                "per_user.installer.arguments",
+                "the installer runs without arguments and may wait for input at every user's logon; add its silent switches",
+            ));
+        }
+        if pu.cleanup_on_uninstall && inst.uninstall_arguments.trim().is_empty() {
+            out.push(Diagnostic::warning(
+                "per_user.installer.uninstall_arguments",
+                "the cleanup runs the application's uninstaller without arguments (an MSI gets /qn); add its silent switches, unless it registers a quiet uninstall command",
+            ));
+        }
+    }
+    for kind in DeploymentKind::ALL {
+        for (i, action) in project.actions(kind).iter().enumerate() {
+            let text = action.command.iter().chain(&action.script);
+            if action.enabled
+                && text
+                    .flat_map(|t| ALL_USERS_COMMANDS.iter().filter(move |c| contains_ci(t, c)))
+                    .next()
+                    .is_some()
+            {
+                out.push(Diagnostic::warning(
+                    format!("{}[{i}]", kind.key()),
+                    "this step writes into every user's profile, and the per-user part does too; keep the settings in one place",
+                ));
+            }
+        }
+    }
+}
+
+fn contains_ci(text: &str, needle: &str) -> bool {
+    text.to_ascii_lowercase()
+        .contains(&needle.to_ascii_lowercase())
 }
 
 /// The plain relative file names in a parameter value. Paths with variables, drive
@@ -373,6 +533,91 @@ mod tests {
                 .iter()
                 .any(|d| d.is_error() && d.location == "install")
         );
+    }
+
+    #[test]
+    fn per_user_part_is_checked() {
+        use adtwrap_types::{PerUserFile, PerUserInstaller, PerUserValue, RegistryType};
+        let mut p = project();
+        p.per_user.registry.push(PerUserValue {
+            key: r"Software\7-Zip".into(),
+            name: "Theme".into(),
+            value: Some("Dark".into()),
+            ..Default::default()
+        });
+        p.per_user.files.push(PerUserFile {
+            source: "7zFM.ini".into(),
+            ..Default::default()
+        });
+        let files = ["7z.msi", r"PerUser\7zFM.ini"];
+        assert_eq!(run(&p, &files), vec![]);
+
+        // Each finding where it belongs.
+        let at = |p: &Project, files: &[&str], loc: &str| -> Vec<Diagnostic> {
+            run(p, files)
+                .into_iter()
+                .filter(|d| d.location == loc)
+                .collect()
+        };
+        assert!(at(&p, &["7z.msi"], "per_user.files[0].source")[0].is_error());
+
+        let mut q = p.clone();
+        q.deployment.install_as = InstallAs::User;
+        q.deployment.require_admin = false;
+        assert!(at(&q, &files, "per_user")[0].is_error());
+
+        let mut q = p.clone();
+        q.deployment.require_admin = false;
+        assert!(!at(&q, &files, "deployment.require_admin")[0].is_error());
+
+        let mut q = p.clone();
+        q.app.version = "24.09b".into();
+        assert!(at(&q, &files, "app.version")[0].is_error());
+
+        let mut q = p.clone();
+        q.per_user.key = "Contoso App".into();
+        assert!(at(&q, &files, "per_user.key")[0].is_error());
+
+        let mut q = p.clone();
+        q.per_user.registry[0].key = r"HKLM\Software\7-Zip".into();
+        q.per_user.registry.push(PerUserValue {
+            key: r"Software\7-Zip".into(),
+            kind: RegistryType::DWord,
+            value: Some((-1).into()),
+            ..Default::default()
+        });
+        assert!(at(&q, &files, "per_user.registry[0].key")[0].is_error());
+        assert!(at(&q, &files, "per_user.registry[1].value")[0].is_error());
+
+        let mut q = p.clone();
+        q.per_user.files[0].destination = r"..\..\Windows".into();
+        assert!(at(&q, &files, "per_user.files[0].destination")[0].is_error());
+
+        let mut q = p.clone();
+        q.per_user.installer = Some(PerUserInstaller {
+            file: "UserSetup.exe".into(),
+            ..Default::default()
+        });
+        assert!(at(&q, &files, "per_user.installer.file")[0].is_error());
+        // The installer can be all the package runs.
+        q.install.clear();
+        q.uninstall.clear();
+        let d = run(&q, &["UserSetup.exe", r"PerUser\7zFM.ini"]);
+        assert!(
+            d.iter().all(|d| d.location == "detection" || !d.is_error()),
+            "{d:?}"
+        );
+        assert!(
+            d.iter()
+                .all(|d| d.location != "install" && d.location != "uninstall")
+        );
+
+        let mut q = p.clone();
+        q.install.push(Action {
+            script: Some("Invoke-ADTAllUsersRegistryAction -ScriptBlock { }".into()),
+            ..Action::default()
+        });
+        assert!(!at(&q, &files, "install[1]")[0].is_error());
     }
 
     #[test]

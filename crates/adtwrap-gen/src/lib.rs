@@ -6,6 +6,7 @@
 pub mod commands;
 pub mod detect;
 pub mod docs;
+pub mod per_user;
 pub mod ps;
 pub mod psd1;
 pub mod reg;

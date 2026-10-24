@@ -1,7 +1,10 @@
 //! `.reg` files to PSADT: an exported registry file becomes `Set-ADTRegistryKey` and
-//! `Remove-ADTRegistryKey` calls. Keys under HKEY_CURRENT_USER are applied to every user
-//! profile through `Invoke-ADTAllUsersRegistryAction`, which is what a deployment running as
-//! SYSTEM needs.
+//! `Remove-ADTRegistryKey` calls. Keys under HKEY_CURRENT_USER go where the package can
+//! reach them ([`UserKeys`]): plain HKCU calls in a package that runs as the user; for one
+//! running as SYSTEM, the per-user part (Active Setup) or every profile through
+//! `Invoke-ADTAllUsersRegistryAction`.
+
+use adtwrap_types::{ParamValue, PerUserValue, RegistryType};
 
 use crate::ps::quote;
 
@@ -56,22 +59,121 @@ pub fn decode(bytes: &[u8]) -> String {
     }
 }
 
-/// The PowerShell for a `.reg` file's contents.
+/// What becomes of the keys under HKEY_CURRENT_USER.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UserKeys {
+    /// Every profile on the machine through `Invoke-ADTAllUsersRegistryAction`, for a
+    /// package running as SYSTEM.
+    AllUsers,
+    /// Plain HKCU calls, for a package that runs as the signed-in user.
+    CurrentUser,
+    /// Values for the package's per-user part, which Active Setup writes as each user.
+    PerUser,
+}
+
+/// A `.reg` file's contents as PowerShell, and with [`UserKeys::PerUser`] its HKCU part as
+/// per-user values.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Converted {
+    pub script: String,
+    pub per_user: Vec<PerUserValue>,
+}
+
+/// The PowerShell for a `.reg` file's contents, HKCU applied to every user.
 pub fn to_powershell(text: &str) -> Result<String, RegError> {
+    convert(text, UserKeys::AllUsers).map(|c| c.script)
+}
+
+pub fn convert(text: &str, user_keys: UserKeys) -> Result<Converted, RegError> {
     let ops = parse(text)?;
     let (user, machine): (Vec<&Op>, Vec<&Op>) = ops.iter().partition(|op| is_user(key_of(op)));
     let mut out = Vec::new();
     for op in machine {
         out.push(render(op, false));
     }
-    if !user.is_empty() {
-        out.push("Invoke-ADTAllUsersRegistryAction -ScriptBlock {".to_string());
-        for op in user {
-            out.push(format!("    {}", render(op, true)));
+    let mut per_user = Vec::new();
+    match user_keys {
+        _ if user.is_empty() => {}
+        UserKeys::AllUsers => {
+            out.push("Invoke-ADTAllUsersRegistryAction -ScriptBlock {".to_string());
+            for op in user {
+                out.push(format!("    {}", render(op, true)));
+            }
+            out.push("}".to_string());
         }
-        out.push("}".to_string());
+        UserKeys::CurrentUser => out.extend(user.into_iter().map(|op| render(op, false))),
+        UserKeys::PerUser => per_user = user.into_iter().map(per_user_value).collect(),
     }
-    Ok(out.join("\n"))
+    Ok(Converted {
+        script: out.join("\n"),
+        per_user,
+    })
+}
+
+/// An HKCU operation as a per-user value; the key loses its hive.
+fn per_user_value(op: &Op) -> PerUserValue {
+    let key = |k: &str| {
+        let short = short(k);
+        short
+            .strip_prefix("HKCU")
+            .unwrap_or(&short)
+            .trim_start_matches('\\')
+            .to_string()
+    };
+    match op {
+        Op::DeleteKey { key: k } => PerUserValue {
+            key: key(k),
+            delete: true,
+            ..Default::default()
+        },
+        Op::CreateKey { key: k } => PerUserValue {
+            key: key(k),
+            kind: RegistryType::Key,
+            ..Default::default()
+        },
+        Op::DeleteValue { key: k, name } => PerUserValue {
+            key: key(k),
+            // An empty name with delete would remove the whole key.
+            name: value_name(name).to_string(),
+            delete: true,
+            ..Default::default()
+        },
+        Op::Set {
+            key: k,
+            name,
+            value,
+        } => {
+            let (kind, value) = match value {
+                Value::String(s) => (RegistryType::String, ParamValue::String(s.clone())),
+                Value::ExpandString(s) => {
+                    (RegistryType::ExpandString, ParamValue::String(s.clone()))
+                }
+                Value::MultiString(list) => (
+                    RegistryType::MultiString,
+                    ParamValue::Array(list.iter().map(|s| s.as_str().into()).collect()),
+                ),
+                Value::DWord(n) => (RegistryType::DWord, ParamValue::Int(i64::from(*n))),
+                // A QWord above i64 keeps its bits.
+                Value::QWord(n) => (RegistryType::QWord, ParamValue::Int(*n as i64)),
+                Value::Binary(b) => (
+                    RegistryType::Binary,
+                    ParamValue::String(
+                        b.iter()
+                            .map(|x| format!("{x:02x}"))
+                            .collect::<Vec<_>>()
+                            .join(","),
+                    ),
+                ),
+            };
+            PerUserValue {
+                key: key(k),
+                name: name.clone(),
+                kind,
+                value: Some(value),
+                delete: false,
+            }
+        }
+    }
 }
 
 fn key_of(op: &Op) -> &str {
@@ -385,6 +487,42 @@ mod tests {
         ));
         assert!(ps.contains("Invoke-ADTAllUsersRegistryAction -ScriptBlock {"));
         assert!(ps.contains(r"    Set-ADTRegistryKey -LiteralPath 'HKCU\Software\Contoso\App' -Name 'Theme' -Type String -Value 'dark' -SID $_.SID"));
+    }
+
+    #[test]
+    fn user_keys_go_where_the_package_reaches_them() {
+        let user = convert(SAMPLE, UserKeys::CurrentUser).unwrap();
+        assert!(!user.script.contains("Invoke-ADTAllUsersRegistryAction"));
+        assert!(!user.script.contains("-SID"));
+        assert!(user.script.lines().any(|l| l
+            == r"Set-ADTRegistryKey -LiteralPath 'HKCU\Software\Contoso\App' -Name 'Theme' -Type String -Value 'dark'"));
+        assert!(user.per_user.is_empty());
+
+        let machine = convert(SAMPLE, UserKeys::PerUser).unwrap();
+        assert!(!machine.script.contains("HKCU"));
+        assert!(machine.script.contains(r"'HKLM\SOFTWARE\Contoso\App'"));
+        assert_eq!(
+            machine.per_user,
+            vec![PerUserValue {
+                key: r"Software\Contoso\App".into(),
+                name: "Theme".into(),
+                kind: RegistryType::String,
+                value: Some("dark".into()),
+                delete: false,
+            }]
+        );
+
+        let more = convert(
+            "REGEDIT4\n\n[-HKEY_CURRENT_USER\\Software\\Old]\n\n[HKEY_CURRENT_USER\\Software\\New]\n\"Old\"=-\n\"Count\"=dword:ffffffff\n\"Blob\"=hex:de,ad\n",
+            UserKeys::PerUser,
+        )
+        .unwrap();
+        let v = &more.per_user;
+        assert!(v[0].delete && v[0].name.is_empty() && v[0].key == r"Software\Old");
+        assert!(v[1].delete && v[1].name == "Old");
+        assert_eq!(v[2].value, Some(ParamValue::Int(0xffff_ffff)));
+        assert_eq!(v[3].value, Some("de,ad".into()));
+        assert_eq!(v[3].kind, RegistryType::Binary);
     }
 
     #[test]

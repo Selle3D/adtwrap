@@ -186,6 +186,18 @@ pub fn build(
     }
     let n_files = pd.package_files().len();
     log(&format!("copied {n_files} file(s) from the project"));
+    // 6a. The per-user stub, in Files where Set-ADTActiveSetup looks for it; signed with
+    // the rest of Release\PSADT.
+    if project.per_user.is_active() {
+        let name = adtwrap_gen::per_user::stub_name(project);
+        let files = release.join("Files");
+        std::fs::create_dir_all(&files).map_err(io(&files))?;
+        write_text(
+            &files.join(&name),
+            &adtwrap_gen::per_user::render(project, &env.generator),
+        )?;
+        log(&format!("wrote Files\\{name}"));
+    }
 
     // 7. Detection and manifest.
     let package_name = adtwrap_gen::package_name(&settings.package_pattern, &project.app);

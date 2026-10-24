@@ -43,6 +43,9 @@ pub struct Project {
     /// Earlier versions removed before the install steps run.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub upgrade: Vec<UpgradeRule>,
+    /// Settings and an installer for each user, applied through Active Setup.
+    #[serde(default, skip_serializing_if = "PerUser::is_empty")]
+    pub per_user: PerUser,
     #[serde(default, skip_serializing_if = "TestConfig::is_empty")]
     pub test: TestConfig,
 }
@@ -67,6 +70,7 @@ impl Project {
             repair: Vec::new(),
             detection: Vec::new(),
             upgrade: Vec::new(),
+            per_user: PerUser::default(),
             test: TestConfig::default(),
         }
     }
@@ -271,6 +275,357 @@ impl Default for Deployment {
             reboot_exit_codes: vec![1641, 3010],
             install_name: None,
             install_title: None,
+        }
+    }
+}
+
+/// What every user gets in their own profile: registry values under HKCU, files in the
+/// profile folders, and an installer that only installs per user. A deployment running as
+/// SYSTEM cannot write these as the user, so Active Setup runs a script once for each user
+/// at logon, as that user: the signed-in user at install, everyone else at their next logon.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct PerUser {
+    /// The Active Setup key; empty takes the vendor and name, kept to `[A-Za-z0-9_.-]`.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub key: String,
+    /// Remove what the script put in each profile at that user's next logon after the
+    /// uninstall. Off leaves the users' data alone.
+    pub cleanup_on_uninstall: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub registry: Vec<PerUserValue>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<PerUserFile>,
+    /// An installer that only installs per user, run for every user. Only for a package
+    /// that installs as SYSTEM (Install for: Every user).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub installer: Option<PerUserInstaller>,
+}
+
+impl Default for PerUser {
+    fn default() -> Self {
+        Self {
+            key: String::new(),
+            cleanup_on_uninstall: true,
+            registry: Vec::new(),
+            files: Vec::new(),
+            installer: None,
+        }
+    }
+}
+
+impl PerUser {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Whether there is anything to do for each user.
+    pub fn is_active(&self) -> bool {
+        !self.registry.is_empty() || !self.files.is_empty() || self.installer.is_some()
+    }
+
+    /// The Active Setup key: [`PerUser::key`], or `Vendor_Name` when that is empty. The
+    /// version is left out, so a newer package updates the same key and runs again.
+    pub fn key_for(&self, app: &App) -> String {
+        let raw = if self.key.trim().is_empty() {
+            format!("{}_{}", app.vendor, app.name)
+        } else {
+            self.key.trim().to_string()
+        };
+        let mut out = String::with_capacity(raw.len());
+        for c in raw.chars() {
+            let c = if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                c
+            } else {
+                '_'
+            };
+            if !(c == '_' && out.ends_with('_')) {
+                out.push(c);
+            }
+        }
+        let out = out.trim_matches('_');
+        if out.is_empty() {
+            "adtwrap".into()
+        } else {
+            out.to_string()
+        }
+    }
+
+    /// The Active Setup version, from the application version and the revision: `24.09`
+    /// revision `01` is `24,9,0,1`. The fourth part is the version's fourth part times 100
+    /// plus the revision, so a rebuild with a new revision runs again for every user.
+    /// `None` when either is not numbers.
+    pub fn active_setup_version(app: &App) -> Option<String> {
+        let parts: Vec<&str> = app.version.trim().split('.').collect();
+        if parts.len() > 4 {
+            return None;
+        }
+        let number = |s: &str| {
+            let s = s.trim();
+            (!s.is_empty() && s.len() <= 8 && s.bytes().all(|b| b.is_ascii_digit()))
+                .then(|| s.parse::<u64>().ok())
+                .flatten()
+        };
+        let mut v = parts
+            .iter()
+            .map(|p| number(p))
+            .collect::<Option<Vec<u64>>>()?;
+        v.resize(4, 0);
+        let revision = number(&app.revision)?;
+        v[3] = v[3].checked_mul(100)?.checked_add(revision)?;
+        // Active Setup ignores a part of more than eight digits.
+        if v[3] > 99_999_999 {
+            return None;
+        }
+        Some(v.iter().map(u64::to_string).collect::<Vec<_>>().join(","))
+    }
+}
+
+impl PerUserValue {
+    /// An integer value, also written as text (`"8080"`, `"0x1f90"`).
+    pub fn integer(&self) -> Option<i64> {
+        match self.value.as_ref()? {
+            ParamValue::Int(i) => Some(*i),
+            ParamValue::String(s) => {
+                let s = s.trim();
+                match s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+                    Some(hex) => i64::from_str_radix(hex, 16).ok(),
+                    None => s.parse().ok(),
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// Bytes, from a list of numbers or hex text such as `de,ad,be,ef` or `DE AD BE EF`.
+    pub fn bytes(&self) -> Option<Vec<u8>> {
+        match &self.value {
+            None => Some(Vec::new()),
+            Some(ParamValue::Array(items)) => items
+                .iter()
+                .map(|i| match i {
+                    ParamValue::Int(n) => u8::try_from(*n).ok(),
+                    ParamValue::String(s) => u8::from_str_radix(s.trim(), 16).ok(),
+                    _ => None,
+                })
+                .collect(),
+            Some(ParamValue::String(s)) => s
+                .split([',', ' '])
+                .map(str::trim)
+                .filter(|b| !b.is_empty())
+                .map(|b| u8::from_str_radix(b, 16).ok())
+                .collect(),
+            Some(_) => None,
+        }
+    }
+
+    /// Why the value does not fit its type, if it does not.
+    pub fn value_problem(&self) -> Option<&'static str> {
+        if self.delete {
+            return None;
+        }
+        match self.kind {
+            RegistryType::DWord => match self.integer() {
+                Some(n) if (0..=i64::from(u32::MAX)).contains(&n) => None,
+                _ => Some("a DWord is a whole number from 0 to 4294967295"),
+            },
+            RegistryType::QWord => self
+                .integer()
+                .is_none()
+                .then_some("a QWord is a whole number"),
+            RegistryType::Binary => self
+                .bytes()
+                .is_none()
+                .then_some("binary data is hex bytes such as de,ad,be,ef"),
+            RegistryType::String | RegistryType::ExpandString => match &self.value {
+                Some(ParamValue::Array(_)) => Some("a string value takes one string"),
+                _ => None,
+            },
+            RegistryType::MultiString | RegistryType::Key => None,
+        }
+    }
+
+    /// The key relative to HKCU, with an `HKCU\` or `HKEY_CURRENT_USER\` in front taken
+    /// off. `None` when it names another hive.
+    pub fn hkcu_key(&self) -> Option<String> {
+        let k = self.key.trim().replace('/', "\\");
+        let upper = k.to_ascii_uppercase();
+        let mut rest = k.as_str();
+        for prefix in ["HKEY_CURRENT_USER", "HKCU:", "HKCU"] {
+            if upper == prefix || upper.starts_with(&format!("{prefix}\\")) {
+                rest = &k[prefix.len()..];
+                break;
+            }
+        }
+        let rest = rest.trim_matches('\\');
+        let first = rest.split('\\').next().unwrap_or("").to_ascii_uppercase();
+        let other_hive = first.starts_with("HKEY_")
+            || first.ends_with(':')
+            || ["HKLM", "HKCR", "HKU", "HKCC"].contains(&first.as_str());
+        (!other_hive).then(|| {
+            rest.split('\\')
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join("\\")
+        })
+    }
+}
+
+/// The type of a value under HKCU. `Key` only creates the key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum RegistryType {
+    #[default]
+    String,
+    ExpandString,
+    MultiString,
+    DWord,
+    QWord,
+    Binary,
+    Key,
+}
+
+impl RegistryType {
+    pub const ALL: [RegistryType; 7] = [
+        Self::String,
+        Self::ExpandString,
+        Self::MultiString,
+        Self::DWord,
+        Self::QWord,
+        Self::Binary,
+        Self::Key,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::String => "String",
+            Self::ExpandString => "ExpandString",
+            Self::MultiString => "MultiString",
+            Self::DWord => "DWord",
+            Self::QWord => "QWord",
+            Self::Binary => "Binary",
+            Self::Key => "Key",
+        }
+    }
+}
+
+/// One registry value in each user's HKCU.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct PerUserValue {
+    /// Relative to HKCU, such as `Software\Contoso\App`.
+    pub key: String,
+    /// Empty is the key's default value. With `delete`, empty removes the whole key.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    #[serde(rename = "type")]
+    pub kind: RegistryType,
+    /// A string for the string types, an integer for DWord and QWord, a list of strings
+    /// for MultiString, a list of bytes or a hex string (`de,ad,be,ef`) for Binary.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value: Option<ParamValue>,
+    /// Remove the value (or the key) instead of setting it.
+    #[serde(skip_serializing_if = "is_false")]
+    pub delete: bool,
+}
+
+impl Default for PerUserValue {
+    fn default() -> Self {
+        Self {
+            key: String::new(),
+            name: String::new(),
+            kind: RegistryType::String,
+            value: None,
+            delete: false,
+        }
+    }
+}
+
+/// A folder in the user's profile that a file goes to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ProfileFolder {
+    /// `%APPDATA%`, roaming.
+    #[default]
+    AppData,
+    /// `%LOCALAPPDATA%`.
+    LocalAppData,
+    /// `%USERPROFILE%`.
+    Profile,
+    Desktop,
+    Documents,
+}
+
+impl ProfileFolder {
+    pub const ALL: [ProfileFolder; 5] = [
+        Self::AppData,
+        Self::LocalAppData,
+        Self::Profile,
+        Self::Desktop,
+        Self::Documents,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::AppData => "AppData",
+            Self::LocalAppData => "LocalAppData",
+            Self::Profile => "Profile",
+            Self::Desktop => "Desktop",
+            Self::Documents => "Documents",
+        }
+    }
+}
+
+/// A file from `SupportFiles\PerUser` copied into each user's profile.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct PerUserFile {
+    /// Relative to `SupportFiles\PerUser`.
+    pub source: String,
+    pub base: ProfileFolder,
+    /// The folder under `base`; empty is `base` itself. The file keeps its name.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub destination: String,
+    /// Replace a file the user already has. Off only puts the file there when it is missing.
+    #[serde(skip_serializing_if = "is_true")]
+    pub overwrite: bool,
+}
+
+impl Default for PerUserFile {
+    fn default() -> Self {
+        Self {
+            source: String::new(),
+            base: ProfileFolder::AppData,
+            destination: String::new(),
+            overwrite: true,
+        }
+    }
+}
+
+/// An installer from `Files` that installs per user, run as each user.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct PerUserInstaller {
+    /// Relative to `Files`.
+    pub file: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub arguments: String,
+    pub success_exit_codes: Vec<i64>,
+    /// The display name the installer registers under the user's Uninstall key, to find
+    /// its uninstaller when the package is removed; empty takes the application name.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub uninstall_name: String,
+    /// Arguments added to the registered uninstall command, such as `/VERYSILENT`.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub uninstall_arguments: String,
+}
+
+impl Default for PerUserInstaller {
+    fn default() -> Self {
+        Self {
+            file: String::new(),
+            arguments: String::new(),
+            success_exit_codes: vec![0],
+            uninstall_name: String::new(),
+            uninstall_arguments: String::new(),
         }
     }
 }
@@ -777,6 +1132,46 @@ mod tests {
         ));
         let again: Project = toml::from_str(&toml::to_string(&p).unwrap()).unwrap();
         assert_eq!(p, again);
+    }
+
+    #[test]
+    fn per_user_round_trips_and_is_left_out_when_unused() {
+        let src = r#"
+            [app]
+            vendor = "Contoso"
+            name = "App"
+            version = "1.0"
+
+            [per_user]
+            cleanup_on_uninstall = false
+
+            [[per_user.registry]]
+            key = 'Software\Contoso\App'
+            name = "Theme"
+            type = "DWord"
+            value = 1
+
+            [[per_user.files]]
+            source = "settings.json"
+            base = "LocalAppData"
+            destination = 'Contoso\App'
+
+            [per_user.installer]
+            file = "AppUserSetup.exe"
+            arguments = "/VERYSILENT"
+        "#;
+        let p: Project = toml::from_str(src).unwrap();
+        assert!(p.per_user.is_active() && !p.per_user.cleanup_on_uninstall);
+        assert_eq!(p.per_user.registry[0].kind, RegistryType::DWord);
+        assert_eq!(p.per_user.files[0].base, ProfileFolder::LocalAppData);
+        assert!(p.per_user.files[0].overwrite);
+        let inst = p.per_user.installer.as_ref().unwrap();
+        assert_eq!(inst.success_exit_codes, vec![0]);
+        let again: Project = toml::from_str(&toml::to_string(&p).unwrap()).unwrap();
+        assert_eq!(p, again);
+
+        let plain = Project::new(App::new("V", "N", "1"));
+        assert!(!toml::to_string(&plain).unwrap().contains("per_user"));
     }
 
     #[test]

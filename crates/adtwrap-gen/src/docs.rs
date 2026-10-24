@@ -155,6 +155,18 @@ fn render(name: &str, p: &Project, info: &DocsInfo) -> Result<String, Error> {
             .map(|k| (k.key(), crate::commands::line(*k, p.deployment.deploy_mode)))
             .collect::<std::collections::BTreeMap<_, _>>(),
         install_as => if p.deployment.install_as.is_system() { "system" } else { "user" },
+        per_user => p.per_user.is_active().then(|| {
+            let key = p.per_user.key_for(&p.app);
+            context! {
+                stub => crate::per_user::stub_name(p),
+                version => adtwrap_types::PerUser::active_setup_version(&p.app).unwrap_or_default(),
+                registry => p.per_user.registry.len(),
+                files => p.per_user.files.len(),
+                installer => p.per_user.installer.as_ref().map(|i| i.file.clone()),
+                cleanup => p.per_user.cleanup_on_uninstall,
+                key,
+            }
+        }),
         require_admin => p.deployment.require_admin,
         app_success => &p.deployment.success_exit_codes,
         app_reboot => &p.deployment.reboot_exit_codes,
@@ -450,6 +462,35 @@ mod tests {
                 assert_eq!((url, categories), (on(3), on(4)), "{text}");
             }
         }
+    }
+
+    #[test]
+    fn per_user_settings_have_their_own_section() {
+        let plain = readme_deploy(&project(), &info(true, true, true)).unwrap();
+        assert!(!plain.contains("## Per-user settings"));
+
+        let mut p = project();
+        p.per_user.registry.push(adtwrap_types::PerUserValue {
+            key: r"Software\X".into(),
+            value: Some("1".into()),
+            ..Default::default()
+        });
+        let text = readme_deploy(&p, &info(true, true, true)).unwrap();
+        assert!(text.contains("## Per-user settings"), "{text}");
+        assert!(text.contains("(1 registry value(s) under HKCU)"));
+        assert!(text.contains("at their next logon"));
+        assert!(text.contains("_Cleanup`"));
+        assert_list_items_on_own_lines(&text);
+
+        p.per_user.cleanup_on_uninstall = false;
+        p.per_user.installer = Some(adtwrap_types::PerUserInstaller {
+            file: "UserSetup.exe".into(),
+            ..Default::default()
+        });
+        let text = readme_deploy(&p, &info(true, true, true)).unwrap();
+        assert!(text.contains("Active Setup runs `UserSetup.exe` once for every user"));
+        assert!(text.contains("Deploy it to devices, not users"));
+        assert!(text.contains("what it put in the users' profiles stays"));
     }
 
     #[test]
