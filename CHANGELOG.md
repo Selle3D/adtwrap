@@ -5,6 +5,30 @@ All notable changes to adtwrap are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Settings and installers for each user of a package that installs as SYSTEM, through
+  Active Setup. A new Per user step (`[per_user]` in `adtwrap.toml`) takes HKCU values,
+  files for the profile folders and an installer that only installs per user. A script
+  in `%ProgramFiles%\adtwrap\PerUser` applies them once for each user at logon, as that
+  user and without administrator rights: the signed-in user during the install, everyone
+  else at their next logon, again for a new version or revision. Nothing is written into
+  other users' profiles directly. The uninstall removes it from each profile at that
+  user's next logon, or leaves the users' data, chosen per package.
+- Install for has a third choice, Every user (Active Setup), for an installer that only
+  installs per user in a package deployed to devices; Detection can use the Active Setup
+  entry.
+- Importing a `.reg` file sends HKCU to plain calls in a package that installs for the
+  user, and asks for one that installs as SYSTEM: the per-user part, or every profile now.
+- Build & Test and `adtwrap test --check new-logon` run the per-user part again as the
+  signed-in user, as at a new logon. After an uninstall the sandbox runs the cleanup as
+  at the next logon, and the stub's logs come back with the run.
+
+### Security
+
+- ctutils, rustls-webpki, webpki-root-certs and webpki-roots updated for
+  RUSTSEC-2026-0381, -0382, -0383 and -0385.
+
 ## [0.3.0] - 2026-10-24
 
 ### Added
