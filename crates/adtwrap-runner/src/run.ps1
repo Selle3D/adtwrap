@@ -169,7 +169,7 @@ function Find-MainProgram {
 
 # Starts a program on the sandbox desktop as the signed-in user (the steps run as SYSTEM,
 # whose windows nobody sees), through a scheduled task that is removed again.
-function Start-AsUser([string]$Exe, [string]$Arguments, [string]$WorkingDirectory) {
+function Get-SignedInUser {
     # The desktop is a remote session, which Win32_ComputerSystem does not report: the
     # user is whoever runs Explorer.
     $user = $null
@@ -182,6 +182,11 @@ function Start-AsUser([string]$Exe, [string]$Arguments, [string]$WorkingDirector
         if (-not $user) { Start-Sleep -Seconds 2 }
     }
     if (-not $user) { throw 'no one is signed in to the sandbox desktop' }
+    return $user
+}
+
+function Start-AsUser([string]$Exe, [string]$Arguments, [string]$WorkingDirectory) {
+    $user = Get-SignedInUser
     $name = "adtwrap-$([guid]::NewGuid().ToString('N'))"
     $how = @{ Execute = $Exe }
     if ($Arguments) { $how.Argument = $Arguments }
@@ -206,6 +211,53 @@ function Invoke-AsUser([string]$Exe, [string]$Arguments, [string]$WorkingDirecto
     } finally {
         Remove-UserTask $name
     }
+}
+
+# The Active Setup entries of adtwrap's per-user parts: those whose stub is under
+# Program Files\adtwrap\PerUser. The `_Cleanup` ones after an uninstall, else the others.
+function Get-PerUserEntries([bool]$Cleanup) {
+    $root = 'HKLM:\SOFTWARE\Microsoft\Active Setup\Installed Components'
+    @(Get-ChildItem -LiteralPath $root -ErrorAction SilentlyContinue | ForEach-Object {
+            $p = Get-ItemProperty -LiteralPath $_.PSPath
+            if ([string]$p.StubPath -like '*\adtwrap\PerUser\*' -and (($_.PSChildName -like '*_Cleanup') -eq $Cleanup)) {
+                [pscustomobject]@{ Key = $_.PSChildName; StubPath = [string]$p.StubPath }
+            }
+        })
+}
+
+# The signed-in user's name, SID and profile folder.
+function Get-UserInfo {
+    $name = Get-SignedInUser
+    $sid = (New-Object System.Security.Principal.NTAccount($name)).Translate([System.Security.Principal.SecurityIdentifier]).Value
+    $folder = (Get-ItemProperty -LiteralPath "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$sid").ProfileImagePath
+    [pscustomobject]@{ Name = $name; Sid = $sid; Profile = $folder }
+}
+
+# Runs an Active Setup entry for the signed-in user as a new logon would: the user's copy
+# of the entry goes, the stub runs as the user, and the copy is put back as Windows writes
+# it after the run. The stub's exit code.
+function Invoke-ActiveSetupEntry($Entry, $User) {
+    $copy = "HKU\$($User.Sid)\Software\Microsoft\Active Setup\Installed Components\$($Entry.Key)"
+    $saved = Join-Path $env:TEMP "adtwrap-as-$($Entry.Key).reg"
+    # Through cmd: Windows PowerShell puts a native program's error output in the
+    # transcript as an error record, even when it is thrown away.
+    & cmd.exe /c "reg.exe export `"$copy`" `"$saved`" /y >nul 2>&1"
+    $had = $LASTEXITCODE -eq 0
+    & cmd.exe /c "reg.exe delete `"$copy`" /f >nul 2>&1"
+    $command = [Environment]::ExpandEnvironmentVariables($Entry.StubPath).Trim()
+    if ($command.StartsWith('"')) {
+        $end = $command.IndexOf('"', 1)
+        $exe = $command.Substring(1, $end - 1)
+        $arguments = $command.Substring($end + 1).Trim()
+    } else {
+        $exe, $arguments = $command -split ' ', 2
+    }
+    # Write-Host: anything written to the output would be returned with the exit code.
+    Write-Host "adtwrap: running Active Setup $($Entry.Key) as $($User.Name), as at a new logon"
+    $code = Invoke-AsUser $exe $arguments
+    if ($had) { & cmd.exe /c "reg.exe import `"$saved`" >nul 2>&1" }
+    Remove-Item -LiteralPath $saved -ErrorAction SilentlyContinue
+    return $code
 }
 
 function Remove-UserTask([string]$Name) {
@@ -261,7 +313,8 @@ foreach ($step in $list) {
     # `Detect` and `Snapshot` (sessions) deploy nothing: they check detection, and a
     # snapshot also records what differs from the start, such as after starting the app.
     # `Launch` starts the app's main program instead of deploying.
-    $deploy = $step.kind -notin @('Detect', 'Snapshot', 'Launch')
+    # `NewLogon` runs the per-user part again as the signed-in user.
+    $deploy = $step.kind -notin @('Detect', 'Snapshot', 'Launch', 'NewLogon')
     $code = 0
     $seconds = $null
     $check = [string]$step.check
@@ -336,6 +389,48 @@ foreach ($step in $list) {
         }
         $seconds = [math]::Round($clock.Elapsed.TotalSeconds, 1)
         Write-Output "adtwrap: exit code $code after $seconds s"
+        # An uninstall that cleans each profile at the next logon: the signed-in user's
+        # logon is simulated, so the footprint shows what the cleanup left.
+        if ($step.kind -eq 'Uninstall') {
+            foreach ($entry in Get-PerUserEntries $true) {
+                try {
+                    $user = Get-UserInfo
+                    $c = Invoke-ActiveSetupEntry $entry $user
+                    Write-Output "adtwrap: $($entry.Key) ended with $c"
+                } catch {
+                    Write-Output "adtwrap: could not run $($entry.Key) as the signed-in user: $_"
+                }
+            }
+        }
+    }
+    if ($check -eq 'new_logon') {
+        try {
+            $entries = @(Get-PerUserEntries $false)
+            if ($entries.Count -eq 0) {
+                $passed = $false
+                $detail = 'no Active Setup entry of a per-user part is registered'
+            } else {
+                $user = Get-UserInfo
+                $passed = $true
+                $notes = @()
+                foreach ($entry in $entries) {
+                    $receipt = Join-Path $user.Profile "AppData\Local\adtwrap\PerUser\$($entry.Key).json"
+                    $before = if (Test-Path -LiteralPath $receipt) { (Get-Item -LiteralPath $receipt).LastWriteTimeUtc } else { [datetime]::MinValue }
+                    Start-Sleep -Seconds 1
+                    $c = Invoke-ActiveSetupEntry $entry $user
+                    $written = (Test-Path -LiteralPath $receipt) -and (Get-Item -LiteralPath $receipt).LastWriteTimeUtc -gt $before
+                    if ($c -ne 0 -or -not $written) { $passed = $false }
+                    $notes += if ($c -ne 0) { "$($entry.Key) ended with $c" }
+                    elseif (-not $written) { "$($entry.Key) wrote no receipt" }
+                    else { "$($entry.Key) ran as $($user.Name) and wrote its receipt" }
+                }
+                $detail = $notes -join '; '
+            }
+        } catch {
+            $passed = $false
+            $detail = "could not run the per-user part as the signed-in user: $_"
+        }
+        Write-Output "adtwrap: $detail"
     }
 
     if ($program -and $check -eq 'repair') {
@@ -394,6 +489,14 @@ foreach ($step in $list) {
 }
 if ($results.Count -eq 0) {
     Set-Content -LiteralPath (Join-Path $out 'results.json') -Value '[]' -Encoding UTF8
+}
+
+# What the per-user parts did in each profile: the stub's log and its receipt, which stay
+# in the user's profile.
+$perUserLogs = @(Get-ChildItem -Path 'C:\Users\*\AppData\Local\Temp\adtwrap-PerUser-*.log', 'C:\Users\*\AppData\Local\adtwrap\PerUser\*.json' -File -ErrorAction SilentlyContinue)
+foreach ($f in $perUserLogs) {
+    $user = $f.FullName.Split('\')[2]
+    Copy-Item -LiteralPath $f.FullName -Destination (Join-Path $logs "$user-$($f.Name)") -Force -ErrorAction SilentlyContinue
 }
 
 # Let the copier take its last round, then end it.

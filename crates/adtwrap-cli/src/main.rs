@@ -222,6 +222,8 @@ enum CheckArg {
     Launch,
     /// Start the app, install again, expect the install to close it.
     CloseRunning,
+    /// Run the per-user part again as the signed-in user, as at a new logon.
+    NewLogon,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -406,6 +408,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                         CheckArg::Repair => adtwrap_app::Check::Repair,
                         CheckArg::Launch => adtwrap_app::Check::Launch,
                         CheckArg::CloseRunning => adtwrap_app::Check::CloseRunning,
+                        CheckArg::NewLogon => adtwrap_app::Check::NewLogon,
                     })
                     .collect(),
             };

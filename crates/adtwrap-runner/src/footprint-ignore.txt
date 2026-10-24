@@ -124,6 +124,8 @@ registry:HKU\*\Software\Microsoft\UserData\*
 registry:HKU\*\Software\Microsoft\SystemCertificates\*
 registry:HKU\*\Software\Policies\Microsoft\SystemCertificates\*
 registry:HKU\*\Software\Microsoft\RestartManager\*
+# The shell's own session records, written while someone is signed in to the desktop.
+registry:HKU\*\Software\Microsoft\Windows\CurrentVersion\WSX\*
 file:C:\Users\*\AppData\Local\Comms\*
 # Windows Installer's own bookkeeping folders, created empty on first use; a product left
 # registered below them is not ignored.

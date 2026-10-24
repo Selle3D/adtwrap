@@ -69,6 +69,9 @@ pub enum Check {
     Launch,
     /// Start the app, then install again: the install closes it.
     CloseRunning,
+    /// Run the per-user part's Active Setup entry again as the signed-in user, as at a
+    /// new logon: it succeeds and writes the receipt.
+    NewLogon,
 }
 
 impl Check {
@@ -79,6 +82,7 @@ impl Check {
             Self::Repair => "repair",
             Self::Launch => "launch",
             Self::CloseRunning => "close_running",
+            Self::NewLogon => "new_logon",
         }
     }
 
@@ -89,6 +93,7 @@ impl Check {
             Self::Repair,
             Self::Launch,
             Self::CloseRunning,
+            Self::NewLogon,
         ]
         .into_iter()
         .find(|c| c.name() == name)
@@ -101,6 +106,7 @@ impl Check {
             Self::Repair => "Repair puts a removed program back",
             Self::Launch => "The app starts",
             Self::CloseRunning => "Install closes the running app",
+            Self::NewLogon => "A new logon gets the per-user part",
         }
     }
 
@@ -111,13 +117,14 @@ impl Check {
             Self::Reinstall | Self::CloseRunning => "Install",
             Self::Repair => "Repair",
             Self::Launch => "Launch",
+            Self::NewLogon => "NewLogon",
         };
         Step::checked(kind, mode, self.name())
     }
 
     /// Whether it needs the sandbox desktop (it starts the app there).
     fn needs_desktop(self) -> bool {
-        matches!(self, Self::Launch | Self::CloseRunning)
+        matches!(self, Self::Launch | Self::CloseRunning | Self::NewLogon)
     }
 
     /// Whether it needs the footprint (to find the app's main program).
@@ -148,6 +155,7 @@ pub(crate) fn with_checks(steps: &[Step], checks: &[Check], footprint: bool) -> 
         Check::Repair,
         Check::Launch,
         Check::CloseRunning,
+        Check::NewLogon,
     ];
     let after: Vec<Step> = order
         .into_iter()
@@ -208,10 +216,12 @@ fn judge_check(r: &StepResult, footprint: Option<&Footprint>) -> Option<CheckRes
                 ),
             }
         }
-        Check::Repair | Check::Launch | Check::CloseRunning => {
-            let passed = r.check_passed.unwrap_or(false) && (check == Check::Launch || ok_exit);
+        Check::Repair | Check::Launch | Check::CloseRunning | Check::NewLogon => {
+            // Starting the app and a new logon deploy nothing; their own finding decides.
+            let own = matches!(check, Check::Launch | Check::NewLogon);
+            let passed = r.check_passed.unwrap_or(false) && (own || ok_exit);
             let mut detail = r.check_detail.clone().unwrap_or_else(|| "no result".into());
-            if check != Check::Launch && !ok_exit {
+            if !own && !ok_exit {
                 detail = format!("exit code {}; {detail}", r.exit_code);
             }
             (passed, detail)
@@ -467,14 +477,16 @@ pub fn test(
                 env,
                 log,
             )?;
-            // Dialogs need the sandbox desktop, and so do starting the app and a package that
-            // installs for the user (someone has to be signed in); a silent run does not.
+            // Dialogs need the sandbox desktop, and so do starting the app, a package that
+            // installs for the user and one with a per-user part (someone has to be signed
+            // in for it to reach); a silent run does not.
             let show = opts
                 .steps
                 .iter()
                 .any(|s| !s.mode.eq_ignore_ascii_case("Silent"))
                 || opts.checks.iter().any(|c| c.needs_desktop())
-                || !t.pd.project.deployment.install_as.is_system();
+                || !t.pd.project.deployment.install_as.is_system()
+                || t.pd.project.per_user.is_active();
             let r = adtwrap_runner::run_sandbox(
                 &plan,
                 adtwrap_runner::SandboxOptions {
@@ -520,7 +532,33 @@ pub fn footprint_ignore(company: &Company, project: &adtwrap_types::Project) -> 
     for p in &project.test.ignore {
         ignore.add_pattern(p);
     }
+    for p in per_user_leftovers(project) {
+        ignore.add_pattern(&p);
+    }
     ignore
+}
+
+/// What an uninstall leaves on purpose when the per-user part cleans up: the `_Cleanup`
+/// Active Setup entry (in HKLM and the copy each user who ran it has) and the stub it
+/// runs, until the next install removes them. The package's own entry must still go.
+fn per_user_leftovers(project: &adtwrap_types::Project) -> Vec<String> {
+    let pu = &project.per_user;
+    if !pu.is_active() || !pu.cleanup_on_uninstall {
+        return Vec::new();
+    }
+    let key = pu.key_for(&project.app);
+    let cleanup = adtwrap_gen::per_user::cleanup_key(&key);
+    let components = adtwrap_gen::per_user::INSTALLED_COMPONENTS;
+    vec![
+        format!(r"registry:HKLM\{components}\{cleanup}\*"),
+        format!(r"registry:HKU\*\Software\Microsoft\Active Setup\Installed Components\{cleanup}\*"),
+        format!(
+            r"file:C:\Program Files\{}\{key}\*",
+            adtwrap_gen::per_user::FOLDER
+        ),
+        format!(r"file:C:\Program Files\{}", adtwrap_gen::per_user::FOLDER),
+        r"file:C:\Program Files\adtwrap".to_string(),
+    ]
 }
 
 /// An uninstall is judged against the machine before the first step: anything still there
@@ -933,6 +971,46 @@ mod tests {
     }
 
     #[test]
+    fn a_cleanup_leaves_only_its_own_entry_and_stub() {
+        let mut p =
+            adtwrap_types::Project::new(adtwrap_types::App::new("Igor Pavlov", "7-Zip", "24.09"));
+        assert!(per_user_leftovers(&p).is_empty());
+        p.per_user.registry.push(adtwrap_types::PerUserValue {
+            key: r"Software\7-Zip".into(),
+            ..Default::default()
+        });
+        let mut ignore = Ignore::default();
+        for l in per_user_leftovers(&p) {
+            ignore.add_pattern(&l);
+        }
+        let ignored = |kind: &str, item: &str| {
+            let e = adtwrap_runner::footprint::parse(&format!("+\t{kind}\t{item}\t"));
+            ignore.matches(&e[0])
+        };
+        let components = r"HKLM\SOFTWARE\Microsoft\Active Setup\Installed Components";
+        assert!(ignored(
+            "R",
+            &format!(r"{components}\Igor_Pavlov_7-Zip_Cleanup|StubPath")
+        ));
+        assert!(ignored(
+            "R",
+            r"HKU\S-1-5-21-1\Software\Microsoft\Active Setup\Installed Components\Igor_Pavlov_7-Zip_Cleanup|Version"
+        ));
+        assert!(ignored(
+            "F",
+            r"C:\Program Files\adtwrap\PerUser\Igor_Pavlov_7-Zip\PerUser-Igor_Pavlov_7-Zip.ps1"
+        ));
+        // The package's own entry and what the users got must still go.
+        assert!(!ignored(
+            "R",
+            &format!(r"{components}\Igor_Pavlov_7-Zip|StubPath")
+        ));
+        assert!(!ignored("R", r"HKU\S-1-5-21-1\Software\7-Zip|Theme"));
+        p.per_user.cleanup_on_uninstall = false;
+        assert!(per_user_leftovers(&p).is_empty());
+    }
+
+    #[test]
     fn findings_replace_the_placeholder_and_fix_the_uninstall_name() {
         let mut p = exe_project("WinSCP");
         let entries = [
@@ -1098,6 +1176,7 @@ mod tests {
             Check::Launch,
             Check::Repair,
             Check::Reinstall,
+            Check::NewLogon,
         ];
         let steps = with_checks(&base, &all, true).unwrap();
         let names: Vec<String> = steps
@@ -1114,9 +1193,13 @@ mod tests {
                 "Repair:repair",
                 "Launch:launch",
                 "Install:close_running",
+                "NewLogon:new_logon",
                 "Uninstall:",
             ]
         );
+        // A new logon needs someone signed in, not the footprint.
+        assert!(with_checks(&base, &[Check::NewLogon], false).is_ok());
+        assert!(Check::NewLogon.needs_desktop());
         assert!(steps[1].previous && !steps[2].previous);
         // Checks that look for the app's program need the footprint; others need an install.
         assert!(with_checks(&base, &[Check::Launch], false).is_err());

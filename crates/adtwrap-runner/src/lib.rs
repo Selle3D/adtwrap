@@ -54,8 +54,10 @@ pub struct Step {
     /// Sandbox only: what the step checks besides its deployment. `repair` removes the
     /// app's main program first and expects the repair to put it back; `close_running`
     /// starts the program first and expects the step to close it; `launch` (with kind
-    /// `Launch`, which deploys nothing) starts it and expects it to keep running. Others
-    /// (`uninstall_missing`, `reinstall`) are judged from the result.
+    /// `Launch`, which deploys nothing) starts it and expects it to keep running;
+    /// `new_logon` (with kind `NewLogon`, which deploys nothing either) runs the per-user
+    /// part's Active Setup entry again as the signed-in user and expects exit 0 and a new
+    /// receipt. Others (`uninstall_missing`, `reinstall`) are judged from the result.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub check: Option<String>,
 }
