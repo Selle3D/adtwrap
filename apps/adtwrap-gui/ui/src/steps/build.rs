@@ -8,7 +8,7 @@ use serde_json::json;
 
 use super::head;
 use crate::api;
-use crate::dto::TestRun;
+use crate::dto::{Cleanup, TestRun};
 use crate::state::ctx;
 
 pub fn view() -> impl IntoView {
@@ -498,6 +498,7 @@ fn test_section() -> impl IntoView {
                 <div class="log" style="margin-top:12px">{log}</div>
             </Show>
             <div style="margin-top:12px">{runs}</div>
+            {cleanup_section()}
             <Show when=move || !ignored().is_empty()>
                 <div class="field" style="margin-top:12px">
                     <label>"Ignored by this package"</label>
@@ -510,6 +511,95 @@ fn test_section() -> impl IntoView {
                 </div>
             </Show>
         </section>
+    }
+}
+
+/// Steps for the uninstall from what the last sandbox uninstall left behind, for the
+/// package's own folders, keys, services and tasks; the rest is listed to judge by hand.
+fn cleanup_section() -> impl IntoView {
+    let c = ctx();
+    let found = RwSignal::new(None::<Cleanup>);
+    // Asked again whenever the recorded runs change (a run ended, "Ignore this").
+    Effect::new(move || {
+        c.test_info.track();
+        let Some(dir) = c.project_dir() else { return };
+        spawn_local(async move {
+            if let Ok(x) =
+                api::call::<Cleanup>("cleanup_suggestions", json!({ "project_dir": dir })).await
+            {
+                found.set(Some(x));
+            }
+        });
+    });
+    let same = |a: &adtwrap_types::Action, b: &adtwrap_types::Action| {
+        a.command == b.command && a.params == b.params && a.script == b.script
+    };
+    let in_use = move |a: &adtwrap_types::Action| {
+        c.project.with(|p| {
+            p.as_ref()
+                .is_some_and(|p| p.uninstall.iter().any(|u| same(u, a)))
+        })
+    };
+    move || {
+        found
+            .get()
+            .filter(|f| !f.suggestions.is_empty() || !f.notes.is_empty())
+            .map(|f| {
+                let all: Vec<adtwrap_types::Action> =
+                    f.suggestions.iter().map(|s| s.action.clone()).collect();
+                let add_all = move |_| {
+                    let all = all.clone();
+                    c.edit(move |p| {
+                        for a in all {
+                            if !p.uninstall.iter().any(|u| same(u, &a)) {
+                                p.uninstall.push(a);
+                            }
+                        }
+                    });
+                    c.say("Added to the uninstall (Post-Uninstall); build and test again");
+                };
+                let rows = f
+                    .suggestions
+                    .into_iter()
+                    .map(|s| {
+                        let (a1, a2, a3) = (s.action.clone(), s.action.clone(), s.action);
+                        view! {
+                            <li>
+                                <div style="display:flex;gap:10px;align-items:center">
+                                    <span style="flex:1">{s.title}</span>
+                                    <button type="button" class="btn small"
+                                        prop:disabled=move || c.read_only() || in_use(&a1)
+                                        on:click=move |_| { let a = a3.clone(); c.edit(|p| p.uninstall.push(a)); }>
+                                        {move || if in_use(&a2) { "In the uninstall" } else { "Add to uninstall" }}</button>
+                                </div>
+                                <pre class="mono" style="margin:4px 0 0;white-space:pre-wrap">{s.code}</pre>
+                            </li>
+                        }
+                    })
+                    .collect_view();
+                let notes = f
+                    .notes
+                    .into_iter()
+                    .map(|n| view! { <li>{n}</li> })
+                    .collect_view();
+                let has_rows = !rows.is_empty();
+                view! {
+                    <section class="group" style="margin-top:16px">
+                        <h3>"Clean up what the uninstall left"</h3>
+                        <p class="note">{format!("From the uninstall tested {}. Steps go into Post-Uninstall; only the package's own folders, keys, services and tasks are suggested.", f.when)}</p>
+                        {has_rows.then(|| view! {
+                            <div class="row-actions" style="margin:6px 0 10px">
+                                <button type="button" class="btn primary small" prop:disabled=move || c.read_only() on:click=add_all>"Add all to the uninstall"</button>
+                            </div>
+                        })}
+                        <ul class="fp-ignored">{rows}</ul>
+                        <details style="margin-top:8px">
+                            <summary>"Left to you"</summary>
+                            <ul class="hint">{notes}</ul>
+                        </details>
+                    </section>
+                }
+            })
     }
 }
 

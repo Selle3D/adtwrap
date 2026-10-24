@@ -3,13 +3,17 @@
 //! Either way the result is the same folder, cached per version under
 //! `%LOCALAPPDATA%\adtwrap-cache\psadt\<version>`: the layout `New-ADTTemplate -Version 4`
 //! writes, which is also the content of the release's `PSAppDeployToolkit_Template_v4.zip`.
-//! A cached toolkit is used as it is, so a build after the first one needs no network and
-//! no PowerShell.
+//! A cached toolkit needs no network and no PowerShell on later builds, but it is checked
+//! against the SHA-256 of every file recorded when it was verified, so a cache someone
+//! changed since (the folder may be shared) stops the build.
 //!
-//! Every toolkit is checked before it is cached: the module manifest and the launcher
-//! must carry valid Authenticode signatures, and a download must match the SHA256 digest
-//! GitHub publishes for the asset.
+//! Every toolkit is checked before it is cached: every script and binary in the module
+//! folder and the launcher must carry a valid Authenticode signature, the toolkit's own
+//! files signed by its known publisher ([`PSADT_SIGNERS`]), and a download must match the
+//! SHA256 digest GitHub publishes for the asset. The template's script, config and strings
+//! are unsigned by design (they are meant to be changed); their hashes guard them.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -22,6 +26,14 @@ const RELEASES: &str =
 const ASSET: &str = "PSAppDeployToolkit_Template_v4.zip";
 const MARKER: &str = ".adtwrap-toolkit.json";
 const MODULE: &str = "PSAppDeployToolkit";
+
+/// Who signs PSAppDeployToolkit's own files (the module and the launcher). A toolkit signed
+/// by anyone else is refused even with a valid signature: the module runs as SYSTEM on every
+/// client a package reaches.
+pub const PSADT_SIGNERS: &[&str] = &["Patch My PC, LLC"];
+
+/// Files that carry Authenticode signatures and must, inside the module folder.
+const SIGNED_KINDS: &[&str] = &["ps1", "psm1", "psd1", "ps1xml", "dll", "exe"];
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -69,6 +81,10 @@ pub struct Toolkit {
     pub signer: Option<String>,
     pub sha256: Option<String>,
     pub acquired: String,
+    /// SHA-256 of every file, by path relative to the toolkit folder (`/` separated),
+    /// recorded when the toolkit was verified.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub files: BTreeMap<String, String>,
 }
 
 impl Toolkit {
@@ -91,7 +107,7 @@ fn version_dir(cache: &Path, version: &str) -> PathBuf {
 
 /// The toolkit for `version`, acquiring and caching it when needed.
 pub fn acquire(version: &str, source: Source, cache: &Path, now: &str) -> Result<Toolkit> {
-    if let Some(t) = cached(cache, version) {
+    if let Some(t) = checked_cache(cache, version)? {
         return Ok(t);
     }
     let local = || -> Result<Toolkit> {
@@ -134,6 +150,81 @@ pub fn cached(cache: &Path, version: &str) -> Option<Toolkit> {
         t.dir = dir;
         t
     })
+}
+
+/// The cached toolkit for `version`, checked against the hashes recorded when it was
+/// verified. One cached before hashes were recorded is verified now and given them. An error
+/// names what changed: the folder has to go before the toolkit is fetched again.
+fn checked_cache(cache: &Path, version: &str) -> Result<Option<Toolkit>> {
+    let Some(mut t) = cached(cache, version) else {
+        return Ok(None);
+    };
+    let now = hash_tree(&t.dir)?;
+    if t.files.is_empty() {
+        t.signer = verify_toolkit(&t.dir)?;
+        t.files = now;
+        let marker = serde_json::to_string_pretty(&t).expect("serialises");
+        std::fs::write(t.dir.join(MARKER), marker).map_err(io("toolkit marker"))?;
+        return Ok(Some(t));
+    }
+    let mut changed: Vec<&str> = t
+        .files
+        .keys()
+        .chain(now.keys())
+        .filter(|k| t.files.get(*k) != now.get(*k))
+        .map(String::as_str)
+        .collect();
+    changed.sort_unstable();
+    changed.dedup();
+    if changed.is_empty() {
+        return Ok(Some(t));
+    }
+    let more = changed.len().saturating_sub(5);
+    let mut list = changed
+        .iter()
+        .take(5)
+        .copied()
+        .collect::<Vec<_>>()
+        .join(", ");
+    if more > 0 {
+        list.push_str(&format!(" and {more} more"));
+    }
+    Err(Error::Verify(format!(
+        "the cached PSAppDeployToolkit {version} in {} changed after it was verified ({list}); remove that folder so the toolkit is fetched and verified again",
+        t.dir.display()
+    )))
+}
+
+/// SHA-256 of every file under `dir` but the marker, by `/`-separated relative path.
+fn hash_tree(dir: &Path) -> Result<BTreeMap<String, String>> {
+    let mut out = BTreeMap::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for entry in std::fs::read_dir(&d).map_err(io(d.display()))? {
+            let entry = entry.map_err(io(d.display()))?;
+            let path = entry.path();
+            let kind = entry.file_type().map_err(io(path.display()))?;
+            if kind.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            let rel = path
+                .strip_prefix(dir)
+                .unwrap_or(&path)
+                .to_string_lossy()
+                .replace('\\', "/");
+            if rel == MARKER {
+                continue;
+            }
+            let bytes = std::fs::read(&path).map_err(io(path.display()))?;
+            out.insert(rel, hex(&Sha256::digest(&bytes)));
+        }
+    }
+    Ok(out)
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// Versions in the cache, newest first.
@@ -242,6 +333,7 @@ fn install(
             signer,
             sha256,
             acquired: now.into(),
+            files: hash_tree(&tmp)?,
         };
         let marker = serde_json::to_string_pretty(&toolkit).expect("serialises");
         std::fs::write(tmp.join(MARKER), marker).map_err(io("toolkit marker"))?;
@@ -255,7 +347,10 @@ fn install(
     result
 }
 
-/// The module manifest and the launcher must both be validly signed by the same signer.
+/// Every script and binary in the module folder and the launcher must be validly signed;
+/// the module manifest, the module and the launcher by one of [`PSADT_SIGNERS`]. The files
+/// the toolkit bundles from others (.NET, Json.NET) keep their own publishers' signatures.
+/// The toolkit's signer.
 fn verify_toolkit(dir: &Path) -> Result<Option<String>> {
     let required = [
         dir.join("Invoke-AppDeployToolkit.ps1"),
@@ -269,29 +364,59 @@ fn verify_toolkit(dir: &Path) -> Result<Option<String>> {
     if !cfg!(windows) {
         return Ok(None);
     }
-    let mut signer = None;
-    for f in [
+    let core = [
         dir.join(MODULE).join(format!("{MODULE}.psd1")),
         dir.join(MODULE).join(format!("{MODULE}.psm1")),
         dir.join("Invoke-AppDeployToolkit.exe"),
-    ] {
-        let sig = adtwrap_inspect::verify_signature(&f)
-            .ok_or_else(|| Error::Verify(format!("{} is not signed", f.display())))?;
-        if !sig.valid {
-            return Err(Error::Verify(format!("{}: {}", f.display(), sig.status)));
-        }
-        match (&signer, sig.signer) {
-            (None, s) => signer = s,
-            (Some(a), Some(b)) if *a != b => {
+    ];
+    let mut signer = None;
+    for f in &core {
+        let sig = signed(f)?;
+        match sig {
+            Some(s) if PSADT_SIGNERS.iter().any(|p| s == *p) => signer = Some(s),
+            Some(s) => {
                 return Err(Error::Verify(format!(
-                    "{} is signed by {b}, not {a}",
-                    f.display()
+                    "{} is signed by {s}, not by PSAppDeployToolkit's publisher ({})",
+                    f.display(),
+                    PSADT_SIGNERS.join(", ")
                 )));
             }
-            _ => {}
+            None => {
+                return Err(Error::Verify(format!("{} has no signer name", f.display())));
+            }
+        }
+    }
+    // Everything else in the module folder that can carry a signature must.
+    let module = dir.join(MODULE);
+    let mut stack = vec![module];
+    while let Some(d) = stack.pop() {
+        for entry in std::fs::read_dir(&d).map_err(io(d.display()))? {
+            let path = entry.map_err(io(d.display()))?.path();
+            if path.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            let kind = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(str::to_ascii_lowercase)
+                .unwrap_or_default();
+            if SIGNED_KINDS.contains(&kind.as_str()) && !core.contains(&path) {
+                signed(&path)?;
+            }
         }
     }
     Ok(signer)
+}
+
+/// A file's valid Authenticode signature: who signed it.
+fn signed(f: &Path) -> Result<Option<String>> {
+    let sig = adtwrap_inspect::verify_signature(f)
+        .ok_or_else(|| Error::Verify(format!("{} is not signed", f.display())))?;
+    if !sig.valid {
+        return Err(Error::Verify(format!("{}: {}", f.display(), sig.status)));
+    }
+    Ok(sig.signer)
 }
 
 /// Runs `New-ADTTemplate` from a specific module manifest, with no profile and no
@@ -525,6 +650,37 @@ mod tests {
         let again = cached(cache.path(), "4.1.8").unwrap();
         assert_eq!(again.signer, t.signer);
         assert_eq!(cached_versions(cache.path()), ["4.1.8"]);
+        assert!(t.files.len() > 100, "{}", t.files.len());
+
+        // Unchanged: the cache is used. Changed: the build stops and names the file.
+        assert!(checked_cache(cache.path(), "4.1.8").unwrap().is_some());
+        let config = t.dir.join("Config").join("config.psd1");
+        let mut text = std::fs::read_to_string(&config).unwrap();
+        text.push_str("\n# changed\n");
+        std::fs::write(&config, text).unwrap();
+        let e = acquire("4.1.8", Source::LocalModule, cache.path(), "2026-10-17").unwrap_err();
+        assert!(e.to_string().contains("Config/config.psd1"), "{e}");
+    }
+
+    #[test]
+    fn a_cache_from_before_hashes_gets_them() {
+        let cache = tempfile::tempdir().unwrap();
+        let dir = version_dir(cache.path(), "9.9.9");
+        std::fs::create_dir_all(dir.join(MODULE)).unwrap();
+        std::fs::write(dir.join("Invoke-AppDeployToolkit.ps1"), "x").unwrap();
+        std::fs::write(dir.join(MODULE).join(format!("{MODULE}.psd1")), "@{}").unwrap();
+        std::fs::write(
+            dir.join(MARKER),
+            r#"{"version":"9.9.9","source":"local module","signer":null,"sha256":null,"acquired":"2026-10-01"}"#,
+        )
+        .unwrap();
+        // Unsigned files: on Windows the late verification refuses them.
+        let r = checked_cache(cache.path(), "9.9.9");
+        if cfg!(windows) {
+            assert!(matches!(r, Err(Error::Verify(_))), "{r:?}");
+        } else {
+            assert_eq!(r.unwrap().unwrap().files.len(), 2);
+        }
     }
 
     /// Network test: `ADTWRAP_TEST_DOWNLOAD=1 cargo test -p adtwrap-psadt download`.

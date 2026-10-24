@@ -140,6 +140,15 @@ enum Command {
     /// The PSADT command catalog.
     #[command(subcommand)]
     Catalog(CatalogCmd),
+    /// Cleanup for what the last sandbox uninstall left behind: the steps adtwrap would
+    /// add to the uninstall (Post-Uninstall), and what it leaves to you.
+    Cleanup {
+        #[arg(default_value = ".")]
+        project: PathBuf,
+        /// Add the suggested steps to the package's uninstall.
+        #[arg(long)]
+        apply: bool,
+    },
     /// What a sandbox difference file (out\snap\*.tsv, or one from
     /// tools\Measure-SandboxNoise.ps1) shows after the ignore lists: everything left is
     /// either the package's or Windows noise not ignored yet.
@@ -558,6 +567,36 @@ fn run(cli: Cli) -> Result<ExitCode> {
                         println!("  -{:<32} {}{set}{req}", p.name, p.ty);
                     }
                 }
+            }
+        }
+        Command::Cleanup { project, apply } => {
+            let company = pick_company(&settings, cli.company.as_deref(), Some(&project))?;
+            let dir = adtwrap_core::ProjectDir::open(&project)?.root;
+            let version = &settings.psadt.default_version;
+            let c = adtwrap_app::cleanup::cleanup_suggestions(&company, &dir, version)?;
+            if c.suggestions.is_empty() && c.notes.is_empty() {
+                println!(
+                    "nothing to clean up: the last uninstall in Windows Sandbox was clean, or there is none"
+                );
+            }
+            if !c.suggestions.is_empty() {
+                println!("from the uninstall tested {}:", c.when);
+            }
+            for s in &c.suggestions {
+                println!("  {}", s.title);
+                for line in s.code.lines() {
+                    println!("      {line}");
+                }
+            }
+            for n in &c.notes {
+                println!("  note: {n}");
+            }
+            if apply {
+                let added = adtwrap_app::cleanup::apply_cleanup(&company, &dir, version)?;
+                println!(
+                    "added {} step(s) to the uninstall (Post-Uninstall)",
+                    added.len()
+                );
             }
         }
         Command::Footprint {

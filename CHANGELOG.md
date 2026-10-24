@@ -5,6 +5,25 @@ All notable changes to adtwrap are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-10-24
+
+### Added
+
+- Cleanup for what an uninstall leaves behind: Build & Test → "Clean up what the uninstall
+  left", or `adtwrap cleanup [--apply]`, suggests Post-Uninstall steps (`Remove-ADTFolder`,
+  `Remove-ADTFile`, `Remove-ADTRegistryKey`, per user through
+  `Invoke-ADTAllUsersRegistryAction`, services, scheduled tasks, firewall rules, machine
+  variables) for what is the package's own, and lists shared places, Add/Remove Programs
+  entries and what the uninstall removed to judge by hand.
+
+### Security
+
+- The PSAppDeployToolkit toolkit is pinned to its publisher: the module and the launcher
+  must be signed by Patch My PC, LLC, and every script and binary in the module folder must
+  carry a valid signature. The cache records the SHA-256 of every file and a build stops
+  when one has changed, so a cache someone altered (it may be on a share) is not used.
+  Caches from before record their hashes on the first build.
+
 ### Changed
 
 - `Release\PSADT` leaves out what no client uses: the ADMX template (it belongs in the Group

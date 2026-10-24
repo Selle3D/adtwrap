@@ -127,6 +127,12 @@ unless Settings → Paths names another one; it cannot be under AppData.
   the test found" (or `adtwrap test --apply-findings`) puts the uninstall entry in place of
   the placeholder an EXE package starts with and gives `Uninstall-ADTApplication` the name
   the entry really has.
+- **Cleanup.** When an uninstall leaves something behind, Build & Test → "Clean up what the
+  uninstall left" (or `adtwrap cleanup [--apply]`) offers Post-Uninstall steps for what is
+  the package's own: folders and keys named after the vendor or app, values named so,
+  services, scheduled tasks, firewall rules and machine variables. Shared places (file
+  types, Windows Installer's bookkeeping, `SharedDLLs`), entries still in Add/Remove
+  Programs and what the uninstall removed are listed to judge by hand instead.
 - **Per-user installers.** General → Install for → "The signed-in user" (Intune's Install
   behavior: User, SCCM's Install for user) runs the toolkit and detection as the user signed
   in to the sandbox, without administrator rights. `adtwrap new` picks it for installers
@@ -158,8 +164,11 @@ warns when a value contains a `$variable`.
 
 The first build of a version runs `New-ADTTemplate` from the installed module, or downloads
 `PSAppDeployToolkit_Template_v4.zip` from the GitHub release and checks it against the SHA256
-GitHub publishes. Either way the module and launcher must carry valid Authenticode signatures
-before the toolkit is cached in `%LOCALAPPDATA%\adtwrap-cache`. Later builds are offline.
+GitHub publishes. Either way every script and binary in the module folder and the launcher
+must carry a valid Authenticode signature, the toolkit's own files by its publisher (Patch My
+PC, LLC), before the toolkit is cached in `%LOCALAPPDATA%\adtwrap-cache`. The cache records
+the SHA-256 of every file; a build stops when one has changed since, so a shared or tampered
+cache is noticed. Later builds are offline.
 
 ## Layout
 

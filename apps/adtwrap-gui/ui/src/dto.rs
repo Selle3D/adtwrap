@@ -323,6 +323,22 @@ pub struct TestRun {
     pub uninstall_entries: Vec<adtwrap_types::footprint::UninstallEntry>,
 }
 
+/// Cleanup the last sandbox uninstall that left something behind suggests.
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default)]
+pub struct Cleanup {
+    pub when: String,
+    pub suggestions: Vec<CleanupSuggestion>,
+    pub notes: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct CleanupSuggestion {
+    pub title: String,
+    pub action: adtwrap_types::Action,
+    pub code: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct CheckResult {
     pub name: String,

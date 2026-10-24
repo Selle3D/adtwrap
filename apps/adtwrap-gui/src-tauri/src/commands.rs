@@ -1095,6 +1095,17 @@ pub async fn rejudge_tests(
     adtwrap_app::rejudge_tests(&company, &dir).map_err(e)
 }
 
+/// Cleanup the last sandbox uninstall that left something behind suggests.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn cleanup_suggestions(
+    state: tauri::State<'_, State>,
+    project_dir: String,
+) -> R<adtwrap_app::cleanup::Cleanup> {
+    let (company, dir) = state.guard(&project_dir)?;
+    let version = state.settings().psadt.default_version.clone();
+    adtwrap_app::cleanup::cleanup_suggestions(&company, &dir, &version).map_err(e)
+}
+
 /// Uses what the last sandbox test found: detection and the uninstall name.
 #[tauri::command(rename_all = "snake_case")]
 pub async fn apply_test_findings(

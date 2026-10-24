@@ -900,6 +900,7 @@ mod tests {
             signer: None,
             sha256: None,
             acquired: "2026-10-18".into(),
+            files: Default::default(),
         };
         (tmp, toolkit, release, template)
     }
