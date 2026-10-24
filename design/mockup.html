@@ -597,7 +597,7 @@ table.list td { padding: 6px 8px; border-bottom: 1px solid var(--line); vertical
 
   const STEPS = [
     ["general", "General", "ok"], ["source", "Source", "ok"], ["actions", "Actions", "ok"], ["detection", "Detection", "warn"],
-    ["behaviour", "Behaviour", "ok"], ["config", "Configuration", "ok"], ["docs", "Documentation", "ok"], ["build", "Build & Test", ""],
+    ["behaviour", "Behaviour", "ok"], ["config", "Toolkit config", "ok"], ["docs", "Documentation", "ok"], ["build", "Build", ""],
   ];
   const LATER = ["Upgrade", "Signing", "Publish"];
   const rail = $("#rail");
@@ -757,7 +757,7 @@ table.list td { padding: 6px 8px; border-bottom: 1px solid var(--line); vertical
       </div></section>`,
 
     config: () => `
-      <div class="panel-head"><h2>Configuration</h2><p>Values written to <span class="mono">Config\\config.psd1</span>.</p></div>
+      <div class="panel-head"><h2>Toolkit config</h2><p>Values written to <span class="mono">Config\\config.psd1</span>.</p></div>
       <p class="lede">Grey labels show the company default. Change a value to override it for this package only.</p>
       <section class="group"><h3>Branding <span class="inherit">from Contoso</span></h3><div class="grid">
         ${field("c-icon", "Icon", ".adtwrap\\assets\\AppIcon.png", { mono: true })}${field("c-dicon", "Dark mode icon", ".adtwrap\\assets\\AppIconDark.png", { mono: true })}
@@ -811,7 +811,7 @@ Check the file associations after updating; 7-Zip changed them in 24.x.</textare
         </tbody></table></div></section>`,
 
     build: () => `
-      <div class="panel-head"><h2>Build &amp; Test</h2><p>Write the release and try it.</p></div>
+      <div class="panel-head"><h2>Build</h2><p>Write the release. Testing has its own step in the window.</p></div>
       <section class="group"><h3>Release</h3>
         <div class="out-tree">Release\\
 ├── PSADT\\           Invoke-AppDeployToolkit.exe, .ps1, PSAppDeployToolkit\\, Config\\, Files\\, SupportFiles\\

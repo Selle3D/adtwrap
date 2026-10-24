@@ -202,7 +202,7 @@ pub fn configuration() -> impl IntoView {
     view! {
         {head("Toolkit config", "Values written into Config\\config.psd1 for this package. They override the company defaults, which override the toolkit's own.")}
         {diagnostics(Step::ToolkitConfig)}
-        <section class="group">
+        <section class="group cfg-edit">
             <h3>"Overrides"</h3>
             <div class="tablewrap"><table class="list">
                 <thead><tr><th>"Section"</th><th>"Key"</th><th>"Value"</th><th></th></tr></thead>

@@ -32,7 +32,8 @@ body { margin: 0; overflow: hidden; }
 .settings .tabs button:hover { color: var(--fg); }
 .settings .tabs button[aria-selected="true"] { color: var(--fg); border-bottom-color: var(--accent); }
 .settings .note { color: var(--muted); font-size: 12.5px; margin: 8px 0 0; }
-.settings table.list input[type=text], .settings .row-actions input[type=text], .settings .row-actions select { padding: 5px 8px; border: 1px solid var(--line); border-radius: var(--r); background: var(--surface-2); min-width: 0; }
+.settings table.list input[type=text], .settings .row-actions input[type=text], .settings .row-actions select,
+.cfg-edit table.list input[type=text], .cfg-edit .row-actions input[type=text], .cfg-edit .row-actions select { padding: 5px 8px; border: 1px solid var(--line); border-radius: var(--r); background: var(--surface-2); min-width: 0; }
 .settings .field input[type=number], .settings input[type=password] { padding: 6px 9px; border: 1px solid var(--line); border-radius: var(--r); background: var(--surface-2); }
 /* Phase 4: undo, activity, folds, test and publish marks. */
 .toast { display: flex; gap: 12px; align-items: center; }

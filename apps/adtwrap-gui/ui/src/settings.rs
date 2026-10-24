@@ -206,7 +206,7 @@ pub fn SettingsView() -> impl IntoView {
                 </div>
                 <div role="tabpanel" aria-label=move || tab.get().title()>
                     {move || match tab.get() {
-                        Tab::App => app_tab().into_any(),
+                        Tab::App => app_tab(co).into_any(),
                         Tab::Company => company_tab(co).into_any(),
                         Tab::Defaults => defaults_tab(co).into_any(),
                         Tab::Test => test_tab().into_any(),
@@ -241,7 +241,7 @@ fn personal_text(c: Ctx, key: &str) -> String {
 
 // ------------------------------------------------------------------------------ App
 
-fn app_tab() -> impl IntoView {
+fn app_tab(co: Co) -> impl IntoView {
     let c = ctx();
     let s = move || settings(c);
     let user = move || {
@@ -249,7 +249,11 @@ fn app_tab() -> impl IntoView {
             .with(|i| i.as_ref().map(|i| i.user.clone()).unwrap_or_default())
     };
     let example = move || {
-        let lang = Some(personal_text(c, "lang"))
+        // The company's language wins, as it does for a new package.
+        let lang = co
+            .value("package_defaults.lang")
+            .and_then(|v| v.as_str().map(str::to_string))
+            .or_else(|| Some(personal_text(c, "lang")))
             .filter(|l| !l.trim().is_empty())
             .unwrap_or_else(|| "EN".into());
         s().package_pattern
@@ -266,7 +270,11 @@ fn app_tab() -> impl IntoView {
             <div class="field"><label>{label}</label>
                 <input type="text" aria-label=label placeholder=placeholder
                     prop:value=move || personal_text(c, key)
-                    on:change=move |ev| c.patch_settings(json!({ "package_defaults": { key: text_or_null(&event_target_value(&ev)) } })) /></div>
+                    on:change=move |ev| c.patch_settings(json!({ "package_defaults": { key: text_or_null(&event_target_value(&ev)) } })) />
+                {move || co.value(&format!("package_defaults.{key}"))
+                    .filter(|v| !v.is_null())
+                    .map(|v| view! { <span class="from-note">{format!("The company sets {}; it wins.", v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string()))}</span> })}
+            </div>
         }
     };
     view! {
@@ -293,7 +301,7 @@ fn app_tab() -> impl IntoView {
                 {personal("author", "Author", Signal::derive(move || format!("Built-in: {}", user())))}
                 {personal("lang", "Language", Signal::derive(|| "Built-in: EN".to_string()))}
             </div>
-            <p class="note">"Used for packages you create. Defaults the company sets in its company.toml win over these."</p>
+            <p class="note">"Used for packages you create. Defaults the company sets in its company.toml win over these, as noted under a field."</p>
         </section>
         <section class="group">
             <h3>"Package naming"</h3>
