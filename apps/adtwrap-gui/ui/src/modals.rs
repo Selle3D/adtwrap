@@ -1,6 +1,6 @@
-//! Dialogs: new package, new version, company, and the document viewer.
+//! Dialogs: new package, new version, add company, and the document viewer.
 
-use adtwrap_types::Arch;
+use adtwrap_types::{Arch, InstallAs};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use serde_json::{Value, json};
@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use crate::api;
 use crate::dto::*;
 use crate::md;
-use crate::state::{Modal, ctx};
+use crate::state::{Modal, View, ctx};
 use crate::widgets::{bytes, tag, untag};
 
 #[component]
@@ -18,8 +18,32 @@ pub fn Modals() -> impl IntoView {
         Modal::None => ().into_any(),
         Modal::NewPackage { installer, vendor } => new_package(installer, vendor).into_any(),
         Modal::NewVersion { project_dir, from } => new_version(project_dir, from).into_any(),
-        Modal::Company(name) => company(name).into_any(),
+        Modal::AddCompany => add_company().into_any(),
         Modal::Doc(path) => doc(path).into_any(),
+        Modal::Confirm { title, text, ok } => confirm(title, text, ok).into_any(),
+    }
+}
+
+/// A question before a change of many things at once.
+fn confirm(title: String, text: String, ok: String) -> impl IntoView {
+    let c = ctx();
+    let button = NodeRef::<leptos::html::Button>::new();
+    button.on_load(|b| {
+        let _ = b.focus();
+    });
+    let body = view! {
+        <p style="margin:0;white-space:pre-wrap">{text}</p>
+        <p class="hint" style="margin:10px 0 0">"You can take it back with Undo (Ctrl+Z)."</p>
+    };
+    let footer = view! {
+        <span class="hint"></span>
+        <button class="btn" type="button" on:click=|_| close()>"Cancel"</button>
+        <button class="btn primary" type="button" node_ref=button on:click=move |_| c.confirmed()>{ok}</button>
+    };
+    view! {
+        <div on:keydown=|e| if e.key() == "Escape" { close() }>
+            {dialog(title, false, body, footer)}
+        </div>
     }
 }
 
@@ -66,6 +90,23 @@ fn input(
     }
 }
 
+/// What the New package dialog makes of the installer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Making {
+    Package,
+    /// A new version of an application the company already has.
+    Version,
+    /// The installer read into the package open.
+    Import,
+}
+
+/// The three choices of Install for, as the dialog offers them.
+const INSTALL_FOR: &[(&str, &str)] = &[
+    ("system", "The computer (SYSTEM)"),
+    ("every_user", "Every user (Active Setup)"),
+    ("user", "The signed-in user"),
+];
+
 fn new_package(initial: Option<String>, start_vendor: Option<String>) -> impl IntoView {
     let c = ctx();
     let installer = RwSignal::new(initial.clone());
@@ -73,19 +114,33 @@ fn new_package(initial: Option<String>, start_vendor: Option<String>) -> impl In
     let reading = RwSignal::new(false);
     let busy = RwSignal::new(false);
     let error = RwSignal::new(None::<String>);
+    // The language: the company's default, else the packager's, else EN.
+    let personal = c.settings().map(|s| s.package_defaults);
+    let personal_lang = personal.as_ref().and_then(|d| default_text(d, "lang"));
     let (vendor, name, version, lang) = (
         RwSignal::new(start_vendor.unwrap_or_default()),
         RwSignal::new(String::new()),
         RwSignal::new(String::new()),
-        RwSignal::new("EN".to_string()),
+        RwSignal::new(personal_lang.unwrap_or_else(|| "EN".to_string())),
     );
     let arch = RwSignal::new(Arch::X64);
     let template = RwSignal::new(String::new());
     let templates = RwSignal::new(Vec::<String>::new());
     let default_template = RwSignal::new(None::<String>);
-    let root = c
-        .index
-        .with_untracked(|i| i.as_ref().map(|i| i.root.clone()).unwrap_or_default());
+    // Install for: the installer's guess, else the company's default, else the packager's,
+    // else the computer.
+    let personal_for = personal
+        .as_ref()
+        .and_then(|d| default_text(d, "install_as"));
+    let install_for = RwSignal::new(personal_for.unwrap_or_else(|| "system".to_string()));
+    let for_note = RwSignal::new(None::<String>);
+    let making = RwSignal::new(Making::Package);
+    // Once the packager picks what to make, the dialog no longer picks it.
+    let picked = RwSignal::new(false);
+    let root = StoredValue::new(
+        c.index
+            .with_untracked(|i| i.as_ref().map(|i| i.root.clone()).unwrap_or_default()),
+    );
 
     if let Some(company) = c.settings().and_then(|s| s.active_company) {
         spawn_local(async move {
@@ -97,6 +152,15 @@ fn new_package(initial: Option<String>, start_vendor: Option<String>) -> impl In
                         .and_then(Value::as_str)
                         .map(str::to_string),
                 );
+                let defaults = v.config.get("package_defaults");
+                if let Some(l) = defaults.and_then(|d| default_text(d, "lang")) {
+                    lang.set(l);
+                }
+                if let Some(who) = defaults.and_then(|d| default_text(d, "install_as"))
+                    && for_note.get_untracked().is_none()
+                {
+                    install_for.set(who);
+                }
                 templates.set(v.templates);
             }
         });
@@ -111,7 +175,18 @@ fn new_package(initial: Option<String>, start_vendor: Option<String>) -> impl In
                     vendor.set(v.vendor.clone());
                     name.set(v.name.clone());
                     version.set(v.version.clone());
-                    lang.set(v.lang.clone());
+                    // The installer does not say which language it is; the default stays.
+                    if v.provenance.contains_key("app.lang") {
+                        lang.set(v.lang.clone());
+                    }
+                    // An installer that only installs per user.
+                    match v.provenance.get("deployment.install_as") {
+                        Some(from) => {
+                            install_for.set("user".into());
+                            for_note.set(Some(format!("from {from}")));
+                        }
+                        None => for_note.set(None),
+                    }
                     arch.set(v.arch);
                     info.set(Some(v));
                 }
@@ -136,6 +211,52 @@ fn new_package(initial: Option<String>, start_vendor: Option<String>) -> impl In
             }
         });
     };
+
+    // The newest version of the application, when the company has it already.
+    let existing = Memo::new(move |_| {
+        let (v, n) = (vendor.get(), name.get());
+        let (v, n) = (v.trim(), n.trim());
+        if v.is_empty() || n.is_empty() {
+            return None;
+        }
+        c.index.with(|i| {
+            i.iter()
+                .flat_map(|i| i.entries.iter())
+                .filter(|e| e.vendor.eq_ignore_ascii_case(v) && e.app.eq_ignore_ascii_case(n))
+                .max_by(|a, b| crate::start::natural(&a.version, &b.version))
+                .cloned()
+        })
+    });
+    // The package open, when it can take the installer.
+    let open = move || {
+        c.open.with(|o| {
+            o.as_ref()
+                .filter(|o| !o.read_only)
+                .map(|o| (o.project_dir.clone(), o.project.app.clone()))
+        })
+    };
+    let can_import = move || installer.with(Option::is_some) && open().is_some();
+    // The dialog's pick, until the packager makes one: the version open when it is this
+    // one, a new version when the company has the application, else a new package.
+    Effect::new(move |_| {
+        let found = existing.get();
+        let same_as_open = open().is_some_and(|(_, app)| {
+            app.vendor.eq_ignore_ascii_case(vendor.get().trim())
+                && app.name.eq_ignore_ascii_case(name.get().trim())
+                && app.version.eq_ignore_ascii_case(version.get().trim())
+        });
+        if picked.get_untracked() {
+            return;
+        }
+        making.set(if same_as_open && can_import() {
+            Making::Import
+        } else if found.is_some() {
+            Making::Version
+        } else {
+            Making::Package
+        });
+    });
+
     let prov = move |field: &'static str| {
         Signal::derive(move || {
             info.with(|i| {
@@ -146,15 +267,16 @@ fn new_package(initial: Option<String>, start_vendor: Option<String>) -> impl In
     };
     let dest = move || {
         format!(
-            "{root}\\\n└── {}\\\n    └── {}\\\n        └── {}\\\n            ├── Documentation\\\n            ├── Project\\\n            └── Release\\",
+            "{}\\\n└── {}\\\n    └── {}\\\n        └── {}\\\n            ├── Documentation\\\n            ├── Project\\\n            └── Release\\",
+            root.get_value(),
             vendor.get(),
             name.get(),
             version.get()
         )
     };
-    let create = move |_| {
-        busy.set(true);
-        error.set(None);
+
+    let create_package = move || {
+        let who = install_for.get_untracked();
         let req = NewReq {
             installer: installer.get_untracked(),
             vendor: vendor.get_untracked(),
@@ -163,6 +285,11 @@ fn new_package(initial: Option<String>, start_vendor: Option<String>) -> impl In
             arch: arch.get_untracked(),
             lang: lang.get_untracked(),
             template: Some(template.get_untracked()).filter(|t| !t.is_empty()),
+            install_as: Some(if who == "user" {
+                InstallAs::User
+            } else {
+                InstallAs::System
+            }),
         };
         spawn_local(async move {
             match api::call::<NewPackage>("new_package", json!({ "req": req })).await {
@@ -171,15 +298,96 @@ fn new_package(initial: Option<String>, start_vendor: Option<String>) -> impl In
                     if !p.notes.is_empty() {
                         c.say(p.notes.join(" "));
                     }
+                    c.log(format!("Created {} {} {}", p.vendor, p.app, p.version));
                     c.load_index(true);
                     c.selected
                         .set(Some((p.vendor.clone(), p.app.clone(), p.version.clone())));
-                    c.open_package(p.project_dir, "normal");
+                    c.open_package_then(p.project_dir, "normal", None, move |c| {
+                        if who == "every_user" {
+                            crate::steps::apply_every_user(c);
+                        }
+                    });
                 }
                 Err(e) => error.set(Some(e)),
             }
             busy.set(false);
         });
+    };
+    let create_version = move || {
+        let Some(from) = existing.get_untracked() else {
+            busy.set(false);
+            return;
+        };
+        let (next, file) = (version.get_untracked(), installer.get_untracked());
+        spawn_local(async move {
+            let made = async {
+                let p = api::call::<PackageView>(
+                    "package",
+                    json!({ "vendor": from.vendor, "app": from.app, "version": from.version }),
+                )
+                .await?;
+                api::call::<(String, Vec<String>)>(
+                    "new_version",
+                    json!({ "project_dir": p.project_dir, "version": next, "installer": file }),
+                )
+                .await
+            };
+            match made.await {
+                Ok((dir, notes)) => {
+                    c.modal.set(Modal::None);
+                    c.note(format!(
+                        "New version {next} of {} {}: {}",
+                        from.vendor,
+                        from.app,
+                        notes.join("; ")
+                    ));
+                    c.load_index(true);
+                    c.open_package(dir, "normal");
+                }
+                Err(e) => error.set(Some(e)),
+            }
+            busy.set(false);
+        });
+    };
+    let import = move || {
+        let (Some((dir, app)), Some(file)) = (open(), installer.get_untracked()) else {
+            busy.set(false);
+            return;
+        };
+        spawn_local(async move {
+            // What is waiting goes first: the import rewrites the project file.
+            c.save_now().await;
+            match api::call::<Vec<String>>(
+                "import_installer",
+                json!({ "project_dir": dir, "installer": file.clone() }),
+            )
+            .await
+            {
+                Ok(changes) => {
+                    c.modal.set(Modal::None);
+                    c.note(format!(
+                        "Imported {} into {} {}: {}",
+                        crate::steps::file_name(&file),
+                        app.name,
+                        app.version,
+                        changes.join("; ")
+                    ));
+                    c.view.set(View::Editor);
+                    c.reload();
+                }
+                Err(e) => error.set(Some(e)),
+            }
+            busy.set(false);
+        });
+    };
+    let create = move |_| {
+        busy.set(true);
+        error.set(None);
+        match making.get_untracked() {
+            Making::Package => create_package(),
+            Making::Version => create_version(),
+            Making::Import => import(),
+        }
     };
 
     let file = move || {
@@ -219,6 +427,95 @@ fn new_package(initial: Option<String>, start_vendor: Option<String>) -> impl In
             })
         })
     };
+    // What to make: only asked when there is more than a new package to choose from.
+    let choice = move || {
+        let found = existing.get();
+        let into = open().filter(|_| can_import());
+        (found.is_some() || into.is_some()).then(|| {
+            let pick = move |m: Making| {
+                move |_| {
+                    picked.set(true);
+                    making.set(m);
+                }
+            };
+            let pressed = move |m: Making| move || (making.get() == m).to_string();
+            view! {
+                <div class="field" style="margin-top:14px">
+                    <label>"Make"</label>
+                    <div class="seg" role="group" aria-label="Make">
+                        <button type="button" aria-pressed=pressed(Making::Package) on:click=pick(Making::Package)>"A new package"</button>
+                        {found.map(|e| view! {
+                            <button type="button" aria-pressed=pressed(Making::Version) on:click=pick(Making::Version)>
+                                {format!("A new version of {} (from {})", e.app, e.version)}</button>
+                        })}
+                        {into.map(|(_, app)| view! {
+                            <button type="button" aria-pressed=pressed(Making::Import) on:click=pick(Making::Import)>
+                                {format!("Import into {} {}", app.name, app.version)}</button>
+                        })}
+                    </div>
+                </div>
+            }
+        })
+    };
+    let for_hint = move || match install_for.get().as_str() {
+        "every_user" => {
+            "Installs as SYSTEM and runs the installer once for each user at logon, through Active Setup; its install step is turned off."
+        }
+        "user" => {
+            "Runs as the signed-in user, without administrator rights. Per user does not apply."
+        }
+        _ => "Installs once for the whole computer, as SYSTEM.",
+    };
+    let fields = move || {
+        match making.get() {
+        Making::Package => view! {
+            <div class="grid" style="margin-top:16px">
+                {input("Vendor", vendor, Some(prov("app.vendor")))}
+                {input("Application", name, Some(prov("app.name")))}
+                {input("Version", version, Some(prov("app.version")))}
+                <div class="field"><label>"Architecture"</label>
+                    <select aria-label="Architecture" on:change=move |ev| { if let Some(a) = untag::<Arch>(&event_target_value(&ev)) { arch.set(a) } }>
+                        {["x64", "x86", "arm64"].into_iter().map(|a| view! { <option value=a selected=move || tag(&arch.get()) == a>{a}</option> }).collect_view()}
+                    </select>
+                    {move || prov("app.arch").get().map(|n| view! { <span class="from-note">{n}</span> })}
+                </div>
+                {input("Language", lang, None)}
+                <div class="field"><label>"Template"</label>
+                    <select aria-label="Template" on:change=move |ev| template.set(event_target_value(&ev))>
+                        <option value="" selected=true>{move || format!("{} (company default)", default_template.get().unwrap_or_else(|| "builtin".into()))}</option>
+                        <option value="builtin">"builtin"</option>
+                        {move || templates.get().into_iter().map(|t| { let v = t.clone(); view! { <option value=v>{t}</option> } }).collect_view()}
+                    </select></div>
+                <div class="field wide"><label>"Install for"</label>
+                    <select aria-label="Install for" class:from=move || for_note.get().is_some()
+                        on:change=move |ev| install_for.set(event_target_value(&ev))>
+                        {INSTALL_FOR.iter().map(|(v, l)| view! { <option value=*v selected=move || install_for.get() == *v>{*l}</option> }).collect_view()}
+                    </select>
+                    {move || for_note.get().map(|n| view! { <span class="from-note">{format!("The signed-in user {n}: the installer only installs per user")}</span> })}
+                    <span class="inherit">{for_hint}</span>
+                </div>
+            </div>
+            <div class="dest">{move || dest()}</div>
+        }.into_any(),
+        Making::Version => {
+            let from = existing.get_untracked().map(|e| format!("{} {} {}", e.vendor, e.app, e.version)).unwrap_or_default();
+            view! {
+                <p class="hint" style="margin:14px 0 0">{format!("Copies the project of {from} with its notes and changelog; the steps stay and point at this installer.")}</p>
+                <div class="grid" style="margin-top:12px">
+                    {input("New version", version, Some(prov("app.version")))}
+                </div>
+            }.into_any()
+        }
+        Making::Import => view! {
+            <p class="hint" style="margin:14px 0 0">"Copies the installer into the package's Files folder, records it under Source and fills in the steps, detection and processes to close the package does not have yet. Steps you wrote stay."</p>
+        }.into_any(),
+    }
+    };
+    let action = move || match making.get() {
+        Making::Package => "Create package",
+        Making::Version => "Create version",
+        Making::Import => "Import",
+    };
 
     let body = view! {
         <div class="drop">
@@ -227,33 +524,30 @@ fn new_package(initial: Option<String>, start_vendor: Option<String>) -> impl In
             <button class="btn" type="button" on:click=choose>"Choose installer…"</button>
         </div>
         <ul class="hint" style="margin:8px 0 0">{notes}</ul>
-        <div class="grid" style="margin-top:16px">
-            {input("Vendor", vendor, Some(prov("vendor")))}
-            {input("Application", name, Some(prov("name")))}
-            {input("Version", version, Some(prov("version")))}
-            <div class="field"><label>"Architecture"</label>
-                <select aria-label="Architecture" on:change=move |ev| { if let Some(a) = untag::<Arch>(&event_target_value(&ev)) { arch.set(a) } }>
-                    {["x64", "x86", "arm64"].into_iter().map(|a| view! { <option value=a selected=move || tag(&arch.get()) == a>{a}</option> }).collect_view()}
-                </select>
-                {move || prov("arch").get().map(|n| view! { <span class="from-note">{n}</span> })}
-            </div>
-            {input("Language", lang, None)}
-            <div class="field"><label>"Template"</label>
-                <select aria-label="Template" on:change=move |ev| template.set(event_target_value(&ev))>
-                    <option value="" selected=true>{move || format!("{} (company default)", default_template.get().unwrap_or_else(|| "builtin".into()))}</option>
-                    <option value="builtin">"builtin"</option>
-                    {move || templates.get().into_iter().map(|t| { let v = t.clone(); view! { <option value=v>{t}</option> } }).collect_view()}
-                </select></div>
-        </div>
-        <div class="dest">{dest}</div>
+        {choice}
+        {fields}
         {move || error.get().map(|e| view! { <p class="err-text">{e}</p> })}
     };
     let footer = view! {
-        <span class="hint">"Install and uninstall steps, processes to close and a detection rule are filled in from the installer."</span>
+        <span class="hint">{move || match making.get() {
+            Making::Package => "Install and uninstall steps, processes to close and a detection rule are filled in from the installer.",
+            Making::Version => "The new version opens when it is created.",
+            Making::Import => "Undo (Ctrl+Z) takes the changes to the project back; the file stays in Files.",
+        }}</span>
         <button class="btn" type="button" on:click=|_| close()>"Cancel"</button>
-        <button class="btn primary" type="button" prop:disabled=move || busy.get() || reading.get() on:click=create>"Create package"</button>
+        <button class="btn primary" type="button" prop:disabled=move || busy.get() || reading.get() on:click=create>{action}</button>
     };
     dialog("New package".into(), false, body, footer)
+}
+
+/// A text default (`lang`, `author`) from a `package_defaults` table; `None` when unset.
+fn default_text(defaults: &Value, key: &str) -> Option<String> {
+    defaults
+        .get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(str::to_string)
 }
 
 fn new_version(project_dir: String, from: String) -> impl IntoView {
@@ -318,266 +612,56 @@ fn new_version(project_dir: String, from: String) -> impl IntoView {
     dialog("New version".into(), false, body, footer)
 }
 
-/// Company fields as (path in company.toml, label, monospace).
-const COMPANY_FIELDS: &[(&str, &str, bool)] = &[
-    ("company_name", "CompanyName in dialogs", false),
-    ("branding.icon", "Icon (relative to .adtwrap)", true),
-    ("branding.icon_dark", "Dark mode icon", true),
-    ("branding.banner", "Banner (Classic, 900×125)", true),
-    ("branding.accent_color", "Fluent accent colour", true),
-    ("intune.tenant_id", "Tenant ID", true),
-    ("intune.client_id", "App registration (client ID)", true),
-    ("sccm.site_server", "Site server", true),
-    ("sccm.site_code", "Site code", true),
-    ("sccm.content_share", "Content source share", true),
-    ("signing.thumbprint", "Thumbprint", true),
-    ("signing.pfx_path", "PFX file", true),
-    ("signing.timestamp_server", "Timestamp server", true),
-    (
-        "signing.trusted_signing_account",
-        "Trusted Signing account",
-        true,
-    ),
-];
-
-fn get_path(v: &Value, path: &str) -> String {
-    path.split('.')
-        .try_fold(v, |v, k| v.get(k))
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_string()
-}
-
-fn put_path(patch: &mut Value, path: &str, value: Value) {
-    let mut cur = patch;
-    let parts: Vec<&str> = path.split('.').collect();
-    for (i, k) in parts.iter().enumerate() {
-        if i + 1 == parts.len() {
-            cur[*k] = value;
-            return;
-        }
-        if !cur.get(*k).is_some_and(Value::is_object) {
-            cur[*k] = json!({});
-        }
-        cur = &mut cur[*k];
-    }
-}
-
-fn company(name: Option<String>) -> impl IntoView {
+fn add_company() -> impl IntoView {
     let c = ctx();
     let error = RwSignal::new(None::<String>);
     let busy = RwSignal::new(false);
-    match name {
-        None => {
-            let (n, root) = (RwSignal::new(String::new()), RwSignal::new(String::new()));
-            let browse = move |_| {
-                spawn_local(async move {
-                    if let Ok(Some(p)) =
-                        api::call::<Option<String>>("pick_folder", api::None {}).await
-                    {
-                        root.set(p);
-                    }
-                });
-            };
-            let add = move |_| {
-                busy.set(true);
-                spawn_local(async move {
-                    match api::call::<Settings>(
-                        "company_add",
-                        json!({ "name": n.get_untracked(), "root": root.get_untracked() }),
-                    )
-                    .await
-                    {
-                        Ok(s) => {
-                            c.set_settings(s);
-                            c.modal.set(Modal::None);
-                            c.load_index(false);
-                        }
-                        Err(e) => error.set(Some(e)),
-                    }
-                    busy.set(false);
-                });
-            };
-            let body = view! {
-                <p class="hint" style="margin:0 0 12px">"A company is a folder. adtwrap keeps its settings in "<span class="mono">".adtwrap\\company.toml"</span>" inside it, so they travel with the folder, and creates the folder if it does not exist."</p>
-                <div class="grid">
-                    {input("Name", n, None)}
-                    <div class="field wide"><label>"Root folder"</label>
-                        <div style="display:flex;gap:8px">
-                            <input type="text" class="mono" aria-label="Root folder" style="flex:1" placeholder="\\\\server\\Packaging\\Contoso"
-                                prop:value=root on:input=move |ev| root.set(event_target_value(&ev)) />
-                            <button class="btn" type="button" on:click=browse>"Browse…"</button>
-                        </div></div>
-                </div>
-                {move || error.get().map(|e| view! { <p class="err-text">{e}</p> })}
-            };
-            let footer = view! {
-                <span class="hint"></span>
-                <button class="btn" type="button" on:click=|_| close()>"Cancel"</button>
-                <button class="btn primary" type="button" prop:disabled=move || busy.get() on:click=add>"Add company"</button>
-            };
-            dialog("Add company".into(), false, body, footer).into_any()
-        }
-        Some(name) => {
-            let loaded = RwSignal::new(None::<CompanyView>);
-            let values: Vec<RwSignal<String>> = COMPANY_FIELDS
-                .iter()
-                .map(|_| RwSignal::new(String::new()))
-                .collect();
-            let values = StoredValue::new(values);
-            let template = RwSignal::new(String::new());
-            let dp = RwSignal::new(String::new());
-            let method = RwSignal::new("none".to_string());
-            let n2 = name.clone();
-            spawn_local(async move {
-                match api::call::<CompanyView>("company_get", json!({ "name": n2 })).await {
-                    Ok(v) => {
-                        values.with_value(|vals| {
-                            for ((path, _, _), sig) in COMPANY_FIELDS.iter().zip(vals) {
-                                sig.set(get_path(&v.config, path));
-                            }
-                        });
-                        template.set(get_path(&v.config, "default_template"));
-                        method.set(match get_path(&v.config, "signing.method") {
-                            m if m.is_empty() => "none".into(),
-                            m => m,
-                        });
-                        dp.set(
-                            v.config
-                                .pointer("/sccm/dp_groups")
-                                .and_then(Value::as_array)
-                                .map(|a| {
-                                    a.iter()
-                                        .filter_map(Value::as_str)
-                                        .collect::<Vec<_>>()
-                                        .join(", ")
-                                })
-                                .unwrap_or_default(),
-                        );
-                        loaded.set(Some(v));
-                    }
-                    Err(e) => error.set(Some(e)),
+    let (n, root) = (RwSignal::new(String::new()), RwSignal::new(String::new()));
+    let browse = move |_| {
+        spawn_local(async move {
+            if let Ok(Some(p)) = api::call::<Option<String>>("pick_folder", api::None {}).await {
+                root.set(p);
+            }
+        });
+    };
+    let add = move |_| {
+        busy.set(true);
+        spawn_local(async move {
+            match api::call::<Settings>(
+                "company_add",
+                json!({ "name": n.get_untracked(), "root": root.get_untracked() }),
+            )
+            .await
+            {
+                Ok(s) => {
+                    c.set_settings(s);
+                    c.modal.set(Modal::None);
+                    c.load_index(false);
                 }
-            });
-            let field = move |i: usize| {
-                let (_, label, mono) = COMPANY_FIELDS[i];
-                let sig = values.with_value(|v| v[i]);
-                view! {
-                    <div class="field"><label>{label}</label>
-                        <input type="text" class:mono=mono aria-label=label prop:value=sig on:input=move |ev| sig.set(event_target_value(&ev)) /></div>
-                }
-            };
-            let section = move |title: &'static str,
-                                prefix: &'static str,
-                                feature: Option<&'static str>| {
-                let idx: Vec<usize> = COMPANY_FIELDS
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, f)| f.0.starts_with(prefix))
-                    .map(|(i, _)| i)
-                    .collect();
-                view! {
-                    <section class="group" data-feature=feature><h3>{title}</h3>
-                        <div class="grid">{idx.into_iter().map(field).collect_view()}
-                            {(prefix == "sccm").then(|| view! {
-                                <div class="field"><label>"DP groups"</label>
-                                    <input type="text" aria-label="DP groups" prop:value=dp on:input=move |ev| dp.set(event_target_value(&ev)) /></div>
-                            })}
-                            {(prefix == "signing").then(|| view! {
-                                <div class="field"><label>"Method"</label>
-                                    <select aria-label="Method" on:change=move |ev| method.set(event_target_value(&ev))>
-                                        {[("none", "Not signed"), ("thumbprint", "Certificate thumbprint"), ("pfx", "PFX file"), ("trusted-signing", "Azure Trusted Signing (not yet)")]
-                                            .into_iter().map(|(v, l)| view! { <option value=v selected=move || method.get() == v>{l}</option> }).collect_view()}
-                                    </select></div>
-                            })}
-                        </div>
-                    </section>
-                }
-            };
-            let n3 = name.clone();
-            let pfx_name = StoredValue::new(name.clone());
-            let save = move |_| {
-                let mut patch = json!({});
-                values.with_value(|vals| {
-                    for ((path, _, _), sig) in COMPANY_FIELDS.iter().zip(vals) {
-                        let v = sig.get_untracked();
-                        put_path(
-                            &mut patch,
-                            path,
-                            if v.trim().is_empty() {
-                                Value::Null
-                            } else {
-                                v.trim().into()
-                            },
-                        );
-                    }
-                });
-                let t = template.get_untracked();
-                put_path(
-                    &mut patch,
-                    "default_template",
-                    if t.is_empty() || t == "builtin" {
-                        Value::Null
-                    } else {
-                        t.into()
-                    },
-                );
-                put_path(&mut patch, "signing.method", method.get_untracked().into());
-                let groups: Vec<String> = dp
-                    .get_untracked()
-                    .split(',')
-                    .map(|s| s.trim().to_string())
-                    .filter(|s| !s.is_empty())
-                    .collect();
-                put_path(&mut patch, "sccm.dp_groups", json!(groups));
-                let name = n3.clone();
-                busy.set(true);
-                spawn_local(async move {
-                    match api::call::<CompanyView>(
-                        "company_save",
-                        json!({ "name": name, "patch": patch }),
-                    )
-                    .await
-                    {
-                        Ok(_) => {
-                            c.modal.set(Modal::None);
-                            c.say("Company saved");
-                        }
-                        Err(e) => error.set(Some(e)),
-                    }
-                    busy.set(false);
-                });
-            };
-            let body = view! {
-                <p class="hint" style="margin:0 0 12px">"Saved in "<span class="mono">{move || loaded.with(|l| l.as_ref().map(|l| format!("{}\\.adtwrap\\company.toml", l.root)))}</span>". Passwords and tokens are never stored here."</p>
-                <section class="group"><h3>"General"</h3><div class="grid">
-                    {field(0)}
-                    <div class="field"><label>"Default template"</label>
-                        <select aria-label="Default template" on:change=move |ev| template.set(event_target_value(&ev))>
-                            <option value="builtin" selected=move || template.get().is_empty()>"builtin"</option>
-                            {move || loaded.with(|l| l.as_ref().map(|l| l.templates.clone()).unwrap_or_default()).into_iter().map(|t| {
-                                let t2 = t.clone();
-                                let v = t.clone(); view! { <option value=v selected=move || template.get() == t2>{t}</option> }
-                            }).collect_view()}
-                        </select></div>
-                </div></section>
-                {section("Branding", "branding.", None)}
-                {section("Intune", "intune.", Some("intune"))}
-                {section("Configuration Manager", "sccm.", Some("sccm"))}
-                {section("Code signing", "signing.", None)}
-                <Show when=move || method.get() == "pfx">
-                    {move || pfx_password(pfx_name.get_value(), loaded)}
-                </Show>
-                {move || error.get().map(|e| view! { <p class="err-text">{e}</p> })}
-            };
-            let footer = view! {
-                <span class="hint">"Publishing and signing settings are used by later releases; they can be filled in now."</span>
-                <button class="btn" type="button" on:click=|_| close()>"Cancel"</button>
-                <button class="btn primary" type="button" prop:disabled=move || busy.get() on:click=save>"Save"</button>
-            };
-            dialog(format!("Company: {name}"), false, body, footer).into_any()
-        }
-    }
+                Err(e) => error.set(Some(e)),
+            }
+            busy.set(false);
+        });
+    };
+    let body = view! {
+        <p class="hint" style="margin:0 0 12px">"A company is a folder. adtwrap keeps its settings in "<span class="mono">".adtwrap\\company.toml"</span>" inside it, so they travel with the folder, and creates the folder if it does not exist."</p>
+        <div class="grid">
+            {input("Name", n, None)}
+            <div class="field wide"><label>"Root folder"</label>
+                <div style="display:flex;gap:8px">
+                    <input type="text" class="mono" aria-label="Root folder" style="flex:1" placeholder="\\\\server\\Packaging\\Contoso"
+                        prop:value=root on:input=move |ev| root.set(event_target_value(&ev)) />
+                    <button class="btn" type="button" on:click=browse>"Browse…"</button>
+                </div></div>
+        </div>
+        {move || error.get().map(|e| view! { <p class="err-text">{e}</p> })}
+    };
+    let footer = view! {
+        <span class="hint"></span>
+        <button class="btn" type="button" on:click=|_| close()>"Cancel"</button>
+        <button class="btn primary" type="button" prop:disabled=move || busy.get() on:click=add>"Add company"</button>
+    };
+    dialog("Add company".into(), false, body, footer)
 }
 
 fn doc(path: String) -> impl IntoView {
@@ -620,56 +704,4 @@ fn doc(path: String) -> impl IntoView {
         }>"Show in Explorer"</button>
     };
     dialog(title, true, body, footer)
-}
-
-/// The PFX password goes straight to Windows Credential Manager; it is never shown again.
-fn pfx_password(company: String, loaded: RwSignal<Option<CompanyView>>) -> impl IntoView {
-    let c = ctx();
-    let pw = RwSignal::new(String::new());
-    let company = StoredValue::new(company);
-    let store = move |password: Option<String>| {
-        let name = company.get_value();
-        spawn_local(async move {
-            let clearing = password.is_none();
-            match api::run(
-                "pfx_password",
-                json!({ "name": name, "password": password }),
-            )
-            .await
-            {
-                Ok(()) => {
-                    pw.set(String::new());
-                    loaded.update(|l| {
-                        if let Some(l) = l {
-                            l.pfx_password_set = !clearing
-                        }
-                    });
-                    c.say(if clearing {
-                        "PFX password removed"
-                    } else {
-                        "PFX password stored in Credential Manager"
-                    });
-                }
-                Err(e) => c.say(e),
-            }
-        });
-    };
-    let set = move || loaded.with(|l| l.as_ref().is_some_and(|l| l.pfx_password_set));
-    view! {
-        <section class="group"><h3>"PFX password"</h3>
-            <p class="hint" style="margin:0 0 8px">{move || if set() {
-                "A password is stored in Windows Credential Manager for this company."
-            } else {
-                "No password is stored yet. It is kept in Windows Credential Manager, never in company.toml."
-            }}</p>
-            <div style="display:flex;gap:8px;flex-wrap:wrap">
-                <input type="password" aria-label="PFX password" autocomplete="off" style="flex:1;min-width:200px"
-                    prop:value=pw on:input=move |ev| pw.set(event_target_value(&ev)) />
-                <button class="btn small" type="button" prop:disabled=move || pw.get().is_empty()
-                    on:click=move |_| store(Some(pw.get_untracked()))>"Store"</button>
-                <button class="btn small ghost" type="button" prop:disabled=move || !set()
-                    on:click=move |_| store(None)>"Remove"</button>
-            </div>
-        </section>
-    }
 }

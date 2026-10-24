@@ -23,12 +23,17 @@ pub fn view() -> impl IntoView {
             c.save_now().await;
             match api::call::<Vec<String>>(
                 "import_installer",
-                json!({ "project_dir": dir, "installer": path }),
+                json!({ "project_dir": dir, "installer": path.clone() }),
             )
             .await
             {
                 Ok(changes) => {
-                    c.say(changes.join("; "));
+                    c.note(format!(
+                        "Imported {} into {}: {}",
+                        super::file_name(&path),
+                        c.package_name(),
+                        changes.join("; ")
+                    ));
                     c.reload();
                 }
                 Err(e) => c.say(e),

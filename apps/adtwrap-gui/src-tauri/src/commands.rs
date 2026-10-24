@@ -9,10 +9,11 @@ use std::sync::{Mutex, OnceLock};
 
 use adtwrap_app::{BuildOptions, BuildReport, Env, NewPackage, NewRequest, Preview};
 use adtwrap_core::ProjectDir;
-use adtwrap_types::{Arch, Catalog, Diagnostic, Project};
+use adtwrap_types::{Arch, Catalog, Diagnostic, InstallAs, Project};
 use adtwrap_workspace::company::CompanyConfig;
 use adtwrap_workspace::index::{self, Entry, Index};
 use adtwrap_workspace::lock::{self, LockInfo};
+use adtwrap_workspace::recent::Recent;
 use adtwrap_workspace::{Company, PackagePath, Settings};
 use base64::Engine;
 use serde::{Deserialize, Serialize};
@@ -34,6 +35,8 @@ pub struct State {
     open: Mutex<Option<PathBuf>>,
     /// For telling the front end the lock was lost.
     app: OnceLock<AppHandle>,
+    /// The package the window has open and the step each was left on (`recent.toml`).
+    recent: Mutex<Recent>,
 }
 
 impl State {
@@ -46,6 +49,7 @@ impl State {
             Err(err) => (Settings::default(), Some(err.to_string())),
         };
         Self {
+            recent: Mutex::new(Recent::load(&dir)),
             dir,
             settings: Mutex::new(settings),
             load_error,
@@ -67,6 +71,15 @@ impl State {
         s.save(&self.dir).map_err(e)?;
         *self.settings.lock().expect("settings lock") = s.clone();
         Ok(s)
+    }
+
+    /// A registered company by name.
+    fn named(&self, name: &str) -> R<Company> {
+        let s = self.settings();
+        let c = s
+            .company(name)
+            .ok_or_else(|| format!("no company named {name}"))?;
+        Company::open(&c.name, &c.root).map_err(e)
     }
 
     fn active(&self) -> R<Company> {
@@ -317,23 +330,64 @@ fn company_view(c: &Company) -> CompanyView {
 
 #[tauri::command(rename_all = "snake_case")]
 pub fn company_get(state: tauri::State<'_, State>, name: String) -> R<CompanyView> {
-    let s = state.settings();
-    let c = s
-        .company(&name)
-        .ok_or_else(|| format!("no company named {name}"))?;
-    Ok(company_view(&Company::open(&c.name, &c.root).map_err(e)?))
+    Ok(company_view(&state.named(&name)?))
 }
 
 #[tauri::command(rename_all = "snake_case")]
 pub fn company_save(state: tauri::State<'_, State>, name: String, patch: Value) -> R<CompanyView> {
-    let s = state.settings();
-    let c = s
-        .company(&name)
-        .ok_or_else(|| format!("no company named {name}"))?;
-    let mut company = Company::open(&c.name, &c.root).map_err(e)?;
+    let mut company = state.named(&name)?;
     company.config = patched(&company.config, patch)?;
     company.save().map_err(e)?;
     Ok(company_view(&company))
+}
+
+/// The patterns in a company's `.adtwrapootprint-ignore.txt`.
+#[tauri::command(rename_all = "snake_case")]
+pub fn company_ignore_get(state: tauri::State<'_, State>, name: String) -> R<Vec<String>> {
+    Ok(adtwrap_app::company_ignore(&state.named(&name)?))
+}
+
+/// Rewrites a company's `.adtwrapootprint-ignore.txt` with `patterns`; the file name is
+/// fixed and the folder is the company's own, so nothing else can be written.
+#[tauri::command(rename_all = "snake_case")]
+pub fn company_ignore_set(
+    state: tauri::State<'_, State>,
+    name: String,
+    patterns: Vec<String>,
+) -> R<Vec<String>> {
+    adtwrap_app::set_company_ignore(&state.named(&name)?, &patterns).map_err(e)
+}
+
+/// The package the window had open when it closed, when it is still there and belongs to
+/// the active company.
+#[tauri::command(rename_all = "snake_case")]
+pub fn recent_open(state: tauri::State<'_, State>) -> Option<String> {
+    let dir = state.recent.lock().expect("recent lock").open.clone()?;
+    let company = state.active().ok()?;
+    let (owner, dir) = state.guard(&dir.display().to_string()).ok()?;
+    (owner.name.eq_ignore_ascii_case(&company.name)
+        && dir.join(adtwrap_types::PROJECT_FILE).is_file())
+    .then(|| display(&dir))
+}
+
+/// Notes what the window has open: `project_dir` on `step`, or nothing (`None`) after the
+/// package was closed.
+#[tauri::command(rename_all = "snake_case")]
+pub fn recent_note(
+    state: tauri::State<'_, State>,
+    project_dir: Option<String>,
+    step: Option<String>,
+) -> R<()> {
+    let dir = match project_dir {
+        Some(d) => Some(state.guard(&d)?.1),
+        None => None,
+    };
+    let mut recent = state.recent.lock().expect("recent lock");
+    if let (Some(dir), Some(step)) = (&dir, step.filter(|s| !s.is_empty() && s.len() < 40)) {
+        recent.set_step(dir, &step);
+    }
+    recent.open = dir;
+    recent.save(&state.dir).map_err(e)
 }
 
 // ---------------------------------------------------------------- packages
@@ -563,6 +617,8 @@ pub struct OpenView {
     documentation: Vec<String>,
     documentation_dir: String,
     company: String,
+    /// The step the package was left on, from `recent.toml`.
+    last_step: Option<String>,
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -617,6 +673,12 @@ pub async fn open_project(
         documentation: names(&docs, ""),
         documentation_dir: display(&docs),
         company: company.name,
+        last_step: state
+            .recent
+            .lock()
+            .expect("recent lock")
+            .step(&dir)
+            .map(str::to_string),
         project: pd.project,
         read_only,
         held_by,
@@ -704,7 +766,7 @@ pub async fn pick_file(app: AppHandle, kind: String) -> R<Option<String>> {
     let d = app.dialog().file();
     let d = match kind.as_str() {
         "installer" => d.add_filter("Installers", &["msi", "exe"]),
-        "icon" => d.add_filter("Icons", &["png", "exe", "msi"]),
+        "icon" => d.add_filter("Icons", &["png", "ico", "exe", "msi"]),
         "reg" => d.add_filter("Registry files", &["reg"]),
         _ => d,
     };
@@ -765,11 +827,14 @@ pub struct NewReq {
     arch: Arch,
     lang: String,
     template: Option<String>,
+    #[serde(default)]
+    install_as: Option<InstallAs>,
 }
 
 #[tauri::command(rename_all = "snake_case")]
 pub async fn new_package(state: tauri::State<'_, State>, req: NewReq) -> R<NewPackage> {
     let company = state.active()?;
+    let personal = state.settings().package_defaults;
     let some = |s: String| Some(s).filter(|s| !s.trim().is_empty());
     adtwrap_app::new_package(
         &company,
@@ -781,6 +846,8 @@ pub async fn new_package(state: tauri::State<'_, State>, req: NewReq) -> R<NewPa
             arch: Some(req.arch),
             lang: some(req.lang),
             template: req.template.filter(|t| t != "builtin" && !t.is_empty()),
+            install_as: req.install_as,
+            personal,
         },
         &Env::current(),
     )
@@ -815,7 +882,8 @@ pub async fn import_installer(
     adtwrap_app::import_installer(&dir, Path::new(&installer)).map_err(e)
 }
 
-/// Replaces `Assets\AppIcon.png` from a PNG, or from the icon inside an EXE or MSI.
+/// Replaces `Assets\AppIcon.png` from a PNG or an ICO, or from the icon inside an EXE or
+/// MSI.
 #[tauri::command(rename_all = "snake_case")]
 pub async fn set_icon(
     state: tauri::State<'_, State>,
@@ -830,6 +898,8 @@ pub async fn set_icon(
         .map(str::to_ascii_lowercase)
     {
         Some(x) if x == "png" => std::fs::read(&src).map_err(e)?,
+        Some(x) if x == "ico" => adtwrap_inspect::ico_to_png(&std::fs::read(&src).map_err(e)?)
+            .ok_or("no image could be read from that icon")?,
         _ => adtwrap_inspect::inspect(&src)
             .map_err(e)?
             .icon_png
@@ -1141,6 +1211,15 @@ pub struct PublishInfo {
     sccm_script: Option<String>,
     workspaceone: Option<Ws1Files>,
     console: bool,
+    /// When the release was built, `yyyy-MM-dd HH:mm` as test runs are dated; none before
+    /// the first build.
+    built_at: Option<String>,
+    /// Whether the project file is unchanged since the release was built; none before the
+    /// first build. Saving writes the file only when the project changed.
+    release_current: Option<bool>,
+    /// What to enter in the Intune admin center, field by field; empty while Intune is
+    /// off.
+    intune_values: Vec<adtwrap_gen::docs::IntuneValue>,
 }
 
 /// What a build wrote to `Release\WorkspaceONE` for upload in the UEM console.
@@ -1169,11 +1248,37 @@ pub async fn publish_info(state: tauri::State<'_, State>, project_dir: String) -
     } else {
         None
     };
+    let manifest = p.release_detection().join(index::MANIFEST);
+    let built_at = std::fs::read_to_string(&manifest)
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .and_then(|m| {
+            m.get("built_at")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
+        .map(|t| t.get(..16).unwrap_or(&t).replace('T', " "));
+    let modified = |f: &Path| std::fs::metadata(f).and_then(|m| m.modified()).ok();
+    let release_current = modified(&manifest).map(|built| {
+        modified(&p.project().join(adtwrap_types::PROJECT_FILE))
+            .is_none_or(|changed| changed <= built)
+    });
+    let settings = state.settings();
+    let intune_values = if settings.features.intune {
+        ProjectDir::open(&dir)
+            .map(|pd| adtwrap_app::publish::intune_values(&settings, &pd.project))
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
     Ok(PublishInfo {
         intunewin,
         sccm_script: script.is_file().then(|| display(&script)),
         workspaceone,
         console: std::env::var_os("SMS_ADMIN_UI_PATH").is_some(),
+        built_at,
+        release_current,
+        intune_values,
     })
 }
 
@@ -1242,6 +1347,27 @@ pub async fn publish_sccm(
         }
     }
     if out.status.success() {
+        if !what_if {
+            // Recorded for the package tree; failing to note it does not fail the publish.
+            let env = Env::current();
+            let when = env
+                .datetime
+                .get(..16)
+                .unwrap_or(&env.date)
+                .replace('T', " ");
+            let entry = index::Published {
+                to: "Configuration Manager".into(),
+                when,
+                by: env.user.clone(),
+            };
+            if index::record_published(&p, entry).is_ok() {
+                let mut idx = Index::load(&company.root).unwrap_or_default();
+                if !idx.entries.is_empty() {
+                    idx.upsert(index::entry_for(&p));
+                    let _ = idx.save(&company.root);
+                }
+            }
+        }
         Ok(())
     } else {
         Err(format!(

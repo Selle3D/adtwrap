@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use adtwrap_types::ParamValue;
 use serde::{Deserialize, Serialize};
 
-use crate::{Error, Result, io, read_toml, write_toml};
+use crate::{Error, PackageDefaults, Result, io, read_toml, write_toml};
 
 pub const DIR: &str = ".adtwrap";
 pub const FILE: &str = "company.toml";
@@ -23,6 +23,13 @@ pub struct CompanyConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_template: Option<String>,
     pub branding: Branding,
+    /// Put before `Vendor_Name` in the Active Setup key of a new package, so the company's
+    /// entries sort together (`Contoso_Igor_Pavlov_7-Zip`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub active_setup_prefix: Option<String>,
+    /// What a new package starts with; wins over the packager's own defaults.
+    #[serde(skip_serializing_if = "PackageDefaults::is_empty")]
+    pub package_defaults: PackageDefaults,
     /// Defaults for `config.psd1`, overridden per project by `[config]`.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub config: BTreeMap<String, BTreeMap<String, ParamValue>>,
@@ -213,6 +220,49 @@ mod tests {
             c.asset(r"assets\logo.png"),
             Some(c.meta_dir().join(r"assets\logo.png"))
         );
+    }
+
+    #[test]
+    fn a_company_toml_from_before_the_defaults_still_loads() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join(DIR)).unwrap();
+        std::fs::write(
+            dir.path().join(DIR).join(FILE),
+            r##"# adtwrap company settings.
+
+company_name = "Contoso IT"
+default_template = "contoso"
+
+[branding]
+accent_color = "#0B5CAD"
+
+[config.Toolkit]
+LogPath = 'C:\Logs'
+
+[intune]
+
+[sccm]
+site_code = "P01"
+dp_groups = ["All DPs"]
+
+[signing]
+method = "none"
+"##,
+        )
+        .unwrap();
+        let c = Company::open("Contoso", dir.path()).unwrap();
+        assert_eq!(c.config.company_name.as_deref(), Some("Contoso IT"));
+        assert!(c.config.package_defaults.is_empty());
+        assert_eq!(c.config.active_setup_prefix, None);
+
+        // And the new parts round-trip.
+        let mut c = c;
+        c.config.active_setup_prefix = Some("Contoso".into());
+        c.config.package_defaults.deploy_mode = Some(adtwrap_types::DeployMode::Silent);
+        c.config.package_defaults.categories = Some(vec!["Utilities".into()]);
+        c.save().unwrap();
+        let back = Company::open("Contoso", dir.path()).unwrap();
+        assert_eq!(back.config, c.config);
     }
 
     #[test]

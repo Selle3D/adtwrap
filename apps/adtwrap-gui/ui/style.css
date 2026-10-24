@@ -79,6 +79,8 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .chip { display: flex; gap: 8px; align-items: baseline; padding: 4px 10px; border-radius: 999px; background: var(--accent-soft); min-width: 0; }
 .chip b { white-space: nowrap; }
 .chip span { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+button.chip { border: 1px solid transparent; font: inherit; color: inherit; cursor: pointer; text-align: left; }
+button.chip:hover { border-color: var(--accent); }
 .spacer { flex: 1; }
 .btn { border: 1px solid var(--line); background: var(--surface); padding: 6px 12px; border-radius: var(--r); cursor: pointer; white-space: nowrap; }
 .btn:hover { background: var(--surface-2); }
@@ -92,6 +94,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .editor { display: grid; grid-template-columns: 200px minmax(0, 1fr) minmax(0, 0.9fr); height: 100%; }
 .rail { border-right: 1px solid var(--line); background: var(--surface); padding: 10px 8px; display: flex; flex-direction: column; gap: 2px; overflow-y: auto; }
 .rail h4 { margin: 12px 8px 4px; font-size: 11px; text-transform: uppercase; letter-spacing: .08em; color: var(--faint); font-weight: 600; }
+.rail h4:first-child { margin-top: 4px; }
 .step { display: grid; grid-template-columns: 26px 1fr auto; align-items: center; gap: 6px; padding: 7px 8px; border: 0; background: transparent; border-radius: var(--r); cursor: pointer; text-align: left; }
 .step .idx { font: 500 11px var(--font-mono); color: var(--faint); }
 .step:hover { background: var(--surface-2); }
@@ -118,7 +121,7 @@ section.group > h3 { margin: 0 0 12px; font-size: 12px; text-transform: uppercas
 .from-note { font-size: 11.5px; color: var(--from); }
 .inherit { font-size: 11px; color: var(--faint); text-transform: none; letter-spacing: 0; font-weight: 400; }
 .badge { display: inline-flex; align-items: center; gap: 4px; padding: 1px 7px; border-radius: 999px; font-size: 11.5px; font-weight: 600; background: var(--surface-2); border: 1px solid var(--line); color: var(--muted); white-space: nowrap; }
-.badge.ok { color: var(--ok); } .badge.warn { color: var(--warn); } .badge.from { color: var(--from); border-color: var(--from); background: var(--from-soft); }
+.badge.ok { color: var(--ok); } .badge.warn { color: var(--warn); } .badge.err { color: var(--danger); } .badge.from { color: var(--from); border-color: var(--from); background: var(--from-soft); }
 .badge.kind { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
 .toggles { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 8px 16px; }
 .toggle { display: flex; gap: 8px; align-items: flex-start; }
@@ -259,6 +262,15 @@ table.list td { padding: 6px 8px; border-bottom: 1px solid var(--line); vertical
 
 .linkbtn { border: 0; background: none; padding: 0; color: var(--accent); cursor: pointer; text-align: left; text-decoration: underline; text-underline-offset: 2px; text-decoration-color: color-mix(in srgb, var(--accent) 40%, transparent); }
 .linkbtn:hover { text-decoration-color: var(--accent); }
+/* problems: a row goes to its field */
+.diag-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
+.diag-row { display: grid; grid-template-columns: auto 1fr auto; gap: 10px; align-items: baseline; width: 100%; padding: 5px 8px; border: 0; border-radius: var(--r); background: none; font: inherit; color: inherit; text-align: left; cursor: pointer; }
+.diag-row:hover { background: var(--surface-2); }
+.diag-row .loc { font: 12px var(--font-mono); color: var(--faint); overflow-wrap: anywhere; }
+/* the field a problem pointed at, for a moment */
+.jumped { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: var(--r); animation: adt-jump 1.8s ease-out forwards; }
+@keyframes adt-jump { 0%, 60% { outline-color: var(--accent); } 100% { outline-color: transparent; } }
+@media (prefers-reduced-motion: reduce) { .jumped { animation-timing-function: steps(1, end); } }
 .folder .linkbtn { font-size: 12.5px; }
 .dialog.wide { width: min(900px, 100%); }
 .md-out.doc { max-height: none; border: 0; padding: 0; }
@@ -290,15 +302,15 @@ table.list td { padding: 6px 8px; border-bottom: 1px solid var(--line); vertical
   background: var(--surface); border-top: 1px solid var(--line); font-size: 12px; color: var(--muted); }
 .status .path { font-family: var(--font-mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; max-width: 46ch; }
 .status .diag { display: flex; gap: 12px; margin-left: auto; }
-.status .e { color: var(--danger); } .status .w { color: var(--warn); }
+.status .e { color: var(--danger); } .status .w { color: var(--warn); } .status .ok { color: var(--ok); }
 
 /* modal */
 .modal { position: fixed; inset: 0; background: rgba(10, 16, 28, .5); display: grid; place-items: center; z-index: 10; padding: 16px; }
-.dialog { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; width: min(760px, 100%); max-height: 100%; display: grid; grid-template-rows: auto 1fr auto; box-shadow: 0 20px 50px rgba(0,0,0,.3); }
+.dialog { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; width: min(760px, 100%); max-height: calc(100vh - 32px); display: grid; grid-template-rows: auto 1fr auto; box-shadow: 0 20px 50px rgba(0,0,0,.3); }
 .dialog > header, .dialog > footer { display: flex; align-items: center; gap: 10px; padding: 12px 18px; }
 .dialog > header { border-bottom: 1px solid var(--line); } .dialog > footer { border-top: 1px solid var(--line); }
 .dialog > header h2 { margin: 0; font-size: 17px; flex: 1; }
-.dialog .body { overflow-y: auto; padding: 16px 18px; }
+.dialog .body { overflow-y: auto; min-height: 0; padding: 16px 18px; }
 .drop { border: 2px dashed var(--accent); border-radius: var(--r); padding: 14px; display: flex; gap: 14px; align-items: center; background: var(--accent-soft); flex-wrap: wrap; }
 .drop .file { font: 600 13px var(--font-mono); }
 .dest { margin-top: 14px; font: 12.5px/1.6 var(--font-mono); background: var(--surface-2); border: 1px solid var(--line); border-radius: var(--r); padding: 8px 12px; overflow-x: auto; white-space: pre; }

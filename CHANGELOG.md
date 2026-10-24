@@ -20,9 +20,41 @@ All notable changes to adtwrap are listed here. The format follows
   entry.
 - Importing a `.reg` file sends HKCU to plain calls in a package that installs for the
   user, and asks for one that installs as SYSTEM: the per-user part, or every profile now.
-- Build & Test and `adtwrap test --check new-logon` run the per-user part again as the
+- The Test step and `adtwrap test --check new-logon` run the per-user part again as the
   signed-in user, as at a new logon. After an uninstall the sandbox runs the cleanup as
   at the next logon, and the stub's logs come back with the run.
+- The window's steps are grouped in the rail (Package, Logic, Users, Advanced, Ship) and
+  numbered 01 to 12. Build & Test is now two steps, Build and Test, and Configuration is
+  called Toolkit config. The title bar has "Build and test"; "Test in Windows Sandbox" in
+  the menus starts the test at once. A problem in a list jumps to its field. The rail shows
+  whether the build is current, the last test passed and the package is ready to publish,
+  and a package reopens on the step you left it on.
+- Settings has tabs: App, Company, Package defaults, Test and sandbox, Toolkit and
+  Publishing. Package defaults (`[package_defaults]` in `company.toml` and `settings.toml`)
+  apply to a new package, the company's first, then the personal ones, then the built-in
+  values; `adtwrap new` uses the personal ones too. Test and sandbox also sets the default
+  choices for the Test step (`[test]`). "Open the last package again" (`[startup]`,
+  `recent.toml`) is on by default. The Active Setup key prefix and the footprint ignore list
+  are edited in the Company tab. The company dialog is only for adding a company.
+- `adtwrap new` and the New package dialog set Install for.
+- Undo and redo (Ctrl+Z, Ctrl+Shift+Z or Ctrl+Y, and arrows in the title bar). Changes that
+  touch many things ask first.
+- A dropped file does what fits: an installer for an app that already has packages offers a
+  new version, an installer with a package open can be imported into it, a `.reg` file is
+  imported and a `.png` or `.ico` becomes the icon. New version is also in the editor.
+- Shortcuts: Ctrl+N, Ctrl+O, Ctrl+B, Ctrl+Shift+B, Ctrl+T, Ctrl+1 to 9, Ctrl+PgUp and
+  Ctrl+PgDn.
+- General keeps rarely changed fields under "More options". A bell in the status bar lists
+  what the window has told you.
+- The Packages view shows which versions are tested and published
+  (`Documentation\published.json`) and can filter to "Test not passed".
+- Publish has a Ready to publish checklist that warns and does not block, and for Intune a
+  "Copy values" table. Build, test, sandbox session and publish show elapsed time.
+
+### Changed
+
+- Network access in the sandbox is set in Settings → Test and sandbox, no longer on the
+  Test step.
 
 ### Security
 
@@ -31,6 +63,11 @@ All notable changes to adtwrap are listed here. The format follows
 
 ### Fixed
 
+- The package chip in the title bar returns to the editor; the changelog line is cleared
+  after a build and when another package opens; the Test step's choices survive leaving the
+  step; read-only locks the Toolkit config fields; detection suggestions refresh after a
+  test; the message after a test counts leftovers and failed checks; the documentation
+  viewer scrolls.
 - A step added or removed in the window no longer moves the whole list to the end of
   `adtwrap.toml` and drops the comments above its entries. A new step goes after the last
   one of its list, and a moved entry moves in the file with its sub-tables.
@@ -39,7 +76,7 @@ All notable changes to adtwrap are listed here. The format follows
 
 ### Added
 
-- Cleanup for what an uninstall leaves behind: Build & Test → "Clean up what the uninstall
+- Cleanup for what an uninstall leaves behind: Build & Test (now Test) → "Clean up what the uninstall
   left", or `adtwrap cleanup [--apply]`, suggests Post-Uninstall steps (`Remove-ADTFolder`,
   `Remove-ADTFile`, `Remove-ADTRegistryKey`, per user through
   `Invoke-ADTAllUsersRegistryAction`, services, scheduled tasks, firewall rules, machine

@@ -1,4 +1,4 @@
-//! 5 Behaviour (what the user sees) and 6 Configuration (`config.psd1` overrides).
+//! 6 Behaviour (what the user sees) and 8 Toolkit config (`config.psd1` overrides).
 
 use adtwrap_types::{ParamValue, ProcessToClose};
 use leptos::prelude::*;
@@ -47,7 +47,7 @@ pub fn behaviour() -> impl IntoView {
     };
     let proc_row = move |i: usize| {
         view! {
-            <tr>
+            <tr data-key=format!("behaviour.processes_to_close[{i}]")>
                 <td><input type="text" class="mono" aria-label="Process name" style="width:100%"
                     prop:value=move || proc_get(i).0 prop:readOnly=move || c.read_only()
                     on:input=move |ev| proc_set(i, Some(event_target_value(&ev)), None) /></td>
@@ -55,7 +55,7 @@ pub fn behaviour() -> impl IntoView {
                     prop:value=move || proc_get(i).1 prop:readOnly=move || c.read_only()
                     on:input=move |ev| proc_set(i, None, Some(event_target_value(&ev))) /></td>
                 <td><button class="x" type="button" aria-label="Remove" prop:disabled=move || c.read_only()
-                    on:click=move |_| c.edit_at("behaviour.processes_to_close", |p| { if i < p.behaviour.processes_to_close.len() { p.behaviour.processes_to_close.remove(i); } })>"✕"</button></td>
+                    on:click=move |_| c.remove("Process removed", |p| { if i < p.behaviour.processes_to_close.len() { p.behaviour.processes_to_close.remove(i); } })>"✕"</button></td>
             </tr>
         }
     };
@@ -107,9 +107,9 @@ pub fn behaviour() -> impl IntoView {
 }
 
 /// `config.psd1` sections the toolkit has.
-const SECTIONS: &[&str] = &["Assets", "MSI", "Toolkit", "UI"];
+pub(crate) const SECTIONS: &[&str] = &["Assets", "MSI", "Toolkit", "UI"];
 
-fn shown(v: &ParamValue) -> String {
+pub(crate) fn shown(v: &ParamValue) -> String {
     match v {
         ParamValue::Bool(b) => {
             if *b {
@@ -126,7 +126,7 @@ fn shown(v: &ParamValue) -> String {
 }
 
 /// `$true`/`$false`, whole numbers and text, as the value is typed.
-fn typed(s: &str) -> ParamValue {
+pub(crate) fn typed(s: &str) -> ParamValue {
     let t = s.trim();
     match t.to_ascii_lowercase().as_str() {
         "$true" | "true" => ParamValue::Bool(true),
@@ -156,8 +156,9 @@ pub fn configuration() -> impl IntoView {
         let (s1, k1) = (section.clone(), key.clone());
         let (s2, k2) = (section.clone(), key.clone());
         let (s3, k3) = (section.clone(), key.clone());
+        let at = format!("config.{section}.{key}");
         view! {
-            <tr>
+            <tr data-key=at>
                 <td class="mono">{section}</td>
                 <td class="mono">{key}</td>
                 <td><input type="text" class="mono" style="width:100%" aria-label="Value"
@@ -199,8 +200,8 @@ pub fn configuration() -> impl IntoView {
         new_key.set(String::new());
     };
     view! {
-        {head("Configuration", "Values written into Config\\config.psd1 for this package. They override the company defaults, which override the toolkit's own.")}
-        {diagnostics(Step::Configuration)}
+        {head("Toolkit config", "Values written into Config\\config.psd1 for this package. They override the company defaults, which override the toolkit's own.")}
+        {diagnostics(Step::ToolkitConfig)}
         <section class="group">
             <h3>"Overrides"</h3>
             <div class="tablewrap"><table class="list">
@@ -211,11 +212,11 @@ pub fn configuration() -> impl IntoView {
                 <p class="note">"No overrides: the package uses the company defaults (CompanyName, accent colour, branding) and the toolkit's own values."</p>
             </Show>
             <div class="row-actions">
-                <select aria-label="Section" on:change=move |ev| new_section.set(event_target_value(&ev))>
+                <select aria-label="Section" prop:disabled=move || c.read_only() on:change=move |ev| new_section.set(event_target_value(&ev))>
                     {SECTIONS.iter().map(|s| view! { <option value=*s selected=*s == "Toolkit">{*s}</option> }).collect_view()}
                 </select>
                 <input type="text" class="mono" placeholder="Key, e.g. LogPath" aria-label="Key"
-                    prop:value=new_key on:input=move |ev| new_key.set(event_target_value(&ev)) />
+                    prop:disabled=move || c.read_only() prop:value=new_key on:input=move |ev| new_key.set(event_target_value(&ev)) />
                 <button class="btn small" type="button" prop:disabled=move || c.read_only() on:click=add>"+ Override"</button>
             </div>
             <p class="note">"Type $true or $false for switches; whole numbers stay numbers."</p>

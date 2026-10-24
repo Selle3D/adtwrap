@@ -21,6 +21,7 @@ mod sign;
 mod suggest;
 
 pub use framework::{FRAMEWORKS, Framework};
+pub use icon::from_ico as ico_to_png;
 pub use suggest::{Proposal, Provenance, suggest};
 
 #[derive(Debug, thiserror::Error)]

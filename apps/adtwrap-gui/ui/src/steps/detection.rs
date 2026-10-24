@@ -1,7 +1,6 @@
 //! 4 Detection: the rules a deployment tool uses to decide the app is installed. They go
 //! into `Release\Detection`; the deployment script does not change.
 
-use adtwrap_types::footprint::{DetectionSuggestion, UninstallEntry};
 use adtwrap_types::{DetectionRule, FileCheck, RegistryCheck, VersionOp};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
@@ -9,7 +8,6 @@ use serde_json::json;
 
 use super::{diagnostics, head};
 use crate::api;
-use crate::dto::TestInfo;
 use crate::editor::CodeEditor;
 use crate::state::{Ctx, Step, ctx};
 use crate::widgets::{tag, untag};
@@ -231,10 +229,10 @@ fn rule_editor(c: Ctx, i: usize, kind: &'static str) -> impl IntoView {
         _ => "Script",
     };
     view! {
-        <section class="group">
+        <section class="group" data-key=format!("detection[{i}]")>
             <h3><span class="badge kind">{title}</span>{format!("Rule {}", i + 1)}<span class="spacer"></span>
                 <button class="btn small" type="button" prop:disabled=move || c.read_only()
-                    on:click=move |_| c.edit(|p| { if i < p.detection.len() { p.detection.remove(i); } })>"Remove"</button>
+                    on:click=move |_| c.remove(format!("Rule {} removed", i + 1), |p| { if i < p.detection.len() { p.detection.remove(i); } })>"Remove"</button>
             </h3>
             {body}
         </section>
@@ -288,7 +286,7 @@ pub fn view() -> impl IntoView {
         c.project
             .with(|p| p.as_ref().is_some_and(|p| p.per_user.installer.is_some()))
     };
-    let active_setup = move |_| {
+    let use_active_setup = move || {
         let Some(project) = c.project.get_untracked() else {
             return;
         };
@@ -301,11 +299,27 @@ pub fn view() -> impl IntoView {
                 ),
                 Ok(rules) => {
                     c.edit(|p| p.detection = rules);
-                    c.say("Detection now looks for this version's Active Setup entry");
+                    c.say_undo("Detection now looks for this version's Active Setup entry");
                 }
                 Err(e) => c.say(e),
             }
         });
+    };
+    // The rules there are go: asked first when there are any.
+    let active_setup = move |_| {
+        let n = c
+            .project
+            .with_untracked(|p| p.as_ref().map_or(0, |p| p.detection.len()));
+        if n == 0 {
+            use_active_setup();
+        } else {
+            c.confirm(
+                "Detect by the Active Setup key",
+                format!("The {n} rule(s) there now are replaced by one for this version's entry under HKLM\\SOFTWARE\\Microsoft\\Active Setup\\Installed Components."),
+                "Replace the rules",
+                use_active_setup,
+            );
+        }
     };
     view! {
         {head("Detection", "All rules must match for the app to count as installed. They are written to Release\\Detection as a script and in the manifest.")}
@@ -336,25 +350,29 @@ pub fn view() -> impl IntoView {
 /// and its main program. "Use what the test found" takes the uninstall entry for detection
 /// and its name for the uninstall in one go.
 fn suggestions(c: Ctx) -> impl IntoView {
-    type Found = (String, Vec<DetectionSuggestion>, Vec<UninstallEntry>);
-    let found = RwSignal::new(None::<Found>);
-    if let Some(dir) = c.project_dir() {
-        spawn_local(async move {
-            if let Ok(info) =
-                api::call::<TestInfo>("test_info", json!({ "project_dir": dir })).await
-            {
-                found.set(
-                    info.runs
-                        .into_iter()
-                        .rev()
-                        .find(|r| !r.suggestions.is_empty())
-                        .map(|r| (r.when, r.suggestions, r.uninstall_entries)),
-                );
-            }
-        });
+    // Read from the runs in Ctx: a test that ends while this step is open lands there
+    // too, and the list follows.
+    if c.test_info.with_untracked(Option::is_none) {
+        c.load_tests();
     }
+    let found = move || {
+        c.test_info.with(|i| {
+            i.as_ref()?
+                .runs
+                .iter()
+                .rev()
+                .find(|r| !r.suggestions.is_empty())
+                .map(|r| {
+                    (
+                        r.when.clone(),
+                        r.suggestions.clone(),
+                        r.uninstall_entries.clone(),
+                    )
+                })
+        })
+    };
     let busy = RwSignal::new(false);
-    let apply = move |_| {
+    let apply_findings = move || {
         let Some(dir) = c.project_dir() else { return };
         busy.set(true);
         spawn_local(async move {
@@ -364,7 +382,7 @@ fn suggestions(c: Ctx) -> impl IntoView {
                 .await
             {
                 Ok(notes) => {
-                    c.say(notes.join(". "));
+                    c.note(format!("{}: {}", c.package_name(), notes.join(". ")));
                     c.reload();
                 }
                 Err(e) => c.say(e),
@@ -372,12 +390,30 @@ fn suggestions(c: Ctx) -> impl IntoView {
             busy.set(false);
         });
     };
+    // Detection and the uninstall change together: asked first.
+    let apply = move |_| {
+        let names = found()
+            .map(|(_, _, entries)| {
+                entries
+                    .iter()
+                    .map(|u| u.display_name.clone())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            })
+            .unwrap_or_default();
+        c.confirm(
+            "Use what the test found",
+            format!("Detection gets a rule for the uninstall entry the test found ({names}), in place of the placeholder rule or as the first rule, and the Uninstall-ADTApplication steps of the uninstall look for its name. Rules you wrote yourself stay."),
+            "Use it",
+            apply_findings,
+        );
+    };
     let in_use = move |rule: &DetectionRule| {
         c.project
             .with(|p| p.as_ref().is_some_and(|p| p.detection.contains(rule)))
     };
     move || {
-        found.get().map(|(when, list, entries)| {
+        found().map(|(when, list, entries)| {
             let names = entries
                 .iter()
                 .map(|u| format!("{} {}", u.display_name, u.display_version))

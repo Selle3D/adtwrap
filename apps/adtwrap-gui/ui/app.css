@@ -26,3 +26,55 @@ body { margin: 0; overflow: hidden; }
 .pu-row:first-of-type { border-top: 0; padding-top: 0; }
 .pu-head { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; font-size: 13px; color: var(--muted); }
 .pu-row .toggle { align-self: end; }
+/* Settings: a tab per area. */
+.settings .tabs { display: flex; flex-wrap: wrap; gap: 2px; border-bottom: 1px solid var(--line); margin: 0 0 16px; }
+.settings .tabs button { border: 0; border-bottom: 2px solid transparent; margin-bottom: -1px; background: none; color: var(--muted); font: inherit; font-weight: 500; padding: 8px 12px; cursor: pointer; }
+.settings .tabs button:hover { color: var(--fg); }
+.settings .tabs button[aria-selected="true"] { color: var(--fg); border-bottom-color: var(--accent); }
+.settings .note { color: var(--muted); font-size: 12.5px; margin: 8px 0 0; }
+.settings table.list input[type=text], .settings .row-actions input[type=text], .settings .row-actions select { padding: 5px 8px; border: 1px solid var(--line); border-radius: var(--r); background: var(--surface-2); min-width: 0; }
+.settings .field input[type=number], .settings input[type=password] { padding: 6px 9px; border: 1px solid var(--line); border-radius: var(--r); background: var(--surface-2); }
+/* Phase 4: undo, activity, folds, test and publish marks. */
+.toast { display: flex; gap: 12px; align-items: center; }
+.toast .linkbtn { color: var(--bg); font-weight: 600; text-decoration-color: currentColor; }
+.titlebar .undo { display: flex; gap: 2px; }
+.titlebar .undo .btn { padding-inline: 8px; font-size: 15px; line-height: 1; }
+.status .bell { position: relative; display: inline-flex; align-items: center; gap: 4px; border: 0; background: none; color: var(--muted); cursor: pointer; padding: 2px 4px; border-radius: var(--r); }
+.status .bell:hover, .status .bell[aria-expanded="true"] { color: var(--fg); background: var(--surface-2); }
+.status .bell .count { min-width: 16px; padding: 0 4px; border-radius: 999px; background: var(--accent); color: #fff; font-size: 10.5px; font-weight: 600; line-height: 16px; text-align: center; }
+.activity { position: fixed; right: max(12px, env(safe-area-inset-right, 0px)); bottom: calc(36px + env(safe-area-inset-bottom, 0px)); width: min(440px, calc(100vw - 24px)); max-height: min(60vh, 520px); display: grid; grid-template-rows: auto 1fr; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 14px 40px rgba(0,0,0,.25); z-index: 31; }
+.activity header { display: flex; gap: 8px; align-items: center; padding: 8px 10px 8px 14px; border-bottom: 1px solid var(--line); }
+.activity ul { list-style: none; margin: 0; padding: 6px 0; overflow-y: auto; font-size: 12.5px; }
+.activity li { display: grid; grid-template-columns: 42px 1fr; gap: 8px; padding: 5px 14px; }
+.activity li + li { border-top: 1px solid var(--line); }
+.activity li.empty { display: block; color: var(--muted); }
+.activity .time { font-family: var(--font-mono); color: var(--faint); }
+.step.dim > span:not(.idx) { opacity: .5; }
+details.more { margin-top: 14px; border-top: 1px solid var(--line); padding-top: 10px; }
+details.more > summary { cursor: pointer; font-weight: 600; font-size: 13px; display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
+details.more > summary .inherit { font-weight: 400; }
+.consequence { margin: 6px 0 0; }
+.panel > .consequence { margin: 0 0 14px; }
+.vmark { font-size: 10.5px; padding: 0 5px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); white-space: nowrap; margin-left: 4px; }
+.vmark.ok { color: var(--ok); } .vmark.warn { color: var(--warn); } .vmark.err { color: var(--danger); } .vmark.pub { color: var(--accent); }
+.status .bell { margin-left: auto; } .status .diag + .bell { margin-left: 0; }
+/* Phase 5: Ready to publish, Intune values, running times. */
+.elapsed, .titlebar .btn, .status .linkbtn { font-variant-numeric: tabular-nums; }
+.ready { list-style: none; margin: 0 0 4px; padding: 0; display: grid; gap: 2px; font-size: 13px; }
+.ready li { display: grid; grid-template-columns: 18px 1fr auto; gap: 8px; align-items: baseline; padding: 4px 6px; border-radius: var(--r); }
+.ready .mark { font-weight: 700; text-align: center; }
+.ready li.done .mark { color: var(--ok); }
+.ready li.open .mark { color: var(--faint); }
+.ready li.open .text { color: var(--muted); }
+.ready li.problem { background: color-mix(in srgb, var(--warn) 9%, transparent); }
+.ready li.problem .mark { color: var(--warn); }
+.ready .linkbtn { font-size: 12.5px; white-space: nowrap; }
+.ready-warnings { grid-column: 2 / -1; margin: 2px 0 4px; }
+.intune-values { margin-top: 12px; }
+.intune-values > summary { cursor: pointer; font-weight: 600; font-size: 13px; }
+table.values { table-layout: fixed; }
+table.values col.label { width: 34%; } table.values col.copy { width: 72px; }
+table.values td.label { color: var(--muted); }
+table.values td.value { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12.5px; }
+table.values td:last-child { text-align: right; }
+table.values tr.page th { text-transform: none; letter-spacing: 0; font-size: 12px; font-weight: 600; color: var(--fg); padding-top: 12px; }

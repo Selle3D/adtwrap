@@ -26,7 +26,7 @@ pub fn text(
 ) -> impl IntoView {
     let c = ctx();
     view! {
-        <div class="field">
+        <div class="field" data-key=key>
             <label>{label}</label>
             <input type="text" aria-label=label
                 prop:value=move || read(get)
@@ -58,7 +58,7 @@ pub fn area_opt(
 ) -> impl IntoView {
     let c = ctx();
     view! {
-        <div class="field wide">
+        <div class="field wide" data-key=key>
             <label>{label}</label>
             <textarea aria-label=label
                 prop:value=move || read(move |p| get(p).unwrap_or_default())
@@ -147,7 +147,7 @@ pub fn toggle(
 ) -> impl IntoView {
     let c = ctx();
     view! {
-        <label class="toggle">
+        <label class="toggle" data-key=key>
             <input type="checkbox"
                 prop:checked=move || read(get)
                 prop:disabled=move || c.read_only()
@@ -167,7 +167,7 @@ pub fn select(
 ) -> impl IntoView {
     let c = ctx();
     view! {
-        <div class="field">
+        <div class="field" data-key=key>
             <label>{label}</label>
             <select aria-label=label
                 prop:disabled=move || c.read_only()

@@ -19,6 +19,21 @@ enum For {
     User,
 }
 
+/// The fields behind More options, by key.
+const MORE: &[&str] = &[
+    "app.author",
+    "app.script_version",
+    "deployment.install_name",
+    "deployment.install_title",
+    "template",
+    "deployment.success_exit_codes",
+    "deployment.reboot_exit_codes",
+    "deployment.oobe_detection",
+    "deployment.session_detection",
+    "deployment.terminal_server_mode",
+    "deployment.mount_wim",
+];
+
 const ARCH: &[(&str, &str)] = &[("x64", "x64"), ("x86", "x86"), ("arm64", "arm64")];
 const MODES: &[(DeployMode, &str)] = &[
     (DeployMode::Auto, "Auto"),
@@ -37,36 +52,8 @@ pub fn view() -> impl IntoView {
             .with(|p| p.as_ref().map(|p| p.app.name.clone()).unwrap_or_default());
         app_icon(url, name, "lg")
     };
-    // Takes the icon from a PNG, EXE or MSI; `None` asks for the file.
-    let set_icon = move |source: Option<String>| {
-        let Some(dir) = c.project_dir() else { return };
-        spawn_local(async move {
-            let src = match source {
-                Some(s) => s,
-                None => match api::call::<Option<String>>("pick_file", json!({ "kind": "icon" }))
-                    .await
-                {
-                    Ok(Some(s)) => s,
-                    _ => return,
-                },
-            };
-            match api::call::<String>("set_icon", json!({ "project_dir": dir, "source": src }))
-                .await
-            {
-                Ok(url) => {
-                    c.open.update(|o| {
-                        if let Some(o) = o {
-                            o.icon = Some(url)
-                        }
-                    });
-                    c.edit_at("app.icon", |p| {
-                        p.app.icon = Some("Assets/AppIcon.png".into())
-                    });
-                }
-                Err(e) => c.say(e),
-            }
-        });
-    };
+    // Takes the icon from a PNG, ICO, EXE or MSI; `None` asks for the file.
+    let set_icon = move |source: Option<String>| c.set_icon(source);
     let change_icon = move |_| set_icon(None);
     // The installer already in Files, when the package has one.
     let installer = move || {
@@ -99,6 +86,17 @@ pub fn view() -> impl IntoView {
             })
         })
     };
+    // Problems in the fold are counted on it, so a closed fold does not hide them.
+    let folded_problems = move || {
+        c.preview.with(|p| {
+            p.as_ref().map_or(0, |p| {
+                p.diagnostics
+                    .iter()
+                    .filter(|d| MORE.iter().any(|k| d.location.starts_with(k)))
+                    .count()
+            })
+        })
+    };
     let mode = move || {
         c.project
             .with(|p| p.as_ref().map(|p| p.deployment.deploy_mode))
@@ -110,7 +108,7 @@ pub fn view() -> impl IntoView {
         <section class="group">
             <h3>"Application"</h3>
             <div class="app-block">
-                <div class="icon-col">
+                <div class="icon-col" data-key="app.icon">
                     <span class="field-label">"Icon"</span>
                     {icon}
                     <button class="btn small" type="button" prop:disabled=move || c.read_only() on:click=change_icon>"Change…"</button>
@@ -129,15 +127,13 @@ pub fn view() -> impl IntoView {
                     })}
                     {text("Language", "app.lang", |p| p.app.lang.clone(), |p, v| p.app.lang = v)}
                     {text("Revision", "app.revision", |p| p.app.revision.clone(), |p, v| p.app.revision = v)}
-                    {text_opt("Author", "app.author", |p| p.app.author.clone(), |p, v| p.app.author = v)}
-                    {text("Script version", "app.script_version", |p| p.app.script_version.clone(), |p, v| p.app.script_version = v)}
                     {area_opt("Description", "app.description", |p| p.app.description.clone(), |p, v| p.app.description = v)}
                 </div>
             </div>
         </section>
         <section class="group">
             <h3>"Deployment"</h3>
-            <div class="field" style="margin-bottom:12px">
+            <div class="field" style="margin-bottom:12px" data-key="deployment.deploy_mode">
                 <label>"Deploy mode"</label>
                 <div class="seg" role="group" aria-label="Deploy mode">
                     {MODES.iter().map(|(m, l)| {
@@ -147,7 +143,7 @@ pub fn view() -> impl IntoView {
                     }).collect_view()}
                 </div>
             </div>
-            <div class="field" style="margin-bottom:12px">
+            <div class="field" style="margin-bottom:12px" data-key="deployment.install_as">
                 <label>"Install for"</label>
                 <div class="seg" role="group" aria-label="Install for">
                     <button type="button" aria-pressed=move || (install_for() == Some(For::Computer)).to_string()
@@ -157,34 +153,47 @@ pub fn view() -> impl IntoView {
                     <button type="button" aria-pressed=move || (install_for() == Some(For::User)).to_string()
                         on:click=move |_| per_user::install_for(c, InstallAs::User)>"The signed-in user"</button>
                 </div>
-                <span class="hint">"Intune's Install behavior and SCCM's installation behavior. A per-user installer runs as the signed-in user, also in Windows Sandbox. Every user installs as SYSTEM and runs the installer once for each user at logon (see Per user)."</span>
+                <span class="hint">"Intune's Install behavior and SCCM's installation behavior."</span>
+                {per_user::install_for_note(c)}
             </div>
             <div class="toggles">
                 {toggle("Require administrator", "deployment.require_admin", "Stop when not elevated.", |p| p.deployment.require_admin, |p, v| p.deployment.require_admin = v)}
                 {toggle("Report 3010 as success", "deployment.suppress_reboot_exit_code", "SuppressRebootPassThru: a pending restart is not a failure.", |p| p.deployment.suppress_reboot_exit_code, |p, v| p.deployment.suppress_reboot_exit_code = v)}
-                {toggle("OOBE detection", "deployment.oobe_detection", "Switch to Silent while Windows setup runs.", |p| p.deployment.oobe_detection, |p, v| p.deployment.oobe_detection = v)}
-                {toggle("Session detection", "deployment.session_detection", "In Auto mode, decide whether a UI can be shown.", |p| p.deployment.session_detection, |p, v| p.deployment.session_detection = v)}
-                {toggle("Terminal Server mode", "deployment.terminal_server_mode", "Put RDS hosts in install mode for the run.", |p| p.deployment.terminal_server_mode, |p, v| p.deployment.terminal_server_mode = v)}
-                {toggle("Mount WIM", "deployment.mount_wim", "Mount the first WIM in Files.", |p| p.deployment.mount_wim, |p, v| p.deployment.mount_wim = v)}
             </div>
-            <div class="grid" style="margin-top:12px">
-                {ints("Success exit codes", "deployment.success_exit_codes", |p| p.deployment.success_exit_codes.clone(), |p, v| p.deployment.success_exit_codes = v)}
-                {ints("Restart exit codes", "deployment.reboot_exit_codes", |p| p.deployment.reboot_exit_codes.clone(), |p, v| p.deployment.reboot_exit_codes = v)}
-                {text_opt("Install name", "deployment.install_name", |p| p.deployment.install_name.clone(), |p, v| p.deployment.install_name = v)}
-                {text_opt("Install title", "deployment.install_title", |p| p.deployment.install_title.clone(), |p, v| p.deployment.install_title = v)}
-                <div class="field">
-                    <label>"Template"</label>
-                    <select aria-label="Template" prop:disabled=move || c.read_only()
-                        on:change=move |ev| { let v = event_target_value(&ev); c.edit_at("template", |p| p.template = (!v.is_empty()).then_some(v)) }>
-                        <option value="" selected=move || c.project.with(|p| p.as_ref().is_some_and(|p| p.template.is_none()))>"Company default"</option>
-                        <option value="builtin" selected=move || c.project.with(|p| p.as_ref().and_then(|p| p.template.clone()).as_deref() == Some("builtin"))>"builtin"</option>
-                        {move || templates.get().into_iter().map(|t| {
-                            let t2 = t.clone();
-                            let v = t.clone(); view! { <option value=v selected=move || c.project.with(|p| p.as_ref().and_then(|p| p.template.clone()) == Some(t2.clone()))>{t}</option> }
-                        }).collect_view()}
-                    </select>
+            <details class="more" prop:open=move || c.general_more.get()
+                on:toggle=move |ev| {
+                    let open = event_target::<web_sys::HtmlElement>(&ev).has_attribute("open");
+                    c.set_general_more(open);
+                }>
+                <summary>"More options"<span class="inherit">"Author, script version, template, install name and title, session switches, exit codes"</span>
+                    {move || match folded_problems() { 0 => None, n => Some(view! { <span class="badge warn">{format!("{n} problem{}", if n == 1 { "" } else { "s" })}</span> }) }}</summary>
+                <div class="grid" style="margin-top:12px">
+                    {text_opt("Author", "app.author", |p| p.app.author.clone(), |p, v| p.app.author = v)}
+                    {text("Script version", "app.script_version", |p| p.app.script_version.clone(), |p, v| p.app.script_version = v)}
+                    {text_opt("Install name", "deployment.install_name", |p| p.deployment.install_name.clone(), |p, v| p.deployment.install_name = v)}
+                    {text_opt("Install title", "deployment.install_title", |p| p.deployment.install_title.clone(), |p, v| p.deployment.install_title = v)}
+                    <div class="field" data-key="template">
+                        <label>"Template"</label>
+                        <select aria-label="Template" prop:disabled=move || c.read_only()
+                            on:change=move |ev| { let v = event_target_value(&ev); c.edit_at("template", |p| p.template = (!v.is_empty()).then_some(v)) }>
+                            <option value="" selected=move || c.project.with(|p| p.as_ref().is_some_and(|p| p.template.is_none()))>"Company default"</option>
+                            <option value="builtin" selected=move || c.project.with(|p| p.as_ref().and_then(|p| p.template.clone()).as_deref() == Some("builtin"))>"builtin"</option>
+                            {move || templates.get().into_iter().map(|t| {
+                                let t2 = t.clone();
+                                let v = t.clone(); view! { <option value=v selected=move || c.project.with(|p| p.as_ref().and_then(|p| p.template.clone()) == Some(t2.clone()))>{t}</option> }
+                            }).collect_view()}
+                        </select>
+                    </div>
+                    {ints("Success exit codes", "deployment.success_exit_codes", |p| p.deployment.success_exit_codes.clone(), |p, v| p.deployment.success_exit_codes = v)}
+                    {ints("Restart exit codes", "deployment.reboot_exit_codes", |p| p.deployment.reboot_exit_codes.clone(), |p, v| p.deployment.reboot_exit_codes = v)}
                 </div>
-            </div>
+                <div class="toggles" style="margin-top:12px">
+                    {toggle("OOBE detection", "deployment.oobe_detection", "Switch to Silent while Windows setup runs.", |p| p.deployment.oobe_detection, |p, v| p.deployment.oobe_detection = v)}
+                    {toggle("Session detection", "deployment.session_detection", "In Auto mode, decide whether a UI can be shown.", |p| p.deployment.session_detection, |p, v| p.deployment.session_detection = v)}
+                    {toggle("Terminal Server mode", "deployment.terminal_server_mode", "Put RDS hosts in install mode for the run.", |p| p.deployment.terminal_server_mode, |p, v| p.deployment.terminal_server_mode = v)}
+                    {toggle("Mount WIM", "deployment.mount_wim", "Mount the first WIM in Files.", |p| p.deployment.mount_wim, |p, v| p.deployment.mount_wim = v)}
+                </div>
+            </details>
         </section>
         <section class="group" data-feature="intune">
             <h3>"Company Portal" <span class="inherit">"Intune"</span></h3>

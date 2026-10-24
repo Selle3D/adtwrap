@@ -4,9 +4,9 @@ use std::path::{Path, PathBuf};
 
 use adtwrap_core::ProjectDir;
 use adtwrap_inspect::{InstallerInfo, Provenance};
-use adtwrap_types::{Arch, Project};
+use adtwrap_types::{Arch, InstallAs, Project};
 use adtwrap_workspace::index::{self, Index};
-use adtwrap_workspace::{Company, PackagePath};
+use adtwrap_workspace::{Company, PackageDefaults, PackagePath};
 use serde::Serialize;
 
 use crate::{Env, Error, Result, io};
@@ -21,6 +21,11 @@ pub struct NewRequest {
     pub arch: Option<Arch>,
     pub lang: Option<String>,
     pub template: Option<String>,
+    /// Who it installs for, when the packager chose; it wins over the installer's guess and
+    /// the defaults. A user install runs without administrator rights.
+    pub install_as: Option<InstallAs>,
+    /// The packager's own defaults (`settings.toml`); the company's win over them.
+    pub personal: PackageDefaults,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -64,8 +69,22 @@ pub fn new_package(company: &Company, req: &NewRequest, env: &Env) -> Result<New
     typed("app.vendor", &req.vendor, &mut project.app.vendor);
     typed("app.name", &req.name, &mut project.app.name);
     typed("app.version", &req.version, &mut project.app.version);
-    if let Some(lang) = &req.lang {
-        project.app.lang = lang.clone();
+    project.app.author = Some(env.user.clone());
+    // The company's defaults, then the packager's, where the installer said nothing.
+    company
+        .config
+        .package_defaults
+        .over(&req.personal)
+        .apply(&mut project, |field| provenance.contains_key(field));
+    if let Some(lang) = req.lang.as_ref().filter(|l| !l.trim().is_empty()) {
+        project.app.lang = lang.trim().to_string();
+    }
+    if let Some(who) = req.install_as
+        && who != project.deployment.install_as
+    {
+        provenance.remove("deployment.install_as");
+        project.deployment.install_as = who;
+        project.deployment.require_admin = who == InstallAs::System;
     }
     if let Some(arch) = req.arch {
         if arch != project.app.arch {
@@ -73,7 +92,20 @@ pub fn new_package(company: &Company, req: &NewRequest, env: &Env) -> Result<New
         }
         project.app.arch = arch;
     }
-    project.app.author = Some(env.user.clone());
+    if let Some(prefix) = company
+        .config
+        .active_setup_prefix
+        .as_deref()
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        && project.per_user.key.trim().is_empty()
+    {
+        project.per_user.key = format!(
+            "{prefix}_{}_{}",
+            project.app.vendor.trim(),
+            project.app.name.trim()
+        );
+    }
     project.template = req
         .template
         .clone()
@@ -282,6 +314,69 @@ fn retarget(
         }
     }
     n
+}
+
+#[cfg(test)]
+mod defaults_tests {
+    use super::*;
+    use adtwrap_types::DeployMode;
+
+    #[test]
+    fn a_new_package_starts_from_the_company_then_the_packager() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut company = Company::init("Contoso", &tmp.path().join("Contoso")).unwrap();
+        company.config.active_setup_prefix = Some("Contoso".into());
+        company.config.package_defaults = PackageDefaults {
+            deploy_mode: Some(DeployMode::Silent),
+            categories: Some(vec!["Utilities".into()]),
+            ..Default::default()
+        };
+        let personal = PackageDefaults {
+            deploy_mode: Some(DeployMode::Interactive),
+            install_as: Some(InstallAs::User),
+            require_admin: Some(false),
+            author: Some("Packaging team".into()),
+            lang: Some("SV".into()),
+            ..Default::default()
+        };
+        let req = NewRequest {
+            vendor: Some("Igor Pavlov".into()),
+            name: Some("7-Zip".into()),
+            version: Some("24.09".into()),
+            personal,
+            ..Default::default()
+        };
+        let made = new_package(&company, &req, &Env::fixed("A. Selle", "2026-10-24")).unwrap();
+        let p = ProjectDir::open(&made.project_dir).unwrap().project;
+        assert_eq!(p.deployment.deploy_mode, DeployMode::Silent);
+        assert_eq!(p.deployment.install_as, InstallAs::User);
+        assert!(!p.deployment.require_admin);
+        assert_eq!(p.app.author.as_deref(), Some("Packaging team"));
+        assert_eq!(p.app.lang, "SV");
+        assert_eq!(p.portal.categories, ["Utilities"]);
+        assert_eq!(p.per_user.key_for(&p.app), "Contoso_Igor_Pavlov_7-Zip");
+
+        // A language typed in the dialog wins over every default.
+        let req = NewRequest {
+            version: Some("25.01".into()),
+            lang: Some("DE".into()),
+            ..req
+        };
+        let made = new_package(&company, &req, &Env::fixed("A. Selle", "2026-10-24")).unwrap();
+        let p = ProjectDir::open(&made.project_dir).unwrap().project;
+        assert_eq!(p.app.lang, "DE");
+
+        // So does the choice of who it installs for.
+        let req = NewRequest {
+            version: Some("25.02".into()),
+            install_as: Some(InstallAs::System),
+            ..req
+        };
+        let made = new_package(&company, &req, &Env::fixed("A. Selle", "2026-10-24")).unwrap();
+        let p = ProjectDir::open(&made.project_dir).unwrap().project;
+        assert_eq!(p.deployment.install_as, InstallAs::System);
+        assert!(p.deployment.require_admin);
+    }
 }
 
 #[cfg(test)]

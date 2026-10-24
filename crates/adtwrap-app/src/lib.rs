@@ -31,8 +31,8 @@ pub use session::{
 };
 pub use test::{
     Check, FOOTPRINT_IGNORE, Place, TestOptions, apply_test_findings, built_versions,
-    footprint_ignore, footprint_of_file, footprint_summary, ignore_for_company, rejudge_tests,
-    test, test_runs,
+    company_ignore, footprint_ignore, footprint_of_file, footprint_summary, ignore_for_company,
+    rejudge_tests, set_company_ignore, test, test_runs,
 };
 
 #[derive(Debug, thiserror::Error)]

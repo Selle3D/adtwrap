@@ -10,7 +10,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::company::DIR;
-use crate::package::{PROJECT, PackagePath};
+use crate::package::{PROJECT, PUBLISHED, PackagePath, TEST_RUNS};
 use crate::{Result, io};
 
 pub const FILE: &str = "index.json";
@@ -41,6 +41,106 @@ pub struct Entry {
     /// Last change to the project file, `yyyy-MM-dd`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub changed: Option<String>,
+    /// How the last recorded test went; `None` before the first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tested: Option<Tested>,
+    /// When it was last published, as recorded in `Documentation\published.json`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub published: Option<String>,
+}
+
+/// The outcome of the last test of a package: the runs recorded at the same time as the
+/// last one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Tested {
+    Passed,
+    /// Every step succeeded, but the uninstall left something behind.
+    LeftBehind,
+    Failed,
+}
+
+/// What the index reads of a recorded test run (`adtwrap_gen::docs::TestRun`).
+#[derive(Debug, Deserialize)]
+struct RunSummary {
+    #[serde(default)]
+    when: String,
+    #[serde(default)]
+    exit_code: i64,
+    #[serde(default)]
+    check: Option<CheckSummary>,
+    #[serde(default)]
+    footprint: Option<FootprintSummary>,
+}
+
+#[derive(Debug, Deserialize)]
+struct CheckSummary {
+    passed: bool,
+}
+
+#[derive(Debug, Deserialize)]
+struct FootprintSummary {
+    verdict: adtwrap_types::footprint::Verdict,
+}
+
+/// One line of `published.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Published {
+    /// The tool: `Configuration Manager`, `Intune`, ...
+    pub to: String,
+    /// `yyyy-MM-dd HH:mm`
+    pub when: String,
+    #[serde(default)]
+    pub by: String,
+}
+
+/// Judges the last test among `runs`, oldest first. A step counts by its check when it has
+/// one (an uninstall of nothing may end with 1605), else by its exit code.
+fn judge(runs: &[RunSummary]) -> Option<Tested> {
+    let when = &runs.last()?.when;
+    let first = runs
+        .iter()
+        .rposition(|t| t.when != *when)
+        .map_or(0, |i| i + 1);
+    let last = &runs[first..];
+    let failed = last.iter().any(|t| match &t.check {
+        Some(c) => !c.passed,
+        None => !matches!(t.exit_code, 0 | 1641 | 3010),
+    });
+    let left = last.iter().any(|t| {
+        t.footprint
+            .as_ref()
+            .is_some_and(|f| f.verdict == adtwrap_types::footprint::Verdict::LeftBehind)
+    });
+    Some(if failed {
+        Tested::Failed
+    } else if left {
+        Tested::LeftBehind
+    } else {
+        Tested::Passed
+    })
+}
+
+/// The publications recorded for a package, oldest first.
+pub fn published(p: &PackagePath) -> Vec<Published> {
+    std::fs::read_to_string(p.documentation().join(PUBLISHED))
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default()
+}
+
+/// Adds a publication to `published.json`.
+pub fn record_published(p: &PackagePath, entry: Published) -> Result<()> {
+    let mut all = published(p);
+    all.push(entry);
+    let dir = p.documentation();
+    std::fs::create_dir_all(&dir).map_err(io(&dir))?;
+    let file = dir.join(PUBLISHED);
+    std::fs::write(
+        &file,
+        serde_json::to_string_pretty(&all).expect("publications serialise"),
+    )
+    .map_err(io(&file))
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -131,6 +231,11 @@ pub fn entry_for(p: &PackagePath) -> Entry {
             )
         }
     };
+    let tested = std::fs::read_to_string(p.documentation().join(TEST_RUNS))
+        .ok()
+        .and_then(|t| serde_json::from_str::<Vec<RunSummary>>(&t).ok())
+        .and_then(|runs| judge(&runs));
+    let published = published(p).pop().map(|x| x.when);
     Entry {
         vendor: p.vendor.clone(),
         app: p.app.clone(),
@@ -140,6 +245,8 @@ pub fn entry_for(p: &PackagePath) -> Entry {
         packager,
         warnings,
         changed,
+        tested,
+        published,
     }
 }
 
@@ -229,6 +336,30 @@ mod tests {
         );
         assert!(e.changed.as_deref().is_some_and(|d| d.len() == 10));
 
+        assert_eq!((e.tested, e.published.as_deref()), (None, None));
+        std::fs::create_dir_all(p.documentation()).unwrap();
+        std::fs::write(
+            p.documentation().join(TEST_RUNS),
+            r#"[{"when":"10:00","exit_code":1603},
+                {"when":"11:00","exit_code":0},
+                {"when":"11:00","exit_code":0,"footprint":{"verdict":"left_behind"}}]"#,
+        )
+        .unwrap();
+        record_published(
+            &p,
+            Published {
+                to: "Configuration Manager".into(),
+                when: "2026-10-24 12:00".into(),
+                by: "A. Selle".into(),
+            },
+        )
+        .unwrap();
+        let e = &entry_for(&p);
+        assert_eq!(
+            (e.tested, e.published.as_deref()),
+            (Some(Tested::LeftBehind), Some("2026-10-24 12:00"))
+        );
+
         idx.upsert(Entry {
             status: Status::Built,
             warnings: 0,
@@ -292,6 +423,8 @@ mod tests {
                     packager: Some("A. Selle".into()),
                     warnings: 0,
                     changed: Some("2026-10-17".into()),
+                    tested: Some(Tested::Passed),
+                    published: None,
                 });
             }
         }

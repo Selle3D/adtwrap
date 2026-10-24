@@ -33,6 +33,50 @@ pub struct Settings {
     pub appearance: Appearance,
     pub sandbox: SandboxSettings,
     pub package_pattern: String,
+    pub startup: Startup,
+    pub test: TestSettings,
+    /// The packager's own defaults for new packages, as `PackageDefaults` in
+    /// adtwrap-workspace; read by key and changed by patch.
+    pub package_defaults: serde_json::Value,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Startup {
+    pub reopen_last: bool,
+}
+
+impl Default for Startup {
+    fn default() -> Self {
+        Self { reopen_last: true }
+    }
+}
+
+/// What a test run starts with; see `TestDefaults` in adtwrap-workspace.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct TestSettings {
+    pub place: String,
+    pub sequence: String,
+    pub mode: String,
+    pub network: bool,
+    pub footprint: bool,
+    pub checks: Vec<String>,
+    pub keep_open: bool,
+}
+
+impl Default for TestSettings {
+    fn default() -> Self {
+        Self {
+            place: "sandbox".into(),
+            sequence: "Install,Uninstall".into(),
+            mode: "Silent".into(),
+            network: false,
+            footprint: true,
+            checks: Vec::new(),
+            keep_open: false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -101,6 +145,12 @@ pub struct Entry {
     #[serde(default)]
     pub warnings: u32,
     pub changed: Option<String>,
+    /// How the last test went: `passed`, `left_behind` or `failed`; none before the first.
+    #[serde(default)]
+    pub tested: Option<String>,
+    /// When it was last published.
+    #[serde(default)]
+    pub published: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -166,6 +216,8 @@ pub struct OpenView {
     pub documentation: Vec<String>,
     pub documentation_dir: String,
     pub company: String,
+    #[serde(default)]
+    pub last_step: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -298,6 +350,7 @@ pub struct NewReq {
     pub arch: Arch,
     pub lang: String,
     pub template: Option<String>,
+    pub install_as: Option<adtwrap_types::InstallAs>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -395,4 +448,35 @@ pub struct RegImport {
     pub script: String,
     #[serde(default)]
     pub per_user: Vec<adtwrap_types::PerUserValue>,
+}
+
+/// `publish_info`: what the last build wrote for the deployment tools, and whether it is
+/// still the project as it is.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct PublishInfo {
+    pub intunewin: Option<String>,
+    pub sccm_script: Option<String>,
+    pub workspaceone: Option<Ws1Files>,
+    pub console: bool,
+    /// `yyyy-MM-dd HH:mm`, as test runs are dated.
+    #[serde(default)]
+    pub built_at: Option<String>,
+    #[serde(default)]
+    pub release_current: Option<bool>,
+    #[serde(default)]
+    pub intune_values: Vec<IntuneValue>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Ws1Files {
+    pub zip: String,
+    pub detect_script: String,
+}
+
+/// One value to enter in the Intune admin center.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct IntuneValue {
+    pub page: String,
+    pub label: String,
+    pub value: String,
 }

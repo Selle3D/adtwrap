@@ -1,5 +1,6 @@
 //! The frame: title bar, the three views, the status bar, modals and the toast.
 
+use adtwrap_types::Severity;
 use leptos::prelude::*;
 
 use crate::api;
@@ -10,7 +11,7 @@ use crate::script::ScriptPane;
 use crate::settings::SettingsView;
 use crate::start::StartView;
 use crate::state::{Ctx, Modal, Save, Step, View, ctx};
-use crate::steps::{Rail, StepPanel};
+use crate::steps::{Outcome, Rail, StepPanel, outcome};
 use crate::widgets::app_icon;
 
 #[component]
@@ -18,27 +19,9 @@ pub fn App() -> impl IntoView {
     let c = Ctx::new();
     provide_context(c);
     c.load_info();
+    c.start_clock();
 
-    // An installer dropped on the window starts a new package.
-    api::listen::<Vec<String>>("file-dropped", move |paths| {
-        let installer = paths.into_iter().find(|p| {
-            let l = p.to_ascii_lowercase();
-            l.ends_with(".msi") || l.ends_with(".exe")
-        });
-        if let Some(p) = installer {
-            if c.info.with_untracked(|i| {
-                i.as_ref()
-                    .is_some_and(|i| i.settings.active_company.is_some())
-            }) {
-                c.modal.set(Modal::NewPackage {
-                    installer: Some(p),
-                    vendor: None,
-                });
-            } else {
-                c.say("Add a company under Settings first");
-            }
-        }
-    });
+    api::listen::<Vec<String>>("file-dropped", move |paths| dropped(c, paths));
     api::listen::<String>("build-log", move |line| {
         c.build_log.update(|l| l.push(line))
     });
@@ -50,6 +33,22 @@ pub fn App() -> impl IntoView {
     api::listen::<LockLost>("lock-lost", move |l| c.lock_lost(l.project_dir, l.held_by));
     // Closing the window: what is still waiting is saved first, then the window closes.
     api::listen::<()>("close-requested", move |()| c.quit());
+    // The package open and its step are noted, so the next start can open them again. A
+    // package closed on purpose is not reopened.
+    let open_dir = Memo::new(move |_| c.open.with(|o| o.as_ref().map(|o| o.project_dir.clone())));
+    Effect::new(move |was_open: Option<bool>| {
+        let step = c.step.get();
+        let dir = open_dir.get();
+        let is_open = dir.is_some();
+        if is_open || was_open == Some(true) {
+            let args =
+                serde_json::json!({ "project_dir": dir, "step": is_open.then(|| step.key()) });
+            leptos::task::spawn_local(async move {
+                let _ = api::run("recent_note", args).await;
+            });
+        }
+        is_open
+    });
 
     let classes = move || {
         let f = c.features();
@@ -80,7 +79,102 @@ pub fn App() -> impl IntoView {
         </div>
         <Modals />
         <ContextMenu />
-        {move || c.toast.get().map(|t| view! { <div class="toast" role="status" aria-live="polite">{t}</div> })}
+        <ActivityList />
+        {move || c.toast.get().map(|t| view! {
+            <div class="toast" role="status" aria-live="polite">
+                <span>{t.text}</span>
+                {t.undo.then(|| view! {
+                    <button class="linkbtn" type="button" title="Undo (Ctrl+Z)"
+                        on:click=move |_| { c.toast.set(None); c.undo() }>"Undo"</button>
+                })}
+            </div>
+        })}
+    }
+}
+
+/// A file dropped on the window: an installer starts a package (or a version of one the
+/// company has), a `.reg` goes to the step that imports it, an image becomes the icon.
+fn dropped(c: Ctx, paths: Vec<String>) {
+    let ext = |p: &str| {
+        p.rsplit_once('.')
+            .map(|(_, x)| x.to_ascii_lowercase())
+            .unwrap_or_default()
+    };
+    let Some(path) = paths
+        .into_iter()
+        .find(|p| matches!(ext(p).as_str(), "msi" | "exe" | "reg" | "png" | "ico"))
+    else {
+        c.say("Drop an installer (MSI or EXE), a .reg file or an icon (PNG or ICO)");
+        return;
+    };
+    let editing = c.view.get_untracked() == View::Editor && c.project_dir().is_some();
+    match ext(&path).as_str() {
+        "msi" | "exe" => {
+            let has_company = c.info.with_untracked(|i| {
+                i.as_ref()
+                    .is_some_and(|i| i.settings.active_company.is_some())
+            });
+            if has_company {
+                c.modal.set(Modal::NewPackage {
+                    installer: Some(path),
+                    vendor: None,
+                });
+            } else {
+                c.say("Add a company under Settings first");
+            }
+        }
+        "reg" => {
+            let step = c.step.get_untracked();
+            if editing && matches!(step, Step::Actions | Step::PerUser) {
+                if c.read_only() {
+                    c.say("The package is open read-only");
+                } else {
+                    c.dropped.set(Some(path));
+                }
+            } else {
+                c.say("Drop a .reg file on the Actions or Per user step to import it there");
+            }
+        }
+        _ => {
+            if c.project_dir().is_some() {
+                c.set_icon(Some(path));
+            } else {
+                c.say("Open a package to give it this icon");
+            }
+        }
+    }
+}
+
+/// The activity list: the session's important messages, from the bell in the status bar.
+#[component]
+fn ActivityList() -> impl IntoView {
+    let c = ctx();
+    let close = move || c.activity_open.set(false);
+    move || {
+        c.activity_open.get().then(|| {
+            let items = move || {
+                let list = c.activity.get();
+                if list.is_empty() {
+                    return view! { <li class="empty">"Nothing yet. Builds, tests, imports and changes of Install for are listed here."</li> }.into_any();
+                }
+                list.into_iter()
+                    .rev()
+                    .map(|a| view! { <li><span class="time">{a.time}</span><span>{a.text}</span></li> })
+                    .collect_view()
+                    .into_any()
+            };
+            view! {
+                <div class="menu-shade" on:mousedown=move |_| close()></div>
+                <section class="activity" role="dialog" aria-label="Activity">
+                    <header><b>"Activity"</b><span class="hint">"this session"</span><span class="spacer"></span>
+                        <button class="btn ghost small" type="button" prop:disabled=move || c.activity.with(Vec::is_empty)
+                            on:click=move |_| c.activity.set(Vec::new())>"Clear"</button>
+                        <button class="btn ghost small" type="button" aria-label="Close" on:click=move |_| close()>"✕"</button>
+                    </header>
+                    <ul>{items}</ul>
+                </section>
+            }
+        })
     }
 }
 
@@ -100,17 +194,7 @@ fn TitleBar() -> impl IntoView {
     let switch = move |name: String| {
         c.view.set(View::Start);
         c.selected.set(None);
-        leptos::task::spawn_local(async move {
-            // The package of the old company is saved and closed first.
-            c.close_package().await;
-            match api::call("company_use", serde_json::json!({ "name": name })).await {
-                Ok(s) => {
-                    c.set_settings(s);
-                    c.load_index(false);
-                }
-                Err(e) => c.say(e),
-            }
-        });
+        c.use_company(name);
     };
     let chip = move || {
         c.project.with(|p| {
@@ -124,15 +208,18 @@ fn TitleBar() -> impl IntoView {
                     p.app.revision
                 );
                 view! {
-                    <div class="chip" style="align-items:center">
+                    <button class="chip" type="button" style="align-items:center" title="Back to the package (right-click for more)"
+                        on:click=move |_| c.view.set(View::Editor)
+                        on:contextmenu=move |ev| crate::menu::show(&ev, crate::steps::package_menu(c))>
                         {app_icon(icon, p.app.name.clone(), "sm")}
                         <b>{title}</b><span>{sub}</span>
-                    </div>
+                    </button>
                 }
             })
         })
     };
     let has_project = move || c.project.with(Option::is_some);
+    let editable = move || c.project.with(Option::is_some) && !c.read_only();
     view! {
         <header class="titlebar">
             <div class="brand"><span class="glyph">">_"</span>"adtwrap"</div>
@@ -150,14 +237,25 @@ fn TitleBar() -> impl IntoView {
             </Show>
             {chip}
             <span class="spacer"></span>
-            <button class="btn" type="button" on:click=move |_| c.view.set(View::Start)>"Packages"</button>
-            <button class="btn" type="button" on:click=move |_| {
-                if active().is_empty() { c.say("Add a company under Settings first") } else { c.modal.set(Modal::NewPackage { installer: None, vendor: None }) }
-            }>"New package…"</button>
+            <Show when=editable>
+                <div class="undo" role="group" aria-label="Undo and redo">
+                    <button class="btn ghost" type="button" aria-label="Undo" title="Undo (Ctrl+Z)"
+                        prop:disabled=move || c.undo_depth.get().0 == 0 on:click=move |_| c.undo()>"↶"</button>
+                    <button class="btn ghost" type="button" aria-label="Redo" title="Redo (Ctrl+Shift+Z or Ctrl+Y)"
+                        prop:disabled=move || c.undo_depth.get().1 == 0 on:click=move |_| c.redo()>"↷"</button>
+                </div>
+            </Show>
+            <button class="btn" type="button" title="The company's packages (Ctrl+O searches them)" on:click=move |_| c.view.set(View::Start)>"Packages"</button>
+            <button class="btn" type="button" title="New package (Ctrl+N)" on:click=move |_| c.new_package()>"New package…"</button>
             <Show when=has_project>
                 <button class="btn" type="button" on:click=move |_| c.validate()>"Validate"</button>
-                <button class="btn primary" type="button" prop:disabled=move || c.building.get() || c.read_only()
-                    on:click=move |_| { c.view.set(View::Editor); c.build() }>"Build"</button>
+                <button class="btn primary" type="button" title="Build (Ctrl+B)" prop:disabled=move || c.building.get() || c.read_only()
+                    on:click=move |_| { c.view.set(View::Editor); c.build() }>
+                    {move || match c.running_for(c.build_timer) { Some(t) => format!("Building… {t}"), None => "Build".into() }}</button>
+                <button class="btn" type="button" prop:disabled=move || c.building.get() || c.test_running.get() || c.read_only()
+                    title="Builds, then runs the test in Windows Sandbox with the choices on the Test step (Ctrl+Shift+B)"
+                    on:click=move |_| { c.view.set(View::Editor); c.build_and_test() }>
+                    {move || match c.running_for(c.test_timer) { Some(t) => format!("Testing… {t}"), None => "Build and test".into() }}</button>
             </Show>
             <button class="btn ghost" type="button" aria-label="Settings" on:click=move |_| c.view.set(View::Settings)>"⚙ Settings"</button>
         </header>
@@ -224,6 +322,38 @@ fn StatusBar() -> impl IntoView {
             view! { <span class="save-state err" title=t>"not saved: "{e}</span> }.into_any()
         }
     };
+    // A count goes to the first problem of its kind; the Build step lists them all.
+    let first = move |severity: Severity| {
+        let at = c.preview.with_untracked(|p| {
+            p.as_ref().and_then(|p| {
+                p.diagnostics
+                    .iter()
+                    .find(|d| d.severity == severity)
+                    .map(|d| d.location.clone())
+            })
+        });
+        match at {
+            Some(at) => c.jump(&at),
+            None => {
+                c.view.set(View::Editor);
+                c.step.set(Step::Build);
+            }
+        }
+    };
+    let tested = move || {
+        if c.test_running.get() {
+            let took = c.running_for(c.test_timer).unwrap_or_default();
+            return Some(("linkbtn", format!("testing… {took}")));
+        }
+        c.test_info
+            .with(|i| i.as_ref().and_then(|i| outcome(&i.runs)))
+            .map(|o| match o {
+                Outcome::Passed => ("linkbtn ok", "last test passed".to_string()),
+                Outcome::LeftBehind => ("linkbtn w", "last test left something behind".into()),
+                Outcome::Failed => ("linkbtn e", "last test failed".into()),
+            })
+    };
+    let tested_class = Memo::new(move |_| tested().map(|t| t.0));
     view! {
         <footer class="status">
             <span class="path" title=path>{path}</span>
@@ -232,14 +362,30 @@ fn StatusBar() -> impl IntoView {
             <Show when=move || c.project.with(Option::is_some)>
                 {save}
                 <span class="diag">
-                    <button class="linkbtn e" type="button" on:click=move |_| c.step.set(Step::Build)>
+                    // Rebuilt when the state changes, not with each tick of the running time.
+                    {move || tested_class.get().map(|class| view! {
+                        <button class=class type="button" title="Show the test runs"
+                            on:click=move |_| { c.view.set(View::Editor); c.step.set(Step::Test) }>
+                            {move || tested().map(|t| t.1).unwrap_or_default()}</button>
+                    })}
+                    <button class="linkbtn e" type="button" title="Go to the first error" on:click=move |_| first(Severity::Error)>
                         {move || { let e = c.counts().0; format!("{e} error{}", if e == 1 { "" } else { "s" }) }}
                     </button>
-                    <button class="linkbtn w" type="button" on:click=move |_| c.step.set(Step::Build)>
+                    <button class="linkbtn w" type="button" title="Go to the first warning" on:click=move |_| first(Severity::Warning)>
                         {move || { let w = c.counts().1; format!("{w} warning{}", if w == 1 { "" } else { "s" }) }}
                     </button>
                 </span>
             </Show>
+            <button class="bell" type="button" aria-haspopup="dialog"
+                aria-expanded=move || c.activity_open.get().to_string()
+                aria-label=move || match c.activity_unread.get() { 0 => "Activity".to_string(), n => format!("Activity, {n} new") }
+                title="Activity: builds, tests, imports and other changes of this session"
+                on:click=move |_| { c.activity_unread.set(0); c.activity_open.update(|o| *o = !*o) }>
+                <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+                    <path fill="currentColor" d="M8 1.5a4.5 4.5 0 0 0-4.5 4.5v2.6L2.2 11h11.6l-1.3-2.4V6A4.5 4.5 0 0 0 8 1.5Zm-1.8 11a1.8 1.8 0 0 0 3.6 0Z"/>
+                </svg>
+                {move || match c.activity_unread.get() { 0 => None, n => Some(view! { <span class="count">{n}</span> }) }}
+            </button>
         </footer>
     }
 }

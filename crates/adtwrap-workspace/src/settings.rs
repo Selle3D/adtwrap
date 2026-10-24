@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Result, read_toml, write_toml};
+use crate::{PackageDefaults, Result, read_toml, write_toml};
 
 pub const FILE: &str = "settings.toml";
 
@@ -20,6 +20,59 @@ pub struct Settings {
     pub appearance: Appearance,
     pub sandbox: SandboxSettings,
     pub package_pattern: String,
+    pub startup: Startup,
+    /// What a test run starts with in the Test step.
+    pub test: TestDefaults,
+    /// The packager's own defaults for new packages; the company's win over them.
+    #[serde(skip_serializing_if = "PackageDefaults::is_empty")]
+    pub package_defaults: PackageDefaults,
+}
+
+/// What the window does when it starts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Startup {
+    /// Open the package that was open when the window closed, on the step it was on.
+    pub reopen_last: bool,
+}
+
+impl Default for Startup {
+    fn default() -> Self {
+        Self { reopen_last: true }
+    }
+}
+
+/// The choices a test run starts with in the Test step; each can be changed there for the
+/// package open.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TestDefaults {
+    /// `sandbox` or `local`.
+    pub place: String,
+    /// The steps, comma separated: `Install,Uninstall`, `Install`, `Uninstall`, `Repair`.
+    pub sequence: String,
+    /// `Silent`, `Interactive` or `NonInteractive`.
+    pub mode: String,
+    pub network: bool,
+    /// Record what each step changes and fail an uninstall that leaves something behind.
+    pub footprint: bool,
+    /// The extra scenarios: `uninstall_missing`, `reinstall`, `repair`, `launch`, ...
+    pub checks: Vec<String>,
+    pub keep_open: bool,
+}
+
+impl Default for TestDefaults {
+    fn default() -> Self {
+        Self {
+            place: "sandbox".into(),
+            sequence: "Install,Uninstall".into(),
+            mode: "Silent".into(),
+            network: false,
+            footprint: true,
+            checks: Vec::new(),
+            keep_open: false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -148,6 +201,9 @@ impl Default for Settings {
             appearance: Appearance::default(),
             sandbox: SandboxSettings::default(),
             package_pattern: "{vendor}_{name}_{version}_{arch}_{lang}_{rev}".into(),
+            startup: Startup::default(),
+            test: TestDefaults::default(),
+            package_defaults: PackageDefaults::default(),
         }
     }
 }
@@ -245,6 +301,59 @@ mod tests {
         .unwrap();
         let s = Settings::load(dir.path()).unwrap();
         assert!(s.features.intune && !s.features.sccm && !s.features.workspaceone);
+    }
+
+    #[test]
+    fn settings_from_before_the_defaults_load_with_the_built_in_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join(FILE),
+            r#"# adtwrap settings. Edited from Settings in the window.
+
+active_company = "Contoso"
+package_pattern = "{vendor}_{name}_{version}"
+
+[[companies]]
+name = "Contoso"
+root = 'D:\Packaging\Contoso'
+
+[features]
+intune = true
+sccm = false
+workspaceone = false
+
+[paths]
+
+[psadt]
+source = "auto"
+default_version = "4.1.8"
+check_for_updates = true
+
+[appearance]
+theme = "dark"
+editor_font = "Cascadia Mono"
+editor_font_size = 13
+
+[sandbox]
+memory_mb = 8192
+smart_app_control_off = true
+"#,
+        )
+        .unwrap();
+        let s = Settings::load(dir.path()).unwrap();
+        assert_eq!(s.active().unwrap().name, "Contoso");
+        assert!(s.startup.reopen_last);
+        assert_eq!(s.test, TestDefaults::default());
+        assert!(s.package_defaults.is_empty());
+
+        // The new sections round-trip.
+        let mut s = s;
+        s.startup.reopen_last = false;
+        s.test.checks = vec!["reinstall".into()];
+        s.package_defaults.lang = Some("SV".into());
+        s.package_defaults.reboot_exit_codes = Some(vec![3010]);
+        s.save(dir.path()).unwrap();
+        assert_eq!(Settings::load(dir.path()).unwrap(), s);
     }
 
     #[test]

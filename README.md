@@ -91,7 +91,12 @@ The **Publish** step hands a build to the deployment tools. Build first; it uses
   Workspace ONE UEM console under Resources > Apps > Native Apps > Internal; `README-DEPLOY.md`
   lists the value for every field. adtwrap does not connect to Workspace ONE.
 
-Settings → Deployment tools switches Intune, SCCM and Workspace ONE on or off (also
+The step ends with a **Ready to publish** checklist: no validation errors, a detection rule,
+a build that is current, a Windows Sandbox test that installed and uninstalled cleanly on that
+build, detection that a test confirmed, and notes in `NOTES.md`. It warns and never blocks. For Intune, "Copy
+values" lists each field of the Win32 app with a copy button.
+
+Settings → Publishing switches Intune, SCCM and Workspace ONE on or off (also
 `adtwrap features`). Intune and SCCM are on by default, Workspace ONE is off. A tool that is off
 is hidden in the window and skipped at build; with all three off the Publish step is hidden.
 
@@ -99,24 +104,26 @@ is hidden in the window and skipped at build; with all three off the Publish ste
 
 A test run starts a fresh Windows Sandbox, maps the release read-only and runs the steps as
 SYSTEM, as a real deployment does. The sandbox folder is `%USERPROFILE%\.adtwrap\sandbox`
-unless Settings → Paths names another one; it cannot be under AppData.
+unless Settings → Test and sandbox → Work folder names another one; it cannot be under AppData.
+Network access in the sandbox is off by default; Settings → Test and sandbox turns it on
+(`--network` on the command line).
 
 - **Leftovers.** Before the first step and after every step the sandbox records its files
   (Program Files, ProgramData, user profiles), registry (HKLM\SOFTWARE, services, every
   user's hive), services, scheduled tasks, firewall rules and machine environment, which
   takes about 5 seconds. An uninstall is compared with the machine before the first step:
   anything still there fails the test. What Windows changes on its own is left out by a
-  built-in list. A company adds its own in `.adtwrap\footprint-ignore.txt`, and a package
-  adds its own under `[test] ignore` in `adtwrap.toml`. The window's "Ignore this" writes
-  there. `--no-footprint` turns the recording off.
+  built-in list. A company adds its own in `.adtwrap\footprint-ignore.txt` (a list you edit in
+  Settings → Company), and a package adds its own under `[test] ignore` in `adtwrap.toml`. The
+  window's "Ignore this" writes there. `--no-footprint` turns the recording off.
 - **Noise.** `tools\Measure-SandboxNoise.ps1` (`-Network`, `-Window`) records what an empty
   sandbox changes by itself. `adtwrap footprint <file.tsv> --builtin` shows what the built-in
   list does not cover yet; those patterns go in `crates\adtwrap-runner\src\footprint-ignore.txt`,
   and the measured noise in `crates\adtwrap-runner\testdata\sandbox-noise.tsv` so the tests
   keep it covered. Measure again after a Windows update.
-- **Speed.** The sandbox gets 8 GB (Settings → Windows Sandbox memory, or `--sandbox-memory`).
+- **Speed.** The sandbox gets 8 GB (Settings → Test and sandbox → Memory, or `--sandbox-memory`).
   Smart App Control makes every unsigned MSI wait about two minutes for a cloud answer that
-  never comes without network; Settings → "Turn off Smart App Control in Windows Sandbox"
+  never comes without network; Settings → Test and sandbox → "Turn off Smart App Control in Windows Sandbox"
   turns it off in the sandbox only, as on most managed computers.
 - **Checks.** `--check` adds scenarios: `uninstall-missing`, `reinstall`, `repair` (removes
   the main program and expects the repair to restore it), `launch` (starts the app on the
@@ -127,7 +134,7 @@ unless Settings → Paths names another one; it cannot be under AppData.
   the test found" (or `adtwrap test --apply-findings`) puts the uninstall entry in place of
   the placeholder an EXE package starts with and gives `Uninstall-ADTApplication` the name
   the entry really has.
-- **Cleanup.** When an uninstall leaves something behind, Build & Test → "Clean up what the
+- **Cleanup.** When an uninstall leaves something behind, Test → "Clean up what the
   uninstall left" (or `adtwrap cleanup [--apply]`) offers Post-Uninstall steps for what is
   the package's own: folders and keys named after the vendor or app, values named so,
   services, scheduled tasks, firewall rules and machine variables. Shared places (file
@@ -199,6 +206,50 @@ registered company folder. Scripts are edited in Monaco, vendored under `ui\vend
 Editor Services in place (`tools\Get-Pses.ps1`, pinned and hash-checked; the release build
 bundles it) the editor also gets full PowerShell completion, hover and PSScriptAnalyzer
 diagnostics.
+
+**Steps.** The rail on the left groups the twelve steps and numbers them 01 to 12:
+
+| Group | Steps |
+| --- | --- |
+| Package | General, Source |
+| Logic | Actions, Detection, Upgrade |
+| Users | Behaviour, Per user |
+| Advanced | Toolkit config (`config.psd1`) |
+| Ship | Build, Test, Documentation, Publish |
+
+Build makes `Release\` and lists what to fix; Test runs it in Windows Sandbox or on this
+machine. The title bar has Build and "Build and test", which builds and then tests with the
+choices on the Test step. A problem in a list jumps to its field. Dots on Build, Test and
+Publish show whether the build is current, the last test passed and the package is ready to
+publish. The window reopens a package on the step you left it on.
+
+**Settings** has tabs: App (theme, start-up, naming, defaults for new packages), Company,
+Package defaults, Test and sandbox, Toolkit and Publishing. A company is added in a dialog
+and edited in the Company tab. Package defaults (deployment mode, Install for, exit codes,
+dialogs, Company Portal, `config.psd1`) are taken for a new package from the company
+(`company.toml`, `[package_defaults]`), then from the personal settings (`settings.toml`),
+then from the built-in values; `adtwrap new` uses the personal ones too. "Open the last package
+again" is on by default. Test and sandbox also holds the default choices for the Test step.
+
+**Undo.** Ctrl+Z undoes a change to the open package; Ctrl+Shift+Z or Ctrl+Y does it again
+(the arrows in the title bar do the same). Changes that touch many things ask first. Inside a
+text field or the script editor the keys stay the field's own.
+
+**Dropping files.** A dropped installer for an app that already has packages offers a new
+version of it, otherwise a new package; with a package open it can also be imported into it.
+A `.reg` file imports its settings; a `.png` or `.ico` becomes the icon.
+
+| Keys | Does |
+| --- | --- |
+| Ctrl+N / Ctrl+O | New package / search the company's packages |
+| Ctrl+B / Ctrl+Shift+B | Build / build and test |
+| Ctrl+T | Test |
+| Ctrl+1 to Ctrl+9 | Go to step 1 to 9 |
+| Ctrl+PgUp / Ctrl+PgDn | Previous / next step |
+
+The bell in the status bar lists what the window has told you. The Packages view shows which
+versions are tested and published (recorded in `Documentation\published.json`) and can filter
+to those whose test has not passed.
 
 Trunk and the Tauri CLI are needed only to build or run the window; the command line builds with
 plain `cargo build --release`.

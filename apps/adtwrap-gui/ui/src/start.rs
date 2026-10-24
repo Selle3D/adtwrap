@@ -22,6 +22,8 @@ type Groups = BTreeMap<String, (String, BTreeMap<String, (String, Vec<Entry>)>)>
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Filter {
     NotBuilt,
+    /// Never tested, or the last test did not pass.
+    NotTested,
     Warn,
     Recent,
     Mine,
@@ -55,7 +57,7 @@ fn Welcome() -> impl IntoView {
                 {move || c.error.get().map(|e| view! { <p class="err-text">{e}</p> })}
                 <h2>"Welcome to adtwrap"</h2>
                 <p>"Packages live in a company folder: Vendor\\App\\Version\\{Documentation, Project, Release}. Add the first company to start."</p>
-                <button class="btn primary" type="button" on:click=move |_| c.modal.set(Modal::Company(None))>"+ Add company…"</button>
+                <button class="btn primary" type="button" on:click=move |_| c.modal.set(Modal::AddCompany)>"+ Add company…"</button>
             </div>
         </div>
     }
@@ -81,6 +83,7 @@ fn Tree() -> impl IntoView {
             });
         text && f.iter().all(|f| match f {
             Filter::NotBuilt => e.status == "none",
+            Filter::NotTested => e.tested.as_deref() != Some("passed"),
             Filter::Warn => e.status == "warn",
             Filter::Recent => e.changed.as_deref().is_some_and(|d| d >= since),
             Filter::Mine => e
@@ -211,6 +214,7 @@ fn Tree() -> impl IntoView {
                                         });
                                     }>
                                     <span class="tw"></span><span class="ver">{e.version.clone()}</span>
+                                    {marks(&e)}
                                     <span class="vs" title=title><span class=dot></span></span>
                                 </div></li>
                             }
@@ -291,10 +295,11 @@ fn Tree() -> impl IntoView {
             <h3>"Packages"</h3>
             <div class="root">{move || c.index.with(|i| i.as_ref().map(|i| i.root.clone()))}</div>
             <div class="tree-tools">
-                <input type="search" placeholder="Search vendor, app or version" aria-label="Search packages"
+                <input type="search" placeholder="Search vendor, app or version" aria-label="Search packages" title="Search packages (Ctrl+O)"
                     prop:value=q on:input=move |ev| q.set(event_target_value(&ev)) />
                 <div class="filters" role="group" aria-label="Filters">
                     {chip(Filter::NotBuilt, "Not built")}
+                    {chip(Filter::NotTested, "Test not passed")}
                     {chip(Filter::Warn, "Has warnings")}
                     {chip(Filter::Recent, "Changed 7 days")}
                     {chip(Filter::Mine, "Mine")}
@@ -306,6 +311,26 @@ fn Tree() -> impl IntoView {
             <ul>{rows}</ul>
         </aside>
     }
+}
+
+/// How the last test went, as (class, short text, long text).
+fn tested(e: &Entry) -> Option<(&'static str, &'static str, &'static str)> {
+    Some(match e.tested.as_deref()? {
+        "passed" => ("ok", "tested", "The last test passed"),
+        "left_behind" => ("warn", "left behind", "The last test left something behind"),
+        _ => ("err", "test failed", "The last test failed"),
+    })
+}
+
+/// The marks after a version in the tree: tested and published.
+fn marks(e: &Entry) -> impl IntoView + use<> {
+    let test = tested(e).map(|(class, short, long)| {
+        view! { <span class=format!("vmark {class}") title=long>{short}</span> }
+    });
+    let published = e.published.clone().map(|when| {
+        view! { <span class="vmark pub" title=format!("Published {when}")>"published"</span> }
+    });
+    view! { {test}{published} }
 }
 
 /// The package view of one version, for a menu; a failure is said.
@@ -368,11 +393,21 @@ fn version_menu(c: Ctx, p: PackageView) -> Vec<Item> {
         Item::Line,
         Item::when(!locked, "Build", {
             let d = pd.clone();
-            move || c.open_package_then(d.clone(), "normal", |c| c.build())
+            move || c.open_package_then(d.clone(), "normal", Some(Step::Build), |c| c.build())
         }),
-        Item::new("Test in Windows Sandbox…", {
+        // Tests the release there is; a package never built is built first.
+        Item::when(!locked, "Test in Windows Sandbox", {
             let d = pd.clone();
-            move || c.open_package_then(d.clone(), "normal", |c| c.step.set(Step::Build))
+            let built = !p.release.is_empty();
+            move || {
+                c.open_package_then(d.clone(), "normal", Some(Step::Test), move |c| {
+                    if built {
+                        c.test(true)
+                    } else {
+                        c.build_and_test()
+                    }
+                })
+            }
         }),
         Item::Line,
         Item::sub(
@@ -472,7 +507,7 @@ fn vendor_menu(
 }
 
 /// Compares versions number by number, so 10.2 sorts after 9.14.
-fn natural(a: &str, b: &str) -> std::cmp::Ordering {
+pub(crate) fn natural(a: &str, b: &str) -> std::cmp::Ordering {
     let parts = |s: &str| -> Vec<(u64, String)> {
         s.split(['.', '-', '_'])
             .map(|p| (p.parse().unwrap_or(0), p.to_string()))
@@ -565,6 +600,11 @@ fn Detail() -> impl IntoView {
                         {app_icon(p.icon.clone(), p.entry.app.clone(), "md")}
                         <h2>{title}</h2>{status}
                         {p.revision.clone().map(|r| view! { <span class="badge">{format!("rev {r}")}</span> })}
+                        {match tested(&p.entry) {
+                            Some((class, _, long)) => view! { <span class=format!("badge {class}")>{long}</span> }.into_any(),
+                            None => view! { <span class="badge">"Not tested"</span> }.into_any(),
+                        }}
+                        {p.entry.published.clone().map(|w| view! { <span class="badge ok">{format!("Published {w}")}</span> })}
                     </div>
                     <p class="lede mono" style="color:var(--muted);margin:6px 0 0">{p.dir.clone()}</p>
                     <div style="display:flex;gap:8px;margin-top:14px;flex-wrap:wrap">

@@ -9,91 +9,174 @@ mod general;
 mod per_user;
 mod publish;
 mod source;
+mod test;
 mod upgrade;
 
-use adtwrap_types::Severity;
+use adtwrap_types::{Diagnostic, Severity};
 use leptos::prelude::*;
 
 use crate::menu::{self, Item};
-use crate::state::{Step, View, ctx};
+use crate::state::{Ctx, Step, View, ctx};
+
+pub(crate) use behaviour::{
+    SECTIONS as CONFIG_SECTIONS, shown as config_shown, typed as config_typed,
+};
+pub use per_user::{apply_every_user, file_name};
+pub(crate) use test::{CHECKS as TEST_CHECKS, SEQUENCES as TEST_SEQUENCES};
+pub use test::{Outcome, cycle, outcome, summary as test_summary, test_options};
+
+/// The dot after a step on the rail and what it means: the step's problems, or for the
+/// last steps the state of the build, the test and publishing.
+fn dot(c: Ctx, s: Step) -> (&'static str, String) {
+    if s == Step::Publish {
+        return publish::rail_state(c);
+    }
+    let (class, text) = dot_of(c, s);
+    (class, text.to_string())
+}
+
+fn dot_of(c: Ctx, s: Step) -> (&'static str, &'static str) {
+    match s {
+        Step::Build => {
+            if c.building.get() {
+                return ("dot", "Building…");
+            }
+            if c.build_result.with(|r| matches!(r, Some(Err(_)))) {
+                return ("dot err", "The last build failed");
+            }
+            let current = c.built.with(|b| {
+                b.as_ref()
+                    .map(|b| c.project.with(|p| p.as_ref() == Some(b)))
+            });
+            match current {
+                Some(true) => ("dot ok", "Built; up to date"),
+                Some(false) => ("dot warn", "Changed since the last build"),
+                None => ("dot", "Not built in this session"),
+            }
+        }
+        Step::Test => match c
+            .test_info
+            .with(|i| i.as_ref().and_then(|i| outcome(&i.runs)))
+        {
+            Some(Outcome::Passed) => ("dot ok", "The last test passed"),
+            Some(Outcome::LeftBehind) => ("dot warn", "The last test left something behind"),
+            Some(Outcome::Failed) => ("dot err", "The last test failed"),
+            None => ("dot", "Not tested yet"),
+        },
+        Step::Documentation | Step::Publish => ("dot", ""),
+        _ => c.preview.with(|p| {
+            let Some(p) = p else { return ("dot", "") };
+            let mut found = ("dot ok", "No problems");
+            for d in p.diagnostics.iter().filter(|d| s.owns(&d.location)) {
+                if d.severity == Severity::Error {
+                    return ("dot err", "Has errors");
+                }
+                found = ("dot warn", "Has warnings");
+            }
+            found
+        }),
+    }
+}
+
+/// What can be done with the package open: the rail's and the title bar chip's menu.
+pub fn package_menu(c: Ctx) -> Vec<Item> {
+    let editable = !c.read_only();
+    let idle = !c.building.get_untracked() && !c.test_running.get_untracked();
+    let (undo, redo) = c.undo_depth.get_untracked();
+    let folder = c.project_dir().map(|d| {
+        d.rsplit_once('\\')
+            .map_or(d.clone(), |(p, _)| p.to_string())
+    });
+    vec![
+        Item::when(editable && undo > 0, "Undo (Ctrl+Z)", move || c.undo()),
+        Item::when(editable && redo > 0, "Redo (Ctrl+Y)", move || c.redo()),
+        Item::Line,
+        Item::new("Validate", move || c.validate()),
+        Item::when(editable && idle, "Build (Ctrl+B)", move || {
+            c.view.set(View::Editor);
+            c.build()
+        }),
+        Item::when(
+            editable && idle,
+            "Build and test (Ctrl+Shift+B)",
+            move || {
+                c.view.set(View::Editor);
+                c.build_and_test()
+            },
+        ),
+        Item::when(editable && idle, "Test in Windows Sandbox", move || {
+            c.view.set(View::Editor);
+            c.test(true)
+        }),
+        Item::when(editable, "Save", move || {
+            leptos::task::spawn_local(async move { c.save_now().await })
+        }),
+        Item::Line,
+        Item::new("New version…", move || c.new_version()),
+        match folder {
+            Some(f) => Item::new("Show in Explorer", move || {
+                let p = f.clone();
+                leptos::task::spawn_local(async move {
+                    if let Err(e) =
+                        crate::api::run("show_in_explorer", serde_json::json!({ "path": p })).await
+                    {
+                        c.say(e)
+                    }
+                });
+            }),
+            None => Item::off("Show in Explorer"),
+        },
+        Item::new("Close package", move || {
+            leptos::task::spawn_local(async move { c.close_package().await });
+            c.view.set(View::Start);
+        }),
+    ]
+}
+
+/// Whether the package installs for the signed-in user, where Per user does not apply.
+pub fn as_user(c: Ctx) -> bool {
+    c.project.with(|p| {
+        p.as_ref()
+            .is_some_and(|p| p.deployment.install_as == adtwrap_types::InstallAs::User)
+    })
+}
 
 #[component]
 pub fn Rail() -> impl IntoView {
     let c = ctx();
-    let dot = move |s: Step| {
-        c.preview.with(|p| {
-            let Some(p) = p else { return "dot" };
-            let mine = p.diagnostics.iter().filter(|d| s.owns(&d.location));
-            let mut class = "dot ok";
-            for d in mine {
-                if d.severity == Severity::Error {
-                    return "dot err";
-                }
-                class = "dot warn";
-            }
-            if matches!(s, Step::Documentation | Step::Build | Step::Publish) {
-                "dot"
+    let rail_menu = move |ev: leptos::ev::MouseEvent| menu::show(&ev, package_menu(c));
+    let step_button = move |s: Step| {
+        let state = Memo::new(move |_| dot(c, s));
+        let n = s.number();
+        let key = if n <= 9 {
+            format!("{} (Ctrl+{n})", s.title())
+        } else {
+            s.title().to_string()
+        };
+        // Per user does nothing for a package that installs as the user.
+        let dim = move || s == Step::PerUser && as_user(c);
+        let title = move || {
+            if dim() {
+                format!("{key}: does not apply while Install for is The signed-in user")
             } else {
-                class
+                key.clone()
             }
-        })
-    };
-    let rail_menu = move |ev: leptos::ev::MouseEvent| {
-        let editable = !c.read_only();
-        let idle = !c.building.get_untracked();
-        let folder = c.project_dir().map(|d| {
-            d.rsplit_once('\\')
-                .map_or(d.clone(), |(p, _)| p.to_string())
-        });
-        menu::show(
-            &ev,
-            vec![
-                Item::new("Validate", move || c.validate()),
-                Item::when(editable && idle, "Build", move || c.build()),
-                Item::new("Test in Windows Sandbox…", move || {
-                    c.step.set(Step::Build)
-                }),
-                Item::when(editable, "Save", move || {
-                    leptos::task::spawn_local(async move { c.save_now().await })
-                }),
-                Item::Line,
-                match folder {
-                    Some(f) => Item::new("Show in Explorer", move || {
-                        let p = f.clone();
-                        leptos::task::spawn_local(async move {
-                            if let Err(e) = crate::api::run(
-                                "show_in_explorer",
-                                serde_json::json!({ "path": p }),
-                            )
-                            .await
-                            {
-                                c.say(e)
-                            }
-                        });
-                    }),
-                    None => Item::off("Show in Explorer"),
-                },
-                Item::new("Close package", move || {
-                    leptos::task::spawn_local(async move { c.close_package().await });
-                    c.view.set(View::Start);
-                }),
-            ],
-        );
+        };
+        view! {
+            <button class="step" class:dim=dim role="tab" type="button" data-feature=(s == Step::Publish).then_some("publish")
+                aria-selected=move || (c.step.get() == s).to_string() title=title
+                on:click=move |_| { c.step.set(s); c.span.set(match s { Step::General => Some("session".into()), Step::Behaviour => Some("behaviour".into()), _ => None }); }>
+                <span class="idx">{format!("{:02}", s.number())}</span>
+                <span>{s.title()}</span>
+                <span class=move || state.get().0 title=move || state.get().1></span>
+            </button>
+        }
     };
     view! {
         <nav class="rail" role="tablist" aria-label="Steps" on:contextmenu=rail_menu>
-            <h4>"Package"</h4>
-            {Step::ALL.iter().enumerate().map(|(i, s)| {
-                let s = *s;
-                view! {
-                    <button class="step" role="tab" type="button" data-feature=(s == Step::Publish).then_some("publish")
-                        aria-selected=move || (c.step.get() == s).to_string()
-                        on:click=move |_| { c.step.set(s); c.span.set(match s { Step::General => Some("session".into()), Step::Behaviour => Some("behaviour".into()), _ => None }); }>
-                        <span class="idx">{format!("{:02}", i + 1)}</span>
-                        <span>{s.title()}</span>
-                        <span class=move || dot(s)></span>
-                    </button>
-                }
+            {Step::GROUPS.iter().map(|(name, steps)| view! {
+                <h4>{*name}</h4>
+                {steps.iter().map(|s| step_button(*s)).collect_view()}
             }).collect_view()}
         </nav>
     }
@@ -110,9 +193,10 @@ pub fn StepPanel() -> impl IntoView {
         Step::Upgrade => upgrade::view().into_any(),
         Step::Behaviour => behaviour::behaviour().into_any(),
         Step::PerUser => per_user::view().into_any(),
-        Step::Configuration => behaviour::configuration().into_any(),
-        Step::Documentation => docs::view().into_any(),
+        Step::ToolkitConfig => behaviour::configuration().into_any(),
         Step::Build => build::view().into_any(),
+        Step::Test => test::view().into_any(),
+        Step::Documentation => docs::view().into_any(),
         Step::Publish => publish::view().into_any(),
     }
 }
@@ -140,14 +224,28 @@ pub fn diagnostics(step: Step) -> impl IntoView {
             view! {
                 <section class="group">
                     <h3>"Problems"</h3>
-                    <ul class="diag-list">
-                        {list.into_iter().map(|d| {
-                            let (class, word) = if d.severity == Severity::Error { ("badge warn", "error") } else { ("badge", "warning") };
-                            view! { <li><span class=class>{word}</span><span>{d.message}</span><span class="loc">{d.location}</span></li> }
-                        }).collect_view()}
-                    </ul>
+                    {diag_list(list)}
                 </section>
             }
         })
+    }
+}
+
+/// Problems as a list; a row goes to the field it is about.
+pub fn diag_list(list: Vec<Diagnostic>) -> impl IntoView {
+    let c = ctx();
+    view! {
+        <ul class="diag-list">
+            {list.into_iter().map(|d| {
+                let (class, word) = if d.severity == Severity::Error { ("badge err", "error") } else { ("badge warn", "warning") };
+                let at = d.location.clone();
+                let title = format!("Show {} ({})", d.location, Step::owning(&d.location).title());
+                view! {
+                    <li><button type="button" class="diag-row" title=title on:click=move |_| c.jump(&at)>
+                        <span class=class>{word}</span><span>{d.message}</span><span class="loc">{d.location}</span>
+                    </button></li>
+                }
+            }).collect_view()}
+        </ul>
     }
 }

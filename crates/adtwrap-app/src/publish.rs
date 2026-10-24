@@ -36,6 +36,20 @@ pub fn sccm_script(settings: &Settings, company: &Company, project: &Project, en
     )
 }
 
+/// The values to enter in the Intune admin center for `project`, with the file names a
+/// build gives it; see [`adtwrap_gen::docs::intune_values`].
+pub fn intune_values(
+    settings: &Settings,
+    project: &Project,
+) -> Vec<adtwrap_gen::docs::IntuneValue> {
+    let package_name = adtwrap_gen::package_name(&settings.package_pattern, &project.app);
+    adtwrap_gen::docs::intune_values(
+        project,
+        &format!("{package_name}.intunewin"),
+        &crate::build::detect_script_name(project),
+    )
+}
+
 /// A checked copy of `Publish-SCCM.ps1`, ready to run as
 /// `powershell.exe -File <script> -Release <release>`. The private folder is removed when
 /// this is dropped, so keep it until the script has finished.

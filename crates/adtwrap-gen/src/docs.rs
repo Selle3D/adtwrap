@@ -190,6 +190,155 @@ fn render(name: &str, p: &Project, info: &DocsInfo) -> Result<String, Error> {
     Ok(collapse_blank_lines(&text))
 }
 
+/// One value to enter in the Intune admin center for a Win32 app, in the order the
+/// wizard asks for it. The same facts as the Intune section of README-DEPLOY.md, one field
+/// at a time.
+#[derive(Debug, Clone, PartialEq, Serialize, serde::Deserialize)]
+pub struct IntuneValue {
+    /// The wizard's page: `App information`, `Program`, `Requirements`, ...
+    pub page: String,
+    pub label: String,
+    pub value: String,
+}
+
+/// The values for adding `p` to Intune as a Windows app (Win32). `intunewin` and
+/// `detect_script` are the file names a build writes to `Release\Intune` and
+/// `Release\Detection`.
+pub fn intune_values(p: &Project, intunewin: &str, detect_script: &str) -> Vec<IntuneValue> {
+    let mut out = Vec::new();
+    let mut add = |page: &str, label: &str, value: String| {
+        out.push(IntuneValue {
+            page: page.into(),
+            label: label.into(),
+            value,
+        })
+    };
+    let a = &p.app;
+    add(
+        "App package file",
+        "File",
+        format!("Release\\Intune\\{intunewin}"),
+    );
+    let info = "App information";
+    add(info, "Name", format!("{} {}", a.vendor, a.name));
+    add(
+        info,
+        "Description",
+        a.description
+            .clone()
+            .filter(|d| !d.trim().is_empty())
+            .unwrap_or_else(|| format!("{} {} {}", a.vendor, a.name, a.version)),
+    );
+    add(info, "Publisher", a.vendor.clone());
+    add(info, "App version", a.version.clone());
+    if let Some(url) = p.portal.information_url.clone().filter(|u| !u.is_empty()) {
+        add(info, "Information URL", url);
+    }
+    if !p.portal.categories.is_empty() {
+        add(info, "Category", p.portal.categories.join(", "));
+    }
+    if let Some(notes) = p.portal.notes.clone().filter(|n| !n.trim().is_empty()) {
+        add(info, "Notes", notes);
+    }
+    if let Some(icon) = &a.icon {
+        add(
+            info,
+            "Logo",
+            format!("Project\\{}", icon.replace('/', "\\")),
+        );
+    }
+    let program = "Program";
+    let mode = p.deployment.deploy_mode;
+    add(
+        program,
+        "Install command",
+        crate::commands::line(adtwrap_types::DeploymentKind::Install, mode),
+    );
+    add(
+        program,
+        "Uninstall command",
+        crate::commands::line(adtwrap_types::DeploymentKind::Uninstall, mode),
+    );
+    add(
+        program,
+        "Install behavior",
+        if p.deployment.install_as.is_system() {
+            "System"
+        } else {
+            "User"
+        }
+        .into(),
+    );
+    add(
+        program,
+        "Device restart behavior",
+        "Determine behavior based on return codes".into(),
+    );
+    add(program, "Return codes", intune_return_codes(p).join("\n"));
+    add(
+        "Requirements",
+        "Operating system architecture",
+        match a.arch {
+            adtwrap_types::Arch::X86 => "32-bit and 64-bit",
+            adtwrap_types::Arch::X64 => "64-bit",
+            adtwrap_types::Arch::Arm64 => "ARM64",
+        }
+        .into(),
+    );
+    let detection = "Detection rules";
+    add(
+        detection,
+        "Rules format",
+        "Use a custom detection script".into(),
+    );
+    add(
+        detection,
+        "Script file",
+        format!("Release\\Detection\\{detect_script}"),
+    );
+    add(
+        detection,
+        "Run script as 32-bit process on 64-bit clients",
+        "No".into(),
+    );
+    add(
+        detection,
+        "Enforce script signature check and run script silently",
+        "No".into(),
+    );
+    out
+}
+
+/// The return codes as Intune takes them, `code type` per line: the package's success
+/// and restart codes, and the toolkit's codes for "try again later". Anything else fails.
+fn intune_return_codes(p: &Project) -> Vec<String> {
+    let d = &p.deployment;
+    let codes = d
+        .success_exit_codes
+        .iter()
+        .map(|c| (*c, "Success"))
+        .chain(d.reboot_exit_codes.iter().map(|c| {
+            (
+                *c,
+                if *c == 1641 {
+                    "Hard reboot"
+                } else {
+                    "Soft reboot"
+                },
+            )
+        }))
+        .chain([(1618, "Retry"), (1602, "Retry")]);
+    let mut seen = Vec::new();
+    let mut out = Vec::new();
+    for (code, kind) in codes {
+        if !seen.contains(&code) {
+            seen.push(code);
+            out.push(format!("{code} {kind}"));
+        }
+    }
+    out
+}
+
 /// `codes` with `preferred` moved to the front when it is there.
 fn preferred_first(codes: &[i64], preferred: i64) -> Vec<i64> {
     let mut out = codes.to_vec();
@@ -538,6 +687,58 @@ mod tests {
         assert!(r.contains("| 1707 | Success | Success |"), "{r}");
         assert!(r.contains("| 3010 | Restart required | Success, restart |"));
         assert!(r.contains("| 1602 | The user deferred the installation (`UI.DeferExitCode`)"));
+    }
+
+    #[test]
+    fn intune_values_follow_the_project() {
+        let mut p = project();
+        p.portal.information_url = Some("https://www.7-zip.org".into());
+        p.deployment.success_exit_codes = vec![0, 1707];
+        let values = intune_values(&p, "x.intunewin", "Detect-7-Zip.ps1");
+        let get = |label: &str| {
+            values
+                .iter()
+                .find(|v| v.label == label)
+                .map(|v| v.value.as_str())
+        };
+        assert_eq!(get("File"), Some("Release\\Intune\\x.intunewin"));
+        assert_eq!(get("Name"), Some("Igor Pavlov 7-Zip"));
+        assert_eq!(get("Description"), Some("Igor Pavlov 7-Zip 24.09"));
+        assert_eq!(get("Information URL"), Some("https://www.7-zip.org"));
+        assert_eq!(get("Category"), None);
+        assert_eq!(
+            get("Install command"),
+            Some("Invoke-AppDeployToolkit.exe -DeploymentType Install")
+        );
+        assert_eq!(get("Install behavior"), Some("System"));
+        assert_eq!(
+            get("Return codes"),
+            Some(
+                "0 Success\n1707 Success\n1641 Hard reboot\n3010 Soft reboot\n1618 Retry\n1602 Retry"
+            )
+        );
+        assert_eq!(get("Operating system architecture"), Some("64-bit"));
+        assert_eq!(
+            get("Script file"),
+            Some("Release\\Detection\\Detect-7-Zip.ps1")
+        );
+
+        p.deployment.install_as = adtwrap_types::InstallAs::User;
+        p.deployment.deploy_mode = adtwrap_types::DeployMode::Silent;
+        let values = intune_values(&p, "x.intunewin", "Detect-7-Zip.ps1");
+        let get = |label: &str| {
+            values
+                .iter()
+                .find(|v| v.label == label)
+                .unwrap()
+                .value
+                .clone()
+        };
+        assert_eq!(get("Install behavior"), "User");
+        assert_eq!(
+            get("Uninstall command"),
+            "Invoke-AppDeployToolkit.exe -DeploymentType Uninstall -DeployMode Silent"
+        );
     }
 
     #[test]

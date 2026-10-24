@@ -12,13 +12,16 @@
 use std::path::{Path, PathBuf};
 
 pub mod company;
+pub mod defaults;
 pub mod index;
 pub mod lock;
 pub mod package;
+pub mod recent;
 pub mod secret;
 pub mod settings;
 
 pub use company::Company;
+pub use defaults::PackageDefaults;
 pub use package::PackagePath;
 pub use settings::Settings;
 

@@ -1,59 +1,430 @@
-//! Publish: hand the build to Configuration Manager, Intune and Workspace ONE.
+//! 12 Publish: hand the build to Configuration Manager, Intune and Workspace ONE, after a
+//! look at whether it is ready.
 
+use adtwrap_types::Severity;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use serde::Deserialize;
 use serde_json::json;
 
-use super::head;
+use super::{diag_list, head};
 use crate::api;
-use crate::state::ctx;
+use crate::dto::IntuneValue;
+use crate::menu;
+use crate::state::{Ctx, Step, View, ctx};
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
-struct PublishInfo {
-    intunewin: Option<String>,
-    sccm_script: Option<String>,
-    workspaceone: Option<Ws1Files>,
-    console: bool,
+/// Where a checklist row stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mark {
+    Done,
+    /// Not done yet: not built, not tested, no notes.
+    Open,
+    /// Done and found wanting: errors, a failed test, leftovers.
+    Problem,
 }
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
-struct Ws1Files {
-    zip: String,
-    detect_script: String,
+/// Where a row's link goes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Fix {
+    Step(Step),
+    /// A diagnostic location, shown as a problem in the list is.
+    Jump(String),
+}
+
+/// One row of the Ready to publish checklist.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Check {
+    pub mark: Mark,
+    pub text: String,
+    /// The link's text and where it goes; none while the row is done.
+    pub fix: Option<(&'static str, Fix)>,
+}
+
+fn check(mark: Mark, text: impl Into<String>, fix: Option<(&'static str, Fix)>) -> Check {
+    Check {
+        mark,
+        text: text.into(),
+        fix,
+    }
+}
+
+/// Whether NOTES.md has anything beyond the template's headings.
+pub fn notes_written(text: &str) -> bool {
+    text.lines()
+        .map(str::trim)
+        .any(|l| !l.is_empty() && !l.starts_with('#'))
+}
+
+/// The checklist for the package open: errors, detection, the build, the last sandbox
+/// test, detection in that test and the handover notes. It warns; publishing is never
+/// blocked by it.
+pub fn readiness(c: Ctx) -> Vec<Check> {
+    let mut out = Vec::new();
+    let go = |label: &'static str, step: Step| Some((label, Fix::Step(step)));
+
+    // Errors; warnings do not count against it, they are listed under the row.
+    let (errors, warnings, first_error) = c.preview.with(|p| match p {
+        None => (None, 0, None),
+        Some(p) => {
+            let first = p
+                .diagnostics
+                .iter()
+                .find(|d| d.severity == Severity::Error)
+                .map(|d| d.location.clone());
+            let e = p
+                .diagnostics
+                .iter()
+                .filter(|d| d.severity == Severity::Error)
+                .count();
+            (Some(e), p.diagnostics.len() - e, first)
+        }
+    });
+    out.push(match errors {
+        None => check(Mark::Open, "Checking the package…", None),
+        Some(0) if warnings == 0 => check(Mark::Done, "No errors or warnings", None),
+        Some(0) => check(
+            Mark::Done,
+            format!("No errors; {warnings} warning(s), listed below"),
+            None,
+        ),
+        Some(e) => check(
+            Mark::Problem,
+            format!("{e} error(s): the package cannot be built"),
+            first_error.map(|at| ("Show the first", Fix::Jump(at))),
+        ),
+    });
+
+    let rules = c
+        .project
+        .with(|p| p.as_ref().map_or(0, |p| p.detection.len()));
+    out.push(if rules == 0 {
+        check(
+            Mark::Problem,
+            "No detection rule: the deployment tools cannot tell whether it is installed",
+            go("Add one", Step::Detection),
+        )
+    } else {
+        check(Mark::Done, format!("{rules} detection rule(s)"), None)
+    });
+
+    let release = c.release.get();
+    let build = go("Build", Step::Build);
+    out.push(if c.building.get() {
+        check(Mark::Open, "Building…", None)
+    } else if c.build_result.with(|r| matches!(r, Some(Err(_)))) {
+        check(
+            Mark::Problem,
+            "The last build failed",
+            go("Show", Step::Build),
+        )
+    } else {
+        let current = c.built.with(|b| {
+            b.as_ref()
+                .map(|b| c.project.with(|p| p.as_ref() == Some(b)))
+        });
+        match current.or_else(|| release.as_ref().and_then(|r| r.release_current)) {
+            Some(true) => check(
+                Mark::Done,
+                "The release is built from the package as it is now",
+                None,
+            ),
+            Some(false) => check(Mark::Problem, "Changed since the last build", build),
+            None => check(Mark::Open, "Not built yet", build),
+        }
+    });
+
+    let test = go("Test", Step::Test);
+    let cycle = c
+        .test_info
+        .with(|i| i.as_ref().map(|i| super::cycle(&i.runs)));
+    let built_at = release.as_ref().and_then(|r| r.built_at.clone());
+    out.push(match &cycle {
+        _ if c.test_running.get() => check(Mark::Open, "Testing…", None),
+        None => check(Mark::Open, "Reading the test runs…", None),
+        Some(None) => check(
+            Mark::Open,
+            "Not installed and uninstalled in Windows Sandbox yet",
+            test.clone(),
+        ),
+        Some(Some(t)) if built_at.as_ref().is_some_and(|b| *b > t.when) => check(
+            Mark::Open,
+            format!(
+                "The last sandbox test ({}) is older than the build; test this build",
+                t.when
+            ),
+            test.clone(),
+        ),
+        Some(Some(t)) if t.failed => check(
+            Mark::Problem,
+            format!("The last sandbox install and uninstall ({}) failed", t.when),
+            go("Show", Step::Test),
+        ),
+        Some(Some(t)) => match t.left {
+            Some(0) => check(
+                Mark::Done,
+                format!(
+                    "Installed and uninstalled cleanly in Windows Sandbox ({})",
+                    t.when
+                ),
+                None,
+            ),
+            Some(n) => check(
+                Mark::Problem,
+                format!("The uninstall ({}) left {n} item(s) behind", t.when),
+                go("Clean up", Step::Test),
+            ),
+            None => check(
+                Mark::Open,
+                format!(
+                    "Installed and uninstalled ({}), but leftovers were not checked",
+                    t.when
+                ),
+                test.clone(),
+            ),
+        },
+    });
+
+    out.push(match cycle.flatten() {
+        None => check(
+            Mark::Open,
+            "Detection not checked by a test yet",
+            test.clone(),
+        ),
+        Some(t) => match t.detected {
+            Some(true) => check(
+                Mark::Done,
+                "Detection found the app after the install and not after the uninstall",
+                None,
+            ),
+            Some(false) => check(
+                Mark::Problem,
+                format!(
+                    "Detection said \"{}\" after the install and \"{}\" after the uninstall",
+                    t.detection.0, t.detection.1
+                ),
+                go("Detection", Step::Detection),
+            ),
+            None => check(Mark::Open, "Detection was not checked in the test", test),
+        },
+    });
+
+    // The notes are read as last typed; saving them changes the state, so this follows.
+    c.notes_state.track();
+    c.open.track();
+    out.push(if notes_written(&c.notes()) {
+        check(Mark::Done, "NOTES.md has notes for the next packager", None)
+    } else {
+        check(
+            Mark::Open,
+            "NOTES.md is still the empty template: write the handover",
+            go("Write", Step::Documentation),
+        )
+    });
+    out
+}
+
+/// What the rail's Publish dot says: its class and the checklist in short.
+pub fn rail_state(c: Ctx) -> (&'static str, String) {
+    if c.published.get() {
+        return ("dot ok", "Published in this session".into());
+    }
+    let checks = readiness(c);
+    let left: Vec<&Check> = checks.iter().filter(|x| x.mark != Mark::Done).collect();
+    if left.is_empty() {
+        return ("dot ok", "Ready to publish".into());
+    }
+    let lines: Vec<String> = left
+        .iter()
+        .map(|x| {
+            let sign = if x.mark == Mark::Problem {
+                "✗"
+            } else {
+                "○"
+            };
+            format!("{sign} {}", x.text)
+        })
+        .collect();
+    let class = if left.iter().any(|x| x.mark == Mark::Problem) {
+        "dot warn"
+    } else {
+        "dot"
+    };
+    (
+        class,
+        format!(
+            "{} of {} checks done\n{}",
+            checks.len() - left.len(),
+            checks.len(),
+            lines.join("\n")
+        ),
+    )
+}
+
+/// The Ready to publish checklist.
+fn checklist() -> impl IntoView {
+    let c = ctx();
+    let checks = Memo::new(move |_| readiness(c));
+    let warnings = move || {
+        c.preview.with(|p| {
+            p.iter()
+                .flat_map(|p| p.diagnostics.iter())
+                .filter(|d| d.severity == Severity::Warning)
+                .cloned()
+                .collect::<Vec<_>>()
+        })
+    };
+    let follow = move |fix: Fix| match fix {
+        Fix::Jump(at) => c.jump(&at),
+        Fix::Step(s) => {
+            c.view.set(View::Editor);
+            c.step.set(s);
+        }
+    };
+    let rows = move || {
+        checks
+            .get()
+            .into_iter()
+            .enumerate()
+            .map(|(n, x)| {
+                let (class, sign, label) = match x.mark {
+                    Mark::Done => ("done", "✓", "done"),
+                    Mark::Open => ("open", "○", "to do"),
+                    Mark::Problem => ("problem", "!", "problem"),
+                };
+                let link = x.fix.clone().map(|(text, fix)| {
+                    view! { <button type="button" class="linkbtn" on:click=move |_| follow(fix.clone())>{text}</button> }
+                });
+                // The warnings go under the first row, the one about problems.
+                let listed = (n == 0)
+                    .then(warnings)
+                    .filter(|w| !w.is_empty())
+                    .map(|w| view! { <div class="ready-warnings">{diag_list(w)}</div> });
+                view! {
+                    <li class=class>
+                        <span class="mark" role="img" aria-label=label>{sign}</span>
+                        <span class="text">{x.text}</span>
+                        {link}
+                        {listed}
+                    </li>
+                }
+            })
+            .collect_view()
+    };
+    let summary = move || {
+        checks.with(|list| {
+            let open = list.iter().filter(|x| x.mark != Mark::Done).count();
+            if open == 0 {
+                view! { <span class="badge ok">"ready"</span> }.into_any()
+            } else {
+                view! { <span class="badge warn">{format!("{open} of {} open", list.len())}</span> }
+                    .into_any()
+            }
+        })
+    };
+    view! {
+        <section class="group">
+            <h3>"Ready to publish"{summary}</h3>
+            <ul class="ready">{rows}</ul>
+            <p class="note">"A reminder, not a gate: you can publish whatever it says."</p>
+        </section>
+    }
+}
+
+/// The Intune values, page by page, each with its own Copy and one for them all.
+fn intune_values(values: Vec<IntuneValue>) -> impl IntoView {
+    let c = ctx();
+    let all = {
+        let mut text = String::new();
+        let mut page = "";
+        for v in &values {
+            if v.page != page {
+                if !text.is_empty() {
+                    text.push('\n');
+                }
+                text.push_str(&format!("{}\n", v.page));
+                page = &v.page;
+            }
+            if v.value.contains('\n') {
+                text.push_str(&format!("{}:\n{}\n", v.label, v.value));
+            } else {
+                text.push_str(&format!("{}: {}\n", v.label, v.value));
+            }
+        }
+        text
+    };
+    let mut rows = Vec::new();
+    let mut page = String::new();
+    for v in values {
+        if v.page != page {
+            page = v.page.clone();
+            rows.push(
+                view! { <tr class="page"><th colspan="3">{page.clone()}</th></tr> }.into_any(),
+            );
+        }
+        let IntuneValue { label, value, .. } = v;
+        let copied = format!("Copied {label}");
+        let aria = format!("Copy {label}");
+        let text = value.clone();
+        rows.push(
+            view! {
+                <tr>
+                    <td class="label">{label}</td>
+                    <td class="value mono">{value}</td>
+                    <td><button type="button" class="btn small" aria-label=aria
+                        on:click=move |_| { menu::copy(text.clone()); c.say(copied.clone()) }>"Copy"</button></td>
+                </tr>
+            }
+            .into_any(),
+        );
+    }
+    view! {
+        <details class="intune-values" open>
+            <summary>"Values for the admin center"</summary>
+            <p class="note">"Add the app in Intune under Apps › Windows › Add › Windows app (Win32) and copy each value into its field. Paths are relative to the package folder."</p>
+            <div class="row-actions" style="margin:6px 0 8px">
+                <button type="button" class="btn small" on:click=move |_| { menu::copy(all.clone()); c.say("Copied all Intune values") }>"Copy all"</button>
+            </div>
+            <div class="tablewrap"><table class="list values"><colgroup><col class="label" /><col /><col class="copy" /></colgroup><tbody>{rows}</tbody></table></div>
+        </details>
+    }
 }
 
 pub fn view() -> impl IntoView {
     let c = ctx();
     c.span.set(None);
-    let info = RwSignal::new(None::<PublishInfo>);
+    let info = c.release;
     let log = c.publish_log;
     let running = c.publishing;
-    if let Some(dir) = c.project_dir() {
-        spawn_local(async move {
-            match api::call::<PublishInfo>("publish_info", json!({ "project_dir": dir })).await {
-                Ok(i) => info.set(Some(i)),
-                Err(e) => c.say(e),
-            }
-        });
-    }
+    c.load_release(false);
     let sccm = move |what_if: bool| {
         let Some(dir) = c.project_dir() else { return };
         running.set(true);
+        c.publish_timer.start();
         log.set(Vec::new());
+        let name = c.package_name();
         spawn_local(async move {
-            match api::run(
+            let r = api::run(
                 "publish_sccm",
                 json!({ "project_dir": dir, "what_if": what_if }),
             )
-            .await
-            {
-                Ok(()) => c.say(if what_if {
-                    "Dry run finished"
-                } else {
-                    "Published to Configuration Manager"
-                }),
-                Err(e) => c.say(e),
+            .await;
+            let took = c.publish_timer.stop();
+            log.update(|l| l.push(format!("adtwrap: finished in {took}")));
+            match r {
+                Ok(()) if what_if => {
+                    c.say(format!("Dry run finished in {took}"));
+                    c.log(format!(
+                        "{name}: dry run of the Configuration Manager publish ({took})"
+                    ));
+                }
+                Ok(()) => {
+                    c.published.set(true);
+                    c.note(format!(
+                        "Published {name} to Configuration Manager in {took}"
+                    ));
+                    // The package tree shows it as published.
+                    c.load_index(true);
+                }
+                Err(e) => c.note(format!("{name}: {e} ({took})")),
             }
             running.set(false);
         });
@@ -69,8 +440,17 @@ pub fn view() -> impl IntoView {
             }
         }
     };
+    // Rebuilt when the values change, not with every reading of the release.
+    let values = Memo::new(move |_| {
+        info.with(|i| {
+            i.as_ref()
+                .map(|i| i.intune_values.clone())
+                .unwrap_or_default()
+        })
+    });
     view! {
         {head("Publish", "Hand the built package to the deployment tools. Build first; publishing uses what is in Release\\.")}
+        {checklist()}
         <section class="group" data-feature="sccm">
             <h3>"Configuration Manager"</h3>
             {move || info.get().map(|i| match i.sccm_script.clone() {
@@ -82,6 +462,7 @@ pub fn view() -> impl IntoView {
                         <button class="btn" type="button" prop:disabled=move || running.get() || !i.console on:click=move |_| sccm(true)>"Dry run (WhatIf)"</button>
                         <button class="btn primary" type="button" prop:disabled=move || running.get() || !i.console || c.read_only() on:click=move |_| sccm(false)>"Publish"</button>
                         <button class="btn" type="button" on:click=show(Some(script))>"Show script"</button>
+                        <span class="hint elapsed">{move || c.running_for(c.publish_timer).map(|t| format!("Publishing for {t}"))}</span>
                     </div>
                 }.into_any(),
             })}
@@ -91,14 +472,18 @@ pub fn view() -> impl IntoView {
         </section>
         <section class="group" data-feature="intune">
             <h3>"Intune"</h3>
-            {move || info.get().map(|i| match i.intunewin.clone() {
+            {move || info.with(|i| i.as_ref().map(|i| i.intunewin.clone())).map(|f| match f {
                 None => view! { <p class="note">"Build the package to create the .intunewin file."</p> }.into_any(),
                 Some(f) => view! {
                     <dl class="kv"><dt>"Package"</dt><dd class="mono">{f.clone()}</dd></dl>
-                    <p class="note">"Upload it in the Intune admin center as a Windows app (Win32); README-DEPLOY.md lists the commands and the detection script. Uploading from adtwrap comes later."</p>
+                    <p class="note">"Upload it in the Intune admin center as a Windows app (Win32) with the values below. Uploading from adtwrap comes later."</p>
                     <div class="row-actions"><button class="btn" type="button" on:click=show(Some(f))>"Show in Explorer"</button></div>
                 }.into_any(),
             })}
+            {move || {
+                let v = values.get();
+                (!v.is_empty()).then(|| intune_values(v))
+            }}
         </section>
         <section class="group" data-feature="workspaceone">
             <h3>"Workspace ONE"</h3>
@@ -114,5 +499,20 @@ pub fn view() -> impl IntoView {
                 }.into_any(),
             })}
         </section>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_template_alone_is_no_notes() {
+        let template = "## Overview\n\n\n## Prerequisites\n\n\n## Handover to next version\n\n";
+        assert!(!notes_written(template));
+        assert!(!notes_written(""));
+        assert!(notes_written(&format!(
+            "{template}Ask J. Berg about the licence key.\n"
+        )));
     }
 }

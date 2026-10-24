@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use crate::build::{REPORT_INFO, config_value, read_tests, write_text};
 use crate::{Env, Error, Log, Result, io};
 
-pub const TEST_RUNS: &str = "test-runs.json";
+pub use adtwrap_workspace::package::TEST_RUNS;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -786,6 +786,54 @@ pub fn ignore_for_company(company: &Company, pattern: &str) -> Result<()> {
     write_text(&path, &text)
 }
 
+/// The patterns in the company's footprint ignore list, without comments and blank lines.
+pub fn company_ignore(company: &Company) -> Vec<String> {
+    std::fs::read_to_string(company.meta_dir().join(FOOTPRINT_IGNORE))
+        .unwrap_or_default()
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(str::to_string)
+        .collect()
+}
+
+/// Rewrites the company's footprint ignore list with `patterns`, in that order. The
+/// comments stay, at the top; duplicates and blank patterns go.
+pub fn set_company_ignore(company: &Company, patterns: &[String]) -> Result<Vec<String>> {
+    let path = company.meta_dir().join(FOOTPRINT_IGNORE);
+    let old = std::fs::read_to_string(&path).unwrap_or_default();
+    let mut comments: Vec<&str> = old
+        .lines()
+        .map(str::trim_end)
+        .filter(|l| l.trim_start().starts_with('#'))
+        .collect();
+    if comments.is_empty() {
+        comments = vec![
+            "# Footprint entries adtwrap leaves out for every package of this company (Windows",
+            "# noise, shared runtimes). One pattern per line; see [test] ignore in adtwrap.toml.",
+        ];
+    }
+    let mut kept: Vec<String> = Vec::new();
+    for p in patterns.iter().map(|p| p.trim()) {
+        if p.contains(['\r', '\n']) {
+            return Err(Error::Other(format!("`{p}` is not an ignore pattern")));
+        }
+        if p.is_empty() || p.starts_with('#') || kept.iter().any(|k| k.eq_ignore_ascii_case(p)) {
+            continue;
+        }
+        kept.push(p.to_string());
+    }
+    let mut text = comments.join("\n");
+    text.push('\n');
+    for p in &kept {
+        text.push_str(p);
+        text.push('\n');
+    }
+    std::fs::create_dir_all(company.meta_dir()).map_err(io(company.meta_dir()))?;
+    write_text(&path, &text)?;
+    Ok(kept)
+}
+
 /// Applies the ignore lists as they are now to the recorded runs' footprints, so an entry
 /// marked "ignore" no longer counts against an uninstall, and refreshes the report.
 pub fn rejudge_tests(company: &Company, project_dir: &Path) -> Result<Vec<TestRun>> {
@@ -933,6 +981,29 @@ fn refresh_report(pd: &ProjectDir, package: &PackagePath) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_company_ignore_list_is_edited_as_a_list() {
+        let tmp = tempfile::tempdir().unwrap();
+        let company = Company::init("Contoso", tmp.path()).unwrap();
+        assert!(company_ignore(&company).is_empty());
+        ignore_for_company(&company, r"file:C:\Windows\Prefetch\*").unwrap();
+        let kept = set_company_ignore(
+            &company,
+            &[
+                r"file:C:\Windows\Prefetch\*".into(),
+                "  ".into(),
+                r"registry:HKLM\SOFTWARE\Contoso\*".into(),
+                r"FILE:c:\windows\prefetch\*".into(),
+            ],
+        )
+        .unwrap();
+        assert_eq!(kept.len(), 2);
+        assert_eq!(company_ignore(&company), kept);
+        let text = std::fs::read_to_string(company.meta_dir().join(FOOTPRINT_IGNORE)).unwrap();
+        assert!(text.starts_with("# Footprint entries"));
+        assert!(set_company_ignore(&company, &["a\nb".into()]).is_err());
+    }
 
     fn entry(key: &str, name: &str, version: &str) -> UninstallEntry {
         UninstallEntry {

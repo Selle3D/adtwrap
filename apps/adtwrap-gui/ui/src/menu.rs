@@ -9,7 +9,7 @@ use leptos::prelude::*;
 use wasm_bindgen::JsCast;
 use web_sys::{Element, HtmlElement, MouseEvent};
 
-use crate::state::{Ctx, ctx};
+use crate::state::{Ctx, Modal, Step, View, ctx};
 
 type Action = Arc<dyn Fn() + Send + Sync>;
 
@@ -166,9 +166,88 @@ pub fn ContextMenu() -> impl IntoView {
         if key == "Escape" && c.menu.with_untracked(Option::is_some) {
             e.prevent_default();
             c.menu.set(None);
+        } else if key == "Escape" && c.activity_open.get_untracked() {
+            e.prevent_default();
+            c.activity_open.set(false);
+        }
+        if ctrl && !e.alt_key() && !e.default_prevented() {
+            let in_field = e
+                .target()
+                .and_then(|t| t.dyn_into::<Element>().ok())
+                .is_some_and(|el| editable(&el));
+            if shortcut(c, &key, e.shift_key(), in_field) {
+                e.prevent_default();
+            }
         }
     });
     move || c.menu.get().map(|m| view! { <MenuList menu=m /> })
+}
+
+/// The window's Ctrl shortcuts; whether `key` was one. Undo and redo in a text field, a list
+/// or the script editor stay the field's own.
+fn shortcut(c: Ctx, key: &str, shift: bool, in_field: bool) -> bool {
+    // A dialog or a menu takes the keys while it is open.
+    if c.modal.with_untracked(|m| *m != Modal::None) || c.menu.with_untracked(Option::is_some) {
+        return false;
+    }
+    let open = c.project_dir().is_some();
+    let steps = |c: Ctx, s: Step| {
+        c.view.set(View::Editor);
+        c.step.set(s);
+    };
+    match key.to_ascii_lowercase().as_str() {
+        "z" if !in_field && open => {
+            if shift {
+                c.redo()
+            } else {
+                c.undo()
+            }
+        }
+        "y" if !in_field && open => c.redo(),
+        "z" | "y" => return false,
+        "n" => c.new_package(),
+        "o" => {
+            c.view.set(View::Start);
+            // After the start view is on screen.
+            set_timeout(
+                || {
+                    if let Some(el) = web_sys::window()
+                        .and_then(|w| w.document())
+                        .and_then(|d| d.query_selector(".tree input[type=search]").ok().flatten())
+                    {
+                        let el = el.unchecked_into::<web_sys::HtmlInputElement>();
+                        let _ = el.focus();
+                        el.select();
+                    }
+                },
+                std::time::Duration::from_millis(30),
+            );
+        }
+        "b" if open => {
+            c.view.set(View::Editor);
+            if shift { c.build_and_test() } else { c.build() }
+        }
+        "t" if open => {
+            c.view.set(View::Editor);
+            c.test(false)
+        }
+        "pageup" | "pagedown" if open => {
+            let at = c.step.get_untracked().number() - 1;
+            let n = Step::ALL.len();
+            let next = if key.eq_ignore_ascii_case("pagedown") {
+                (at + 1) % n
+            } else {
+                (at + n - 1) % n
+            };
+            steps(c, Step::ALL[next]);
+        }
+        k if open && k.len() == 1 && ("1"..="9").contains(&k) => {
+            let i = k.parse::<usize>().unwrap_or(1) - 1;
+            steps(c, Step::ALL[i]);
+        }
+        _ => return false,
+    }
+    true
 }
 
 #[component]

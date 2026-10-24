@@ -336,6 +336,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 }),
                 lang,
                 template,
+                install_as: None,
+                personal: settings.package_defaults.clone(),
             };
             let made = adtwrap_app::new_package(&company, &req, &env)?;
             println!("created {}", made.project_dir.display());

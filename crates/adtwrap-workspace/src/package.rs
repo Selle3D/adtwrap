@@ -13,6 +13,10 @@ pub const PROJECT: &str = "Project";
 pub const RELEASE: &str = "Release";
 pub const NOTES: &str = "NOTES.md";
 pub const CHANGELOG: &str = "CHANGELOG.md";
+/// The recorded test runs, in `Documentation`.
+pub const TEST_RUNS: &str = "test-runs.json";
+/// Where the package was published, in `Documentation`.
+pub const PUBLISHED: &str = "published.json";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PackagePath {

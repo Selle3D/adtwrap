@@ -64,6 +64,13 @@ pub fn view() -> impl IntoView {
         let id = sel.get().map(|i| format!("{}[{i}]", kind.get().key()));
         c.span.set(id);
     });
+    // A problem picked elsewhere (`install[3].params.Path`) selects its step.
+    Effect::new(move |_| {
+        if let Some((k, i)) = c.target.get().as_deref().and_then(target) {
+            kind.set(k);
+            sel.set(i);
+        }
+    });
 
     let count = move |k: DeploymentKind| {
         c.project
@@ -136,9 +143,37 @@ pub fn view() -> impl IntoView {
             });
             sel.set(Some(n));
         };
+        let in_lane = move || {
+            let k = kind.get();
+            c.project.with(|p| {
+                p.as_ref().map_or(0, |p| {
+                    p.actions(k).iter().filter(|a| a.phase == phase).count()
+                })
+            })
+        };
+        // Every step of the lane at once: asked first, and Undo brings them back.
+        let clear = move |_| {
+            let k = kind.get_untracked();
+            let n = in_lane();
+            let what = format!("{}-{}", title, k.psadt());
+            c.confirm(
+                format!("Remove the {what} steps"),
+                format!("All {n} step(s) in {what} are removed."),
+                format!("Remove {n} step(s)"),
+                move || {
+                    sel.set(None);
+                    c.remove(format!("{n} {what} step(s) removed"), |p| {
+                        p.actions_mut(k).retain(|a| a.phase != phase)
+                    });
+                },
+            );
+        };
         view! {
             <div class="lane">
                 <header><b>{title}</b><span class="spacer"></span>
+                    <Show when=move || { in_lane() > 1 }>
+                        <button class="btn small ghost" type="button" title="Remove every step in this lane" prop:disabled=move || c.read_only() on:click=clear>"Clear"</button>
+                    </Show>
                     <button class="btn small" type="button" prop:disabled=move || c.read_only() on:click=add>"+ Step"</button>
                 </header>
                 {cards}
@@ -206,13 +241,9 @@ pub fn view() -> impl IntoView {
             insert(per_user::machine_step(name, script));
         }
     };
-    let import_reg = move |_| {
+    // A .reg file picked, or dropped on the window while this step is open.
+    let import_path = move |path: String| {
         spawn_local(async move {
-            let Ok(Some(path)) =
-                api::call::<Option<String>>("pick_file", json!({ "kind": "reg" })).await
-            else {
-                return;
-            };
             let as_user = c.project.with_untracked(|p| {
                 p.as_ref()
                     .is_some_and(|p| p.deployment.install_as == InstallAs::User)
@@ -236,7 +267,10 @@ pub fn view() -> impl IntoView {
             )
             .await
             {
-                Ok(r) if r.per_user.is_empty() => insert_reg(&name, r.script),
+                Ok(r) if r.per_user.is_empty() => {
+                    c.log(format!("Imported {name} into a Post step of {}", k.psadt()));
+                    insert_reg(&name, r.script)
+                }
                 Ok(r) => {
                     reg_choice.try_set(Some((path, name, r)));
                 }
@@ -244,6 +278,21 @@ pub fn view() -> impl IntoView {
             }
         });
     };
+    let import_reg = move |_| {
+        spawn_local(async move {
+            if let Ok(Some(path)) =
+                api::call::<Option<String>>("pick_file", json!({ "kind": "reg" })).await
+            {
+                import_path(path);
+            }
+        });
+    };
+    Effect::new(move |_| {
+        if let Some(path) = c.dropped.get() {
+            c.dropped.set(None);
+            import_path(path);
+        }
+    });
     let to_per_user = move |_| {
         if let Some((_, name, r)) = reg_choice.get_untracked() {
             reg_choice.set(None);
@@ -268,7 +317,10 @@ pub fn view() -> impl IntoView {
             )
             .await
             {
-                Ok(r) => insert_reg(&name, r.script),
+                Ok(r) => {
+                    c.log(format!("Imported {name} for every profile now"));
+                    insert_reg(&name, r.script)
+                }
                 Err(e) => c.say(e),
             }
         });
@@ -347,6 +399,18 @@ pub fn view() -> impl IntoView {
     }
 }
 
+/// The deployment type and step a diagnostic location points at.
+fn target(location: &str) -> Option<(DeploymentKind, Option<usize>)> {
+    DeploymentKind::ALL.iter().find_map(|k| {
+        let rest = location.strip_prefix(k.key())?;
+        if rest.is_empty() {
+            return Some((*k, None));
+        }
+        let n = rest.strip_prefix('[')?.split(']').next()?.parse().ok()?;
+        Some((*k, Some(n)))
+    })
+}
+
 fn action_editor(
     c: Ctx,
     k: DeploymentKind,
@@ -414,7 +478,7 @@ fn action_editor(
     };
 
     view! {
-        <section class="group" style="margin-top:14px">
+        <section class="group" style="margin-top:14px" data-key=format!("{}[{i}]", k.key())>
             <h3>{format!("{} step {}", k.psadt(), i + 1)}</h3>
             <div class="grid">
                 <div class="field wide">
@@ -471,7 +535,7 @@ fn action_editor(
                 <span class="spacer"></span>
                 <button class="btn small" type="button" prop:disabled=move || c.read_only() on:click=move |_| {
                     sel.set(None);
-                    c.edit(|p| { let l = p.actions_mut(k); if i < l.len() { l.remove(i); } });
+                    c.remove(format!("{} step {} deleted", k.psadt(), i + 1), |p| { let l = p.actions_mut(k); if i < l.len() { l.remove(i); } });
                 }>"Delete step"</button>
             </div>
         </section>
@@ -538,6 +602,7 @@ fn params(c: Ctx, k: DeploymentKind, i: usize, command: String) -> impl IntoView
     let row = move |name: String| {
         let info = param_info(c, &command.get_value(), &name);
         let n = StoredValue::new(name.clone());
+        let at = format!("{}[{i}].params.{name}", k.key());
         let value = move || get(c, k, i, |a| a.params.get(&n.get_value()).cloned()).flatten();
         let write = move |v: ParamValue| {
             let name = n.get_value();
@@ -547,7 +612,7 @@ fn params(c: Ctx, k: DeploymentKind, i: usize, command: String) -> impl IntoView
         };
         let input = match &info {
             Some(p) if p.is_switch() || p.is_bool() => view! {
-                <input type="checkbox" aria-label=name.clone()
+                <input type="checkbox" aria-label=name.clone() data-key=at
                     prop:checked=move || matches!(value(), Some(ParamValue::Bool(true)))
                     prop:disabled=move || c.read_only()
                     on:change=move |ev| write(ParamValue::Bool(event_target_checked(&ev))) />
@@ -556,7 +621,7 @@ fn params(c: Ctx, k: DeploymentKind, i: usize, command: String) -> impl IntoView
             Some(p) if p.validate_set.is_some() && !p.is_array => {
                 let set_values = p.validate_set.clone().unwrap_or_default();
                 view! {
-                    <select aria-label=name.clone() prop:disabled=move || c.read_only()
+                    <select aria-label=name.clone() data-key=at prop:disabled=move || c.read_only()
                         on:change=move |ev| write(ParamValue::String(event_target_value(&ev)))>
                         <option value="">"—"</option>
                         {set_values.into_iter().map(|v| {
@@ -569,7 +634,7 @@ fn params(c: Ctx, k: DeploymentKind, i: usize, command: String) -> impl IntoView
             Some(p) if p.is_array => {
                 let info = info.clone();
                 view! {
-                    <textarea class="mono" rows="2" aria-label=name.clone() placeholder="one value per line" style="width:100%"
+                    <textarea class="mono" rows="2" aria-label=name.clone() data-key=at placeholder="one value per line" style="width:100%"
                         prop:value=move || value().map(|v| value_text(&v)).unwrap_or_default()
                         prop:readOnly=move || c.read_only()
                         on:input=move |ev| write(parse_value(info.as_ref(), &event_target_value(&ev)))></textarea>
@@ -578,7 +643,7 @@ fn params(c: Ctx, k: DeploymentKind, i: usize, command: String) -> impl IntoView
             _ => {
                 let info = info.clone();
                 view! {
-                    <input type="text" class="mono" aria-label=name.clone()
+                    <input type="text" class="mono" aria-label=name.clone() data-key=at
                         prop:value=move || value().map(|v| value_text(&v)).unwrap_or_default()
                         prop:readOnly=move || c.read_only()
                         on:input=move |ev| write(parse_value(info.as_ref(), &event_target_value(&ev))) />
@@ -625,5 +690,21 @@ fn ord(p: Phase) -> u8 {
         Phase::Pre => 0,
         Phase::Main => 1,
         Phase::Post => 2,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_location_selects_its_step() {
+        assert_eq!(
+            target("uninstall[2].params.Path"),
+            Some((DeploymentKind::Uninstall, Some(2)))
+        );
+        assert_eq!(target("install"), Some((DeploymentKind::Install, None)));
+        assert_eq!(target("install[x]"), None);
+        assert_eq!(target("detection[0]"), None);
     }
 }

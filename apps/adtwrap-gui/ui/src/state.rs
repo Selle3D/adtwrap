@@ -13,6 +13,12 @@ use crate::dto::*;
 use crate::files;
 use crate::linediff::{self, Hunk};
 
+/// Changes kept for undo, per package.
+const HISTORY: usize = 100;
+/// Edits of the same fields closer together than this are one change for undo: typing a
+/// word is undone as a whole.
+const TYPING_MS: f64 = 1500.0;
+
 /// How long a changed line stays marked in the script pane; the CSS fade takes 2 s.
 const FLASH_MS: u64 = 2200;
 /// A change larger than this (in new lines) is not marked: it is no longer "the line
@@ -74,14 +80,15 @@ pub enum Step {
     Upgrade,
     Behaviour,
     PerUser,
-    Configuration,
-    Documentation,
+    ToolkitConfig,
     Build,
+    Test,
+    Documentation,
     Publish,
 }
 
 impl Step {
-    pub const ALL: [Step; 11] = [
+    pub const ALL: [Step; 12] = [
         Step::General,
         Step::Source,
         Step::Actions,
@@ -89,10 +96,23 @@ impl Step {
         Step::Upgrade,
         Step::Behaviour,
         Step::PerUser,
-        Step::Configuration,
-        Step::Documentation,
+        Step::ToolkitConfig,
         Step::Build,
+        Step::Test,
+        Step::Documentation,
         Step::Publish,
+    ];
+
+    /// The rail's groups, in the order of [`Step::ALL`].
+    pub const GROUPS: [(&'static str, &'static [Step]); 5] = [
+        ("Package", &[Step::General, Step::Source]),
+        ("Logic", &[Step::Actions, Step::Detection, Step::Upgrade]),
+        ("Users", &[Step::Behaviour, Step::PerUser]),
+        ("Advanced", &[Step::ToolkitConfig]),
+        (
+            "Ship",
+            &[Step::Build, Step::Test, Step::Documentation, Step::Publish],
+        ),
     ];
 
     pub fn title(self) -> &'static str {
@@ -104,11 +124,43 @@ impl Step {
             Step::Upgrade => "Upgrade",
             Step::Behaviour => "Behaviour",
             Step::PerUser => "Per user",
-            Step::Configuration => "Configuration",
+            Step::ToolkitConfig => "Toolkit config",
+            Step::Build => "Build",
+            Step::Test => "Test",
             Step::Documentation => "Documentation",
-            Step::Build => "Build & Test",
             Step::Publish => "Publish",
         }
+    }
+
+    /// The name the step is remembered by in `recent.toml`.
+    pub fn key(self) -> &'static str {
+        match self {
+            Step::General => "general",
+            Step::Source => "source",
+            Step::Actions => "actions",
+            Step::Detection => "detection",
+            Step::Upgrade => "upgrade",
+            Step::Behaviour => "behaviour",
+            Step::PerUser => "per-user",
+            Step::ToolkitConfig => "toolkit-config",
+            Step::Build => "build",
+            Step::Test => "test",
+            Step::Documentation => "documentation",
+            Step::Publish => "publish",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Step> {
+        Step::ALL.into_iter().find(|s| s.key() == key)
+    }
+
+    /// The step's number on the rail, from 1.
+    pub fn number(self) -> usize {
+        Step::ALL
+            .iter()
+            .position(|s| *s == self)
+            .unwrap_or_default()
+            + 1
     }
 
     /// Whether a diagnostic location belongs to this step.
@@ -122,9 +174,18 @@ impl Step {
             Step::Upgrade => head == "upgrade",
             Step::Behaviour => head == "behaviour",
             Step::PerUser => head == "per_user",
-            Step::Configuration => head == "config",
-            Step::Documentation | Step::Build | Step::Publish => false,
+            Step::ToolkitConfig => head == "config",
+            Step::Build | Step::Test | Step::Documentation | Step::Publish => false,
         }
+    }
+
+    /// The step a diagnostic location belongs to; what no form step owns is listed under
+    /// Build.
+    pub fn owning(location: &str) -> Step {
+        Step::ALL
+            .into_iter()
+            .find(|s| s.owns(location))
+            .unwrap_or(Step::Build)
     }
 }
 
@@ -140,8 +201,41 @@ pub enum Modal {
         project_dir: String,
         from: String,
     },
-    Company(Option<String>),
+    AddCompany,
     Doc(String),
+    /// A question before a change of many things; the action waits in `Ctx::confirm_action`.
+    Confirm {
+        title: String,
+        text: String,
+        ok: String,
+    },
+}
+
+/// A message at the bottom right; `undo` offers to take the last change back.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Toast {
+    pub text: String,
+    pub undo: bool,
+}
+
+/// A message kept in the activity list for the session.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Activity {
+    /// `HH:mm`
+    pub time: String,
+    pub text: String,
+}
+
+type Action = std::sync::Arc<dyn Fn() + Send + Sync>;
+
+/// The project before each change (`undo`) and the ones undone (`redo`), for the package
+/// open.
+#[derive(Default)]
+struct History {
+    undo: Vec<Project>,
+    redo: Vec<Project>,
+    /// The fields of the last edit and when it was made, to join keystrokes.
+    last: (Vec<String>, f64),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -149,6 +243,82 @@ pub enum Save {
     Saved,
     Pending,
     Failed(String),
+}
+
+/// The choices of the Test step. They live in Ctx, so leaving the step does not reset them,
+/// and the title bar's Build and test runs with them.
+#[derive(Clone, Copy)]
+pub struct TestChoices {
+    pub place: RwSignal<String>,
+    pub sequence: RwSignal<String>,
+    pub mode: RwSignal<String>,
+    pub network: RwSignal<bool>,
+    pub footprint: RwSignal<bool>,
+    pub checks: RwSignal<Vec<String>>,
+    pub keep_open: RwSignal<bool>,
+    /// A built earlier version to install first; empty for none. It belongs to the package
+    /// open, so opening another one clears it.
+    pub previous: RwSignal<String>,
+}
+
+impl TestChoices {
+    fn new(d: TestSettings) -> Self {
+        Self {
+            place: RwSignal::new(d.place),
+            sequence: RwSignal::new(d.sequence),
+            mode: RwSignal::new(d.mode),
+            network: RwSignal::new(d.network),
+            footprint: RwSignal::new(d.footprint),
+            checks: RwSignal::new(d.checks),
+            keep_open: RwSignal::new(d.keep_open),
+            previous: RwSignal::new(String::new()),
+        }
+    }
+
+    /// Back to the defaults from Settings (`[test]` in settings.toml).
+    pub fn reset(&self, d: &TestSettings) {
+        self.place.set(d.place.clone());
+        self.sequence.set(d.sequence.clone());
+        self.mode.set(d.mode.clone());
+        self.network.set(d.network);
+        self.footprint.set(d.footprint);
+        self.checks.set(d.checks.clone());
+        self.keep_open.set(d.keep_open);
+    }
+}
+
+/// When a long operation started, for the running time next to its busy hint and the
+/// time it took in the activity list.
+#[derive(Clone, Copy)]
+pub struct Timer(RwSignal<Option<f64>>);
+
+impl Timer {
+    fn new() -> Self {
+        Self(RwSignal::new(None))
+    }
+
+    pub fn start(&self) {
+        self.0.set(Some(js_sys::Date::now()));
+    }
+
+    /// Stops the timer; how long it ran, as [`elapsed`] writes it.
+    pub fn stop(&self) -> String {
+        let since = self.0.try_get_untracked().flatten();
+        self.0.try_set(None);
+        since
+            .map(|t| elapsed(js_sys::Date::now() - t))
+            .unwrap_or_default()
+    }
+
+    fn running(&self) -> bool {
+        self.0.try_with_untracked(Option::is_some).unwrap_or(false)
+    }
+}
+
+/// `0:42`, `12:05`: a duration in milliseconds, as minutes and seconds.
+pub fn elapsed(ms: f64) -> String {
+    let s = (ms.max(0.0) / 1000.0).floor() as u64;
+    format!("{}:{:02}", s / 60, s % 60)
 }
 
 #[derive(Clone, Copy)]
@@ -169,24 +339,58 @@ pub struct Ctx {
     pub span: RwSignal<Option<String>>,
     pub save: RwSignal<Save>,
     pub modal: RwSignal<Modal>,
-    pub toast: RwSignal<Option<String>>,
+    pub toast: RwSignal<Option<Toast>>,
+    /// Important messages of this session, newest last; the bell in the status bar.
+    pub activity: RwSignal<Vec<Activity>>,
+    /// Messages added since the list was last looked at.
+    pub activity_unread: RwSignal<usize>,
+    pub activity_open: RwSignal<bool>,
+    /// How many changes can be undone and redone, for the buttons.
+    pub undo_depth: RwSignal<(usize, usize)>,
+    history: StoredValue<History>,
+    confirm_action: StoredValue<Option<Action>>,
+    /// A file dropped on the step that takes it (a `.reg` on Actions or Per user).
+    pub dropped: RwSignal<Option<String>>,
+    /// Whether General shows its rarely changed fields; remembered in local storage.
+    pub general_more: RwSignal<bool>,
     pub catalog: RwSignal<Option<Arc<Catalog>>>,
     pub build_log: RwSignal<Vec<String>>,
     pub building: RwSignal<bool>,
     pub build_result: RwSignal<Option<Result<BuildReport, String>>>,
     pub build_note: RwSignal<String>,
     pub test_log: RwSignal<Vec<String>>,
-    /// Test runs and the sandbox session outlive the Build & Test view: a run that ends
+    /// Test runs and the sandbox session outlive the Test step: a run that ends
     /// after you left the step still lands here, and the buttons stay off until it does.
     pub test_running: RwSignal<bool>,
     pub test_info: RwSignal<Option<TestInfo>>,
     pub session: RwSignal<Option<SessionInfo>>,
     pub session_busy: RwSignal<bool>,
+    pub test_choices: TestChoices,
+    /// The project as it was built last in this session; the rail compares it with the
+    /// project to say whether the build is up to date.
+    pub built: RwSignal<Option<Project>>,
+    /// A diagnostic location to show: set when a problem is clicked, so a step that
+    /// selects what it edits (Actions) selects it; the field is then focused.
+    pub target: RwSignal<Option<String>>,
     pub publishing: RwSignal<bool>,
+    /// What the last build left in Release for the deployment tools; read for the open
+    /// package by [`Ctx::load_release`].
+    pub release: RwSignal<Option<PublishInfo>>,
+    /// Now, while a timer runs; ticks once a second for the running times.
+    pub now: RwSignal<f64>,
+    pub build_timer: Timer,
+    pub test_timer: Timer,
+    /// The sandbox session's start and steps.
+    pub session_timer: Timer,
+    pub publish_timer: Timer,
+    /// Published to Configuration Manager in this session.
+    pub published: RwSignal<bool>,
     pub publish_log: RwSignal<Vec<String>>,
     /// "saved", "saving…" or "not saved" for NOTES.md.
     pub notes_state: RwSignal<&'static str>,
     pub menu: RwSignal<Option<crate::menu::Menu>>,
+    /// The Settings tab shown; it stays when the view is left.
+    pub settings_tab: RwSignal<crate::settings::Tab>,
     /// The mark for the last refresh; read it when `flash_tick` changes.
     pub flash: StoredValue<Flash>,
     /// Bumped when `flash` is set or cleared, so the script pane applies it.
@@ -201,6 +405,9 @@ pub struct Ctx {
     /// NOTES.md text waiting to be saved, with the package it belongs to.
     notes_pending: StoredValue<Option<(String, String)>>,
     toast_gen: StoredValue<u64>,
+    /// The step each package was left on, by project folder (lower case), for this
+    /// session.
+    last_steps: StoredValue<Vec<(String, Step)>>,
 }
 
 pub fn ctx() -> Ctx {
@@ -225,6 +432,14 @@ impl Ctx {
             save: RwSignal::new(Save::Saved),
             modal: RwSignal::new(Modal::None),
             toast: RwSignal::new(None),
+            activity: RwSignal::new(Vec::new()),
+            activity_unread: RwSignal::new(0),
+            activity_open: RwSignal::new(false),
+            undo_depth: RwSignal::new((0, 0)),
+            history: StoredValue::new(History::default()),
+            confirm_action: StoredValue::new(None),
+            dropped: RwSignal::new(None),
+            general_more: RwSignal::new(stored_flag(GENERAL_MORE)),
             catalog: RwSignal::new(None),
             build_log: RwSignal::new(Vec::new()),
             building: RwSignal::new(false),
@@ -235,10 +450,21 @@ impl Ctx {
             test_info: RwSignal::new(None),
             session: RwSignal::new(None),
             session_busy: RwSignal::new(false),
+            test_choices: TestChoices::new(TestSettings::default()),
+            built: RwSignal::new(None),
+            target: RwSignal::new(None),
             publishing: RwSignal::new(false),
+            release: RwSignal::new(None),
+            now: RwSignal::new(0.0),
+            build_timer: Timer::new(),
+            test_timer: Timer::new(),
+            session_timer: Timer::new(),
+            publish_timer: Timer::new(),
+            published: RwSignal::new(false),
             publish_log: RwSignal::new(Vec::new()),
             notes_state: RwSignal::new("saved"),
             menu: RwSignal::new(None),
+            settings_tab: RwSignal::new(crate::settings::Tab::App),
             flash: StoredValue::new(Flash::default()),
             flash_tick: RwSignal::new(0),
             pending_keys: StoredValue::new(Vec::new()),
@@ -247,7 +473,33 @@ impl Ctx {
             notes_gen: StoredValue::new(0),
             notes_pending: StoredValue::new(None),
             toast_gen: StoredValue::new(0),
+            last_steps: StoredValue::new(Vec::new()),
         }
+    }
+
+    /// Ticks [`Ctx::now`] once a second while a timer runs.
+    pub fn start_clock(self) {
+        let _ = set_interval_with_handle(
+            move || {
+                let timers = [
+                    self.build_timer,
+                    self.test_timer,
+                    self.session_timer,
+                    self.publish_timer,
+                ];
+                if timers.iter().any(Timer::running) {
+                    self.now.try_set(js_sys::Date::now());
+                }
+            },
+            Duration::from_millis(1000),
+        );
+    }
+
+    /// How long `timer` has run, while it runs: `0:42`.
+    pub fn running_for(&self, timer: Timer) -> Option<String> {
+        let since = timer.0.get()?;
+        let now = self.now.get().max(since);
+        Some(elapsed(now - since))
     }
 
     pub fn settings(&self) -> Option<Settings> {
@@ -288,18 +540,92 @@ impl Ctx {
     }
 
     pub fn say(&self, text: impl Into<String>) {
+        self.toast_for(text.into(), false, 3200);
+    }
+
+    /// Says what was removed, with Undo next to it for a while.
+    pub fn say_undo(&self, text: impl Into<String>) {
+        self.toast_for(text.into(), true, 6000);
+    }
+
+    fn toast_for(&self, text: String, undo: bool, ms: u64) {
         let n = self.toast_gen.get_value() + 1;
         self.toast_gen.set_value(n);
-        self.toast.set(Some(text.into()));
+        self.toast.try_set(Some(Toast { text, undo }));
         let me = *self;
         set_timeout(
             move || {
-                if me.toast_gen.get_value() == n {
-                    me.toast.set(None);
+                if me.toast_gen.try_get_value() == Some(n) {
+                    me.toast.try_set(None);
                 }
             },
-            Duration::from_millis(3200),
+            Duration::from_millis(ms),
         );
+    }
+
+    /// Says `text` and keeps it in the activity list.
+    pub fn note(&self, text: impl Into<String>) {
+        let text = text.into();
+        self.log(text.clone());
+        self.say(text);
+    }
+
+    /// Keeps `text` in the activity list without a toast: for what the window already
+    /// shows where it happened.
+    pub fn log(&self, text: impl Into<String>) {
+        let text = text.into();
+        if text.trim().is_empty() {
+            return;
+        }
+        let d = js_sys::Date::new_0();
+        let time = format!("{:02}:{:02}", d.get_hours(), d.get_minutes());
+        self.activity.try_update(|list| {
+            list.push(Activity { time, text });
+            // A session's worth; the oldest go first.
+            if list.len() > 200 {
+                list.remove(0);
+            }
+        });
+        if self.activity_open.try_get_untracked() == Some(false) {
+            self.activity_unread.try_update(|n| *n += 1);
+        }
+    }
+
+    /// Asks before `action`: a change of many things at once.
+    pub fn confirm(
+        &self,
+        title: impl Into<String>,
+        text: impl Into<String>,
+        ok: impl Into<String>,
+        action: impl Fn() + Send + Sync + 'static,
+    ) {
+        self.confirm_action
+            .set_value(Some(std::sync::Arc::new(action)));
+        self.modal.set(Modal::Confirm {
+            title: title.into(),
+            text: text.into(),
+            ok: ok.into(),
+        });
+    }
+
+    /// Runs the confirmed action, once; the dialog closes first.
+    pub fn confirmed(&self) {
+        let mut action = None;
+        self.confirm_action.update_value(|a| action = a.take());
+        self.modal.set(Modal::None);
+        if let Some(a) = action {
+            a();
+        }
+    }
+
+    /// Like [`Ctx::edit`] for a removal: the toast says `what` and offers Undo.
+    pub fn remove(&self, what: impl Into<String>, f: impl FnOnce(&mut Project)) {
+        if self.read_only() {
+            self.say("The package is open read-only");
+            return;
+        }
+        self.edit(f);
+        self.say_undo(what);
     }
 
     /// Changes the open project; saving and the preview follow shortly after.
@@ -328,11 +654,32 @@ impl Ctx {
             self.say("The package is open read-only");
             return;
         }
-        self.project.update(|p| {
-            if let Some(p) = p {
-                f(p);
+        let Some(before) = self.project.get_untracked() else {
+            return;
+        };
+        let mut after = before.clone();
+        f(&mut after);
+        if after == before {
+            return;
+        }
+        // Keystrokes in one field join the change before them.
+        let now = js_sys::Date::now();
+        self.history.update_value(|h| {
+            let joins = !keys.is_empty() && h.last.0 == keys && now - h.last.1 < TYPING_MS;
+            if !joins {
+                push_bounded(&mut h.undo, before);
             }
+            h.redo.clear();
+            h.last = (keys.clone(), now);
         });
+        self.show_depth();
+        self.project.set(Some(after));
+        self.changed(keys);
+    }
+
+    /// Saves and refreshes shortly after the project changed; `keys` as in
+    /// [`Ctx::change`].
+    fn changed(&self, keys: Vec<String>) {
         if keys.is_empty() {
             self.pending_unkeyed.set_value(true);
         } else {
@@ -356,6 +703,86 @@ impl Ctx {
             },
             Duration::from_millis(450),
         );
+    }
+
+    /// Takes the last change back; it is saved like any edit.
+    pub fn undo(&self) {
+        self.step_history(true);
+    }
+
+    /// Makes the last undone change again.
+    pub fn redo(&self) {
+        self.step_history(false);
+    }
+
+    fn step_history(&self, back: bool) {
+        if self.project_dir().is_none() {
+            return;
+        }
+        if self.read_only() {
+            self.say("The package is open read-only");
+            return;
+        }
+        let Some(now) = self.project.get_untracked() else {
+            return;
+        };
+        let mut target = None;
+        self.history.update_value(|h| {
+            let (from, to) = if back {
+                (&mut h.undo, &mut h.redo)
+            } else {
+                (&mut h.redo, &mut h.undo)
+            };
+            if let Some(p) = from.pop() {
+                push_bounded(to, now);
+                target = Some(p);
+            }
+            // The next keystroke starts a change of its own.
+            h.last = (Vec::new(), 0.0);
+        });
+        match target {
+            Some(p) => {
+                self.show_depth();
+                self.project.set(Some(p));
+                self.changed(Vec::new());
+                self.say(if back { "Undone" } else { "Redone" });
+            }
+            None => self.say(if back {
+                "Nothing to undo"
+            } else {
+                "Nothing to redo"
+            }),
+        }
+    }
+
+    /// Notes a change made outside the form (an import, the test findings) so it can be
+    /// undone: `before` is the project as it was.
+    fn record(&self, before: Project) {
+        self.history.update_value(|h| {
+            push_bounded(&mut h.undo, before);
+            h.redo.clear();
+            h.last = (Vec::new(), 0.0);
+        });
+        self.show_depth();
+    }
+
+    /// Another package: nothing to undo.
+    fn clear_history(&self) {
+        self.history.set_value(History::default());
+        self.show_depth();
+    }
+
+    fn show_depth(&self) {
+        let depth = self.history.with_value(|h| (h.undo.len(), h.redo.len()));
+        self.undo_depth.try_set(depth);
+    }
+
+    /// Shows or hides General's rarely changed fields, and remembers it.
+    pub fn set_general_more(&self, open: bool) {
+        if self.general_more.get_untracked() != open {
+            self.general_more.set(open);
+            store_flag(GENERAL_MORE, open);
+        }
     }
 
     /// Saves what is still waiting: the project's last edits and NOTES.md. Everything that
@@ -530,9 +957,18 @@ impl Ctx {
                 Ok(i) => {
                     apply_theme(&i.settings.appearance.theme);
                     let has_company = i.settings.active_company.is_some();
+                    // At start only: later calls (after fetching the toolkit) leave the
+                    // window as it is.
+                    let starting = self.info.with_untracked(Option::is_none);
+                    if starting {
+                        self.test_choices.reset(&i.settings.test);
+                    }
                     self.info.set(Some(i));
                     if has_company {
                         self.load_index(false);
+                        if starting {
+                            self.reopen_last();
+                        }
                     }
                 }
                 Err(e) => self.error.set(Some(e)),
@@ -557,6 +993,21 @@ impl Ctx {
         spawn_local(async move {
             match api::call::<Settings>("settings_update", json!({ "patch": patch })).await {
                 Ok(s) => self.set_settings(s),
+                Err(e) => self.say(e),
+            }
+        });
+    }
+
+    /// Makes `name` the active company: the open package is saved and closed first.
+    pub fn use_company(self, name: String) {
+        spawn_local(async move {
+            self.close_package().await;
+            match api::call::<Settings>("company_use", json!({ "name": name })).await {
+                Ok(s) => {
+                    self.set_settings(s);
+                    self.index.set(None);
+                    self.load_index(false);
+                }
                 Err(e) => self.say(e),
             }
         });
@@ -587,18 +1038,21 @@ impl Ctx {
     }
 
     pub fn open_package(self, project_dir: String, mode: &'static str) {
-        self.open_package_then(project_dir, mode, |_| {});
+        self.open_package_then(project_dir, mode, None, |_| {});
     }
 
-    /// Opens a package, then does `then` with it open (build it, go to a step).
+    /// Opens a package on `step`, or on the step it was left on, then does `then` with it
+    /// open (build it, test it).
     pub fn open_package_then(
         self,
         project_dir: String,
         mode: &'static str,
+        step: Option<Step>,
         then: impl FnOnce(Ctx) + 'static,
     ) {
         spawn_local(async move {
             self.flush().await;
+            self.remember_step();
             match api::call::<OpenView>(
                 "open_project",
                 json!({ "project_dir": project_dir, "mode": mode }),
@@ -615,7 +1069,10 @@ impl Ctx {
                         ));
                     }
                     self.project.set(Some(o.project.clone()));
+                    self.clear_history();
                     crate::editor::set_files(&o.files);
+                    let dir = o.project_dir.clone();
+                    let last = o.last_step.clone();
                     self.open.set(Some(o));
                     self.preview.set(None);
                     self.shown_file.set(files::SCRIPT.to_string());
@@ -624,15 +1081,84 @@ impl Ctx {
                     self.test_info.set(None);
                     self.build_log.set(Vec::new());
                     self.build_result.set(None);
+                    self.build_note.set(String::new());
+                    self.built.set(None);
+                    self.release.set(None);
+                    self.published.set(false);
+                    self.target.set(None);
+                    self.test_choices.previous.set(String::new());
                     self.span.set(None);
-                    self.step.set(Step::General);
+                    let remembered = last.as_deref().and_then(Step::from_key);
+                    self.step.set(
+                        step.or_else(|| self.last_step(&dir))
+                            .or(remembered)
+                            .unwrap_or(Step::General),
+                    );
                     self.view.set(View::Editor);
+                    self.load_tests();
+                    self.load_release(true);
                     self.refresh_preview(Refresh::Open).await;
                     then(self);
                 }
                 Err(e) => self.say(e),
             }
         });
+    }
+
+    /// Notes the step the open package is on, for when it is opened again.
+    fn remember_step(self) {
+        let Some(dir) = self.project_dir() else {
+            return;
+        };
+        let dir = dir.to_lowercase();
+        let step = self.step.get_untracked();
+        self.last_steps.update_value(|list| {
+            list.retain(|(d, _)| *d != dir);
+            list.push((dir, step));
+        });
+    }
+
+    /// The step the package in `dir` was left on in this session.
+    fn last_step(self, dir: &str) -> Option<Step> {
+        let dir = dir.to_lowercase();
+        self.last_steps
+            .with_value(|list| list.iter().find(|(d, _)| *d == dir).map(|(_, s)| *s))
+    }
+
+    /// Opens the package that was open when the window closed, on the step it was on,
+    /// when Settings says so and it is still there.
+    pub fn reopen_last(self) {
+        let wanted = self
+            .info
+            .with_untracked(|i| i.as_ref().is_some_and(|i| i.settings.startup.reopen_last));
+        if !wanted || self.open.with_untracked(Option::is_some) {
+            return;
+        }
+        spawn_local(async move {
+            if let Ok(Some(dir)) = api::call::<Option<String>>("recent_open", api::None {}).await
+                && self.open.with_untracked(Option::is_none)
+                && self.view.get_untracked() == View::Start
+            {
+                self.open_package(dir, "normal");
+            }
+        });
+    }
+
+    /// Shows where a diagnostic points: its step, and the field when the step has one for
+    /// the location, focused and marked for a moment.
+    pub fn jump(self, location: &str) {
+        self.view.set(View::Editor);
+        self.target.set(Some(location.to_string()));
+        self.step.set(Step::owning(location));
+        let location = location.to_string();
+        // After the step's view is built and has selected what holds the field.
+        set_timeout(
+            move || {
+                focus_field(&location);
+                self.target.try_set(None);
+            },
+            Duration::from_millis(80),
+        );
     }
 
     /// Saves, then says how many errors and warnings the package has.
@@ -648,7 +1174,7 @@ impl Ctx {
     /// Re-reads the open package from disk, after an operation rewrote its project file.
     pub fn reload(self) {
         if let Some(dir) = self.project_dir() {
-            let step = self.step.get_untracked();
+            // The step stays as it is: a reload never moves the window to another step.
             spawn_local(async move {
                 self.flush().await;
                 if let Ok(o) = api::call::<OpenView>(
@@ -657,10 +1183,16 @@ impl Ctx {
                 )
                 .await
                 {
+                    // What the operation changed can be undone like an edit.
+                    if let Some(before) = self.project.get_untracked()
+                        && before != o.project
+                        && !o.read_only
+                    {
+                        self.record(before);
+                    }
                     self.project.set(Some(o.project.clone()));
                     crate::editor::set_files(&o.files);
                     self.open.set(Some(o));
-                    self.step.set(step);
                     self.refresh_preview(Refresh::External).await;
                 }
             });
@@ -691,7 +1223,6 @@ impl Ctx {
             ),
             None => "The lock on this package was removed; it is read-only here now".into(),
         });
-        let step = self.step.get_untracked();
         spawn_local(async move {
             if let Ok(o) = api::call::<OpenView>(
                 "open_project",
@@ -703,7 +1234,6 @@ impl Ctx {
                 self.project.set(Some(o.project.clone()));
                 crate::editor::set_files(&o.files);
                 self.open.set(Some(o));
-                self.step.set(step);
                 self.save.set(Save::Saved);
                 self.refresh_preview(Refresh::External).await;
             }
@@ -713,10 +1243,12 @@ impl Ctx {
     /// Saves what is pending, then closes the package and releases its lock.
     pub async fn close_package(self) {
         self.flush().await;
+        self.remember_step();
         let _ = api::run("close_project", api::None {}).await;
         self.open.set(None);
         self.project.set(None);
         self.preview.set(None);
+        self.clear_history();
     }
 
     /// Re-reads the test runs of the open package and the sandbox session.
@@ -736,6 +1268,29 @@ impl Ctx {
         });
     }
 
+    /// Reads what the last build left in Release. `opening`: the package was just opened,
+    /// and a release built from the project as it is on disk counts as up to date.
+    pub fn load_release(self, opening: bool) {
+        let Some(dir) = self.project_dir() else {
+            return;
+        };
+        let on_disk = self.project.get_untracked();
+        spawn_local(async move {
+            if let Ok(i) =
+                api::call::<PublishInfo>("publish_info", json!({ "project_dir": dir })).await
+                && self.project_dir().as_deref() == Some(dir.as_str())
+            {
+                if opening
+                    && i.release_current == Some(true)
+                    && self.built.with_untracked(Option::is_none)
+                {
+                    self.built.set(on_disk);
+                }
+                self.release.set(Some(i));
+            }
+        });
+    }
+
     /// Saves what is pending, then closes the window.
     pub fn quit(self) {
         spawn_local(async move {
@@ -744,7 +1299,93 @@ impl Ctx {
         });
     }
 
+    /// Builds the open package, on the Build step.
     pub fn build(self) {
+        if self.project_dir().is_none() {
+            return;
+        }
+        // The step first, so a package that cannot be built still shows why.
+        self.step.set(Step::Build);
+        spawn_local(async move {
+            self.build_now().await;
+        });
+    }
+
+    /// Builds, then tests the build in Windows Sandbox with the test choices, on the Test
+    /// step. A failed build goes to Build, unless another step was chosen meanwhile.
+    pub fn build_and_test(self) {
+        if self.project_dir().is_none() {
+            return;
+        }
+        self.step.set(Step::Test);
+        spawn_local(async move {
+            if self.build_now().await {
+                self.test(true);
+            } else if self.step.get_untracked() == Step::Test {
+                self.step.set(Step::Build);
+            }
+        });
+    }
+
+    /// Saves what is waiting, then builds; whether it built. It never changes the step.
+    pub async fn build_now(self) -> bool {
+        let Some(dir) = self.project_dir() else {
+            return false;
+        };
+        if self.read_only() {
+            self.say("The package is open read-only");
+            return false;
+        }
+        if self.building.get_untracked() {
+            return false;
+        }
+        self.building.set(true);
+        self.build_timer.start();
+        self.build_log.set(Vec::new());
+        self.build_result.set(None);
+        // Whatever is still waiting to be saved goes first.
+        self.save_now().await;
+        let snapshot = self.project.get_untracked();
+        let note = self.build_note.get_untracked();
+        let r =
+            api::call::<BuildReport>("build", json!({ "project_dir": dir, "note": note })).await;
+        let took = self.build_timer.stop();
+        self.build_log
+            .update(|l| l.push(format!("adtwrap: finished in {took}")));
+        match &r {
+            Ok(b) if b.warnings.is_empty() => {
+                self.note(format!("Built {} in {took}", b.package_name))
+            }
+            Ok(b) => self.note(format!(
+                "Built {} with {} warning(s) in {took}",
+                b.package_name,
+                b.warnings.len()
+            )),
+            Err(_) => self.note(format!(
+                "The build of {} failed after {took}",
+                self.package_name()
+            )),
+        }
+        let built = r.is_ok();
+        self.build_result.set(Some(r));
+        self.building.set(false);
+        self.load_index(true);
+        // Release changed, or the failed build left it as it was.
+        self.load_release(false);
+        if built {
+            self.built.set(snapshot);
+            // The line is in the changelog now; the next build gets its own.
+            self.build_note.set(String::new());
+            // The build wrote new documents; list them.
+            self.reload();
+        }
+        built
+    }
+
+    /// Tests the built package with the test choices, on the Test step. `sandbox`: in
+    /// Windows Sandbox, whatever the choice was (the title bar, the menus).
+    pub fn test(self, sandbox: bool) {
+        self.step.set(Step::Test);
         let Some(dir) = self.project_dir() else {
             return;
         };
@@ -752,27 +1393,111 @@ impl Ctx {
             self.say("The package is open read-only");
             return;
         }
-        self.step.set(Step::Build);
-        self.building.set(true);
-        self.build_log.set(Vec::new());
-        self.build_result.set(None);
+        if self.test_running.get_untracked() {
+            self.say("A test is still running");
+            return;
+        }
+        if sandbox {
+            self.test_choices.place.set("sandbox".into());
+        }
+        let opts = crate::steps::test_options(self);
+        let name = self.package_name();
+        self.test_running.set(true);
+        self.test_timer.start();
+        self.test_log.set(Vec::new());
         spawn_local(async move {
-            // Whatever is still waiting to be saved goes first.
-            self.save_now().await;
-            let note = self.build_note.get_untracked();
-            let r = api::call::<BuildReport>("build", json!({ "project_dir": dir, "note": note }))
-                .await;
-            match &r {
-                Ok(b) => self.say(format!("Built {}", b.package_name)),
-                Err(_) => self.say("The build failed"),
+            let r =
+                api::call::<Vec<TestRun>>("run_test", json!({ "project_dir": dir, "opts": opts }))
+                    .await;
+            let took = self.test_timer.stop();
+            self.test_log
+                .update(|l| l.push(format!("adtwrap: finished in {took}")));
+            match r {
+                Ok(r) => self.note(format!(
+                    "{name}: {} ({took})",
+                    crate::steps::test_summary(&r)
+                )),
+                Err(e) => self.note(format!("{name}: {e} ({took})")),
             }
-            let built = r.is_ok();
-            self.build_result.set(Some(r));
-            self.building.set(false);
+            self.test_running.set(false);
+            self.load_tests();
+            // The package tree shows how the last test went.
             self.load_index(true);
-            if built {
-                // The build wrote new documents; list them.
-                self.reload();
+        });
+    }
+
+    /// The New package dialog, once there is a company to put it in.
+    pub fn new_package(self) {
+        let has_company = self.info.with_untracked(|i| {
+            i.as_ref()
+                .is_some_and(|i| i.settings.active_company.is_some())
+        });
+        if has_company {
+            self.modal.set(Modal::NewPackage {
+                installer: None,
+                vendor: None,
+            });
+        } else {
+            self.say("Add a company under Settings first");
+        }
+    }
+
+    /// The New version dialog for the package open.
+    pub fn new_version(self) {
+        let Some(project_dir) = self.project_dir() else {
+            return;
+        };
+        let from = self
+            .project
+            .with_untracked(|p| p.as_ref().map(|p| p.app.version.clone()))
+            .unwrap_or_default();
+        self.modal.set(Modal::NewVersion { project_dir, from });
+    }
+
+    /// "7-Zip 24.09", for messages that outlive the package being open.
+    pub fn package_name(&self) -> String {
+        self.project
+            .with_untracked(|p| {
+                p.as_ref()
+                    .map(|p| format!("{} {}", p.app.name, p.app.version))
+            })
+            .unwrap_or_default()
+    }
+
+    /// Takes the icon from a PNG, ICO, EXE or MSI; `None` asks for the file.
+    pub fn set_icon(self, source: Option<String>) {
+        let Some(dir) = self.project_dir() else {
+            return;
+        };
+        if self.read_only() {
+            self.say("The package is open read-only");
+            return;
+        }
+        spawn_local(async move {
+            let src = match source {
+                Some(s) => s,
+                None => match api::call::<Option<String>>("pick_file", json!({ "kind": "icon" }))
+                    .await
+                {
+                    Ok(Some(s)) => s,
+                    _ => return,
+                },
+            };
+            match api::call::<String>("set_icon", json!({ "project_dir": dir, "source": src }))
+                .await
+            {
+                Ok(url) => {
+                    self.open.update(|o| {
+                        if let Some(o) = o {
+                            o.icon = Some(url)
+                        }
+                    });
+                    self.edit_at("app.icon", |p| {
+                        p.app.icon = Some("Assets/AppIcon.png".into())
+                    });
+                    self.say("The icon is replaced");
+                }
+                Err(e) => self.say(e),
             }
         });
     }
@@ -859,6 +1584,108 @@ fn marks(keys: &[String], before: &str, after: &str, spans: &[FieldSpan]) -> Vec
         return Vec::new();
     }
     hunks
+}
+
+/// The key marked `data-key` that shows `location` best: the same key, else the longest
+/// key the location is inside (`install[3]` for `install[3].params.Path`), else the first
+/// key inside the location.
+fn best_key<'a>(location: &str, keys: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
+    let inside = |outer: &str, inner: &str| {
+        inner
+            .strip_prefix(outer)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(['.', '[']))
+    };
+    let keys: Vec<&str> = keys.into_iter().collect();
+    keys.iter()
+        .copied()
+        .filter(|k| inside(k, location))
+        .max_by_key(|k| k.len())
+        .or_else(|| keys.iter().copied().find(|k| inside(location, k)))
+}
+
+/// Scrolls to the field of `location` in the step panel, focuses it and marks it for a
+/// moment.
+fn focus_field(location: &str) {
+    use wasm_bindgen::JsCast;
+    let Some(list) = web_sys::window()
+        .and_then(|w| w.document())
+        .and_then(|d| d.query_selector_all(".panel [data-key]").ok())
+    else {
+        return;
+    };
+    let elements: Vec<(String, web_sys::HtmlElement)> = (0..list.length())
+        .filter_map(|i| list.item(i))
+        .filter_map(|n| n.dyn_into::<web_sys::HtmlElement>().ok())
+        .map(|e| (e.get_attribute("data-key").unwrap_or_default(), e))
+        .collect();
+    let Some(best) = best_key(location, elements.iter().map(|(k, _)| k.as_str())) else {
+        return;
+    };
+    let Some((_, el)) = elements.iter().find(|(k, _)| k == best) else {
+        return;
+    };
+    // A field in a closed fold (General's More options) opens it first; its toggle event
+    // keeps the fold's state.
+    let mut fold = el.closest("details:not([open])").ok().flatten();
+    while let Some(d) = fold {
+        let _ = d.set_attribute("open", "");
+        fold = d
+            .parent_element()
+            .and_then(|p| p.closest("details:not([open])").ok().flatten());
+    }
+    let opts = web_sys::ScrollIntoViewOptions::new();
+    opts.set_block(web_sys::ScrollLogicalPosition::Center);
+    el.scroll_into_view_with_scroll_into_view_options(&opts);
+    const FIELD: &str = "input:not([type=hidden]), select, textarea, [aria-pressed=true]";
+    let field = if el.matches(FIELD).unwrap_or(false) {
+        Some(el.clone())
+    } else {
+        el.query_selector(FIELD)
+            .ok()
+            .flatten()
+            .and_then(|f| f.dyn_into::<web_sys::HtmlElement>().ok())
+    };
+    if let Some(f) = field {
+        let _ = f.focus();
+    }
+    let marked = el.clone();
+    let _ = marked.class_list().remove_1("jumped");
+    // Reading the layout restarts the animation when the same field is marked again.
+    let _ = marked.offset_width();
+    let _ = marked.class_list().add_1("jumped");
+    set_timeout(
+        move || {
+            let _ = marked.class_list().remove_1("jumped");
+        },
+        Duration::from_millis(1800),
+    );
+}
+
+/// Adds `p` to a history, dropping the oldest beyond [`HISTORY`].
+fn push_bounded(list: &mut Vec<Project>, p: Project) {
+    list.push(p);
+    if list.len() > HISTORY {
+        list.remove(0);
+    }
+}
+
+/// The local-storage key for General's fold.
+const GENERAL_MORE: &str = "adtwrap.general.more";
+
+fn storage() -> Option<web_sys::Storage> {
+    web_sys::window()?.local_storage().ok()?
+}
+
+fn stored_flag(key: &str) -> bool {
+    storage()
+        .and_then(|s| s.get_item(key).ok().flatten())
+        .is_some_and(|v| v == "1")
+}
+
+fn store_flag(key: &str, on: bool) {
+    if let Some(s) = storage() {
+        let _ = s.set_item(key, if on { "1" } else { "0" });
+    }
 }
 
 pub fn apply_theme(theme: &str) {
@@ -953,6 +1780,27 @@ mod tests {
             new_end: end,
             deleted_only: false,
         }
+    }
+
+    #[test]
+    fn a_location_finds_the_field_that_holds_it() {
+        let keys = [
+            "app.vendor",
+            "install[3]",
+            "per_user.installer",
+            "per_user.registry[0]",
+        ];
+        assert_eq!(best_key("app.vendor", keys), Some("app.vendor"));
+        assert_eq!(best_key("install[3].params.Path", keys), Some("install[3]"));
+        assert_eq!(
+            best_key("per_user.installer.file", keys),
+            Some("per_user.installer")
+        );
+        // Not by a key that merely starts the same.
+        assert_eq!(best_key("install[30]", keys), None);
+        // A location around fields goes to the first of them.
+        assert_eq!(best_key("per_user", keys), Some("per_user.installer"));
+        assert_eq!(best_key("detection[0]", keys), None);
     }
 
     #[test]

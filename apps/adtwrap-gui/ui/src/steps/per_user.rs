@@ -1,4 +1,4 @@
-//! Per user: what every user gets in their own profile — registry values under HKCU, files
+//! 7 Per user: what every user gets in their own profile — registry values under HKCU, files
 //! in the profile folders, an installer that only installs per user. A package running as
 //! SYSTEM cannot write these as the user, so Active Setup runs `PerUser-<key>.ps1` once for
 //! each user at logon, as that user.
@@ -128,9 +128,17 @@ pub(super) fn installer_back(p: &mut Project) -> (Vec<String>, Option<usize>) {
     (keys, step)
 }
 
+fn who_label(who: InstallAs) -> &'static str {
+    match who {
+        InstallAs::System => "the computer (SYSTEM)",
+        InstallAs::User => "the signed-in user",
+    }
+}
+
 /// Install for: the computer or the signed-in user. A per-user installer goes back to its
 /// install step; registry values and files stay, and validation says when they cannot work
-/// (a package running as the user cannot register Active Setup).
+/// (a package running as the user cannot register Active Setup). Leaving Every user is
+/// asked first, as it moves the installer.
 pub(super) fn install_for(c: Ctx, who: InstallAs) {
     if c.read_only() {
         c.say("The package is open read-only");
@@ -148,51 +156,165 @@ pub(super) fn install_for(c: Ctx, who: InstallAs) {
         installer_back(p)
     };
     let (moved, step) = change(&mut probe);
-    let mut keys = vec![
-        "deployment.install_as".to_string(),
-        "deployment.require_admin".to_string(),
-    ];
-    keys.extend(moved.iter().cloned());
-    c.edit_keys(keys, |p| {
-        change(p);
-    });
     let mut said = Vec::new();
     if !moved.is_empty() {
         said.push(match step {
             Some(i) => format!(
-                "The installer no longer runs for each user; install step {} runs it again",
+                "The installer no longer runs for each user at logon; install step {} runs it again, once.",
                 i + 1
             ),
-            None => "The installer no longer runs for each user; add an install step that runs it"
-                .into(),
+            None => "The installer no longer runs for each user at logon; add an install step that runs it.".into(),
         });
     }
-    if who == InstallAs::User && probe.per_user.is_active() {
-        said.push(
-            "The per-user settings need a package that installs as SYSTEM; see Per user".into(),
-        );
+    if who == InstallAs::User {
+        said.push("The package runs without administrator rights.".into());
+        if probe.per_user.is_active() {
+            said.push(
+                "The settings in Per user need a package that installs as SYSTEM; they are reported until they are removed or Install for changes back.".into(),
+            );
+        }
     }
-    if !said.is_empty() {
-        c.say(said.join(". "));
+    let text = said.join(" ");
+    let leaves_every_user = !moved.is_empty();
+    let apply = move || {
+        let mut keys = vec![
+            "deployment.install_as".to_string(),
+            "deployment.require_admin".to_string(),
+        ];
+        keys.extend(moved.iter().cloned());
+        let name = c.package_name();
+        c.edit_keys(keys, |p| {
+            change(p);
+        });
+        c.log(
+            format!("{name}: Install for is {} now. {text}", who_label(who))
+                .trim()
+                .to_string(),
+        );
+    };
+    if !leaves_every_user {
+        apply();
+    } else {
+        c.confirm(
+            format!("Install for {}", who_label(who)),
+            said.join("\n\n"),
+            "Change Install for",
+            apply,
+        );
     }
 }
 
-/// Install for: Every user, through [`Ctx::edit_keys`].
+/// What Every user changes in the package as it is, in words; `None` when it already
+/// installs for every user.
+fn every_user_effects(p: &Project) -> Option<String> {
+    if p.deployment.install_as == InstallAs::System && p.per_user.installer.is_some() {
+        return None;
+    }
+    let mut probe = p.clone();
+    let keys = every_user(&mut probe);
+    let mut said = vec!["The package installs as SYSTEM with administrator rights.".to_string()];
+    if let Some(inst) = &probe.per_user.installer {
+        let file = if inst.file.is_empty() {
+            "The installer".to_string()
+        } else {
+            inst.file.clone()
+        };
+        said.push(format!(
+            "{file} runs once for each user at logon, through Active Setup, as that user."
+        ));
+    }
+    if let Some(i) = keys.iter().find_map(|k| {
+        k.strip_prefix("install[")?
+            .split(']')
+            .next()?
+            .parse::<usize>()
+            .ok()
+    }) {
+        said.push(format!(
+            "Install step {}, which ran it as SYSTEM, is turned off.",
+            i + 1
+        ));
+    }
+    Some(said.join(" "))
+}
+
+/// Install for: Every user, asked first, as it moves the installer into the per-user part.
 pub(super) fn choose_every_user(c: Ctx) {
     if c.read_only() {
         c.say("The package is open read-only");
         return;
     }
+    let Some(text) = c
+        .project
+        .with_untracked(|p| p.as_ref().and_then(every_user_effects))
+    else {
+        return;
+    };
+    c.confirm(
+        "Install for every user",
+        text,
+        "Install for every user",
+        move || apply_every_user(c),
+    );
+}
+
+/// Install for: Every user, through [`Ctx::edit_keys`], without asking; noted in the
+/// activity list.
+pub fn apply_every_user(c: Ctx) {
     let Some(mut probe) = c.project.get_untracked() else {
         return;
     };
+    let text = every_user_effects(&probe).unwrap_or_default();
     let keys = every_user(&mut probe);
-    let disabled = keys.iter().any(|k| k.starts_with("install["));
+    let name = c.package_name();
     c.edit_keys(keys, |p| {
         every_user(p);
     });
-    if disabled {
-        c.say("The installer now runs for each user; its install step is turned off");
+    c.log(format!("{name}: Install for is every user now. {text}"));
+}
+
+/// What Install for means for the package as it is now, shown where it is chosen (General)
+/// and where it matters (Per user).
+pub(super) fn install_for_note(c: Ctx) -> impl IntoView {
+    move || {
+        c.project.with(|p| {
+            let p = p.as_ref()?;
+            let admin = if p.deployment.require_admin {
+                "with administrator rights"
+            } else {
+                "without requiring administrator rights"
+            };
+            let (class, text) = match (p.deployment.install_as, &p.per_user.installer) {
+                (InstallAs::User, _) if p.per_user.is_active() => (
+                    "warn-text",
+                    format!("Runs as the signed-in user, {admin}. The settings in Per user need a package that installs as SYSTEM; they are not used and are reported until they are removed or Install for changes."),
+                ),
+                (InstallAs::User, _) => (
+                    "note",
+                    format!("Runs as the signed-in user, {admin}: Intune's Install behavior User, SCCM's Install for user. Per user does not apply."),
+                ),
+                (InstallAs::System, Some(inst)) => {
+                    let file = if inst.file.trim().is_empty() { "The installer (not chosen yet)".to_string() } else { inst.file.clone() };
+                    let step = installer_step(p, Some(inst.file.trim()), false)
+                        .filter(|_| !inst.file.trim().is_empty())
+                        .map(|i| format!(" Install step {}, which ran it as SYSTEM, is turned off.", i + 1))
+                        .unwrap_or_default();
+                    (
+                        "note",
+                        format!("Installs as SYSTEM, {admin}. {file} runs once for each user at logon through Active Setup (see Per user).{step}"),
+                    )
+                }
+                (InstallAs::System, None) if p.per_user.is_active() => (
+                    "note",
+                    format!("Installs once for the computer as SYSTEM, {admin}. The settings in Per user reach each user at logon through Active Setup."),
+                ),
+                (InstallAs::System, None) => (
+                    "note",
+                    format!("Installs once for the computer as SYSTEM, {admin}."),
+                ),
+            };
+            Some(view! { <p class=format!("{class} consequence") role="status">{text}</p> })
+        })
     }
 }
 
@@ -209,7 +331,7 @@ pub(super) fn machine_step(name: &str, script: String) -> Action {
 }
 
 /// The file name of a path.
-pub(super) fn file_name(path: &str) -> String {
+pub fn file_name(path: &str) -> String {
     path.rsplit(['\\', '/']).next().unwrap_or(path).to_string()
 }
 
@@ -225,7 +347,7 @@ pub(super) fn take_reg(c: Ctx, name: &str, r: RegImport) {
             p.install.push(a);
         }
     });
-    c.say(match (values, machine) {
+    c.note(match (values, machine) {
         (0, false) => format!("{name} has nothing to import"),
         (0, true) => format!(
             "{name} has no HKEY_CURRENT_USER keys; its machine keys went into a Post-Install step"
@@ -338,9 +460,10 @@ fn edit_installer(c: Ctx, field: &str, f: impl FnOnce(&mut PerUserInstaller)) {
     });
 }
 
-/// A text field. `list` names a datalist to offer, `""` none.
+/// A text field; `key` names it as diagnostics do. `list` names a datalist to offer, `""`
+/// none.
 fn line(
-    c: Ctx,
+    key: String,
     label: &'static str,
     mono: bool,
     list: &'static str,
@@ -348,8 +471,9 @@ fn line(
     get: impl Fn() -> String + Send + Sync + 'static,
     set: impl Fn(String) + 'static,
 ) -> impl IntoView {
+    let c = ctx();
     view! {
-        <div class="field">
+        <div class="field" data-key=key>
             <label>{label}</label>
             <input type="text" class:mono=mono aria-label=label list=(!list.is_empty()).then_some(list)
                 prop:placeholder=placeholder
@@ -386,7 +510,7 @@ fn registry_row(c: Ctx, i: usize) -> impl IntoView {
             .into_any()
         } else {
             line(
-                c,
+                format!("per_user.registry[{i}].value"),
                 "Value",
                 true,
                 "",
@@ -398,10 +522,10 @@ fn registry_row(c: Ctx, i: usize) -> impl IntoView {
         }
     };
     view! {
-        <div class="pu-row" on:click=move |_| c.span.set(Some("per_user".into()))>
+        <div class="pu-row" data-key=format!("per_user.registry[{i}]") on:click=move |_| c.span.set(Some("per_user".into()))>
             <div class="pu-head"><b>{format!("Value {}", i + 1)}</b><span class="spacer"></span>
                 <button class="btn small" type="button" prop:disabled=move || c.read_only()
-                    on:click=move |_| c.edit(|p| { if i < p.per_user.registry.len() { p.per_user.registry.remove(i); } })>"Remove"</button>
+                    on:click=move |_| c.remove(format!("Value {} removed", i + 1), |p| { if i < p.per_user.registry.len() { p.per_user.registry.remove(i); } })>"Remove"</button>
             </div>
             <div class="grid">
                 <div class="field wide">
@@ -458,13 +582,13 @@ const BASES: [(ProfileFolder, &str); 5] = [
 
 fn file_row(c: Ctx, i: usize) -> impl IntoView {
     view! {
-        <div class="pu-row" on:click=move |_| c.span.set(Some("per_user".into()))>
+        <div class="pu-row" data-key=format!("per_user.files[{i}]") on:click=move |_| c.span.set(Some("per_user".into()))>
             <div class="pu-head"><b>{format!("File {}", i + 1)}</b><span class="spacer"></span>
                 <button class="btn small" type="button" prop:disabled=move || c.read_only()
-                    on:click=move |_| c.edit(|p| { if i < p.per_user.files.len() { p.per_user.files.remove(i); } })>"Remove"</button>
+                    on:click=move |_| c.remove(format!("File {} removed", i + 1), |p| { if i < p.per_user.files.len() { p.per_user.files.remove(i); } })>"Remove"</button>
             </div>
             <div class="grid">
-                {line(c, "File in SupportFiles\\PerUser", true, "pu-sources", || "settings.json".into(),
+                {line(format!("per_user.files[{i}].source"), "File in SupportFiles\\PerUser", true, "pu-sources", || "settings.json".into(),
                     move || file(c, i, |f| f.source.clone()).unwrap_or_default(),
                     move |t| edit_file(c, i, "source", |f| f.source = t))}
                 <div class="field">
@@ -480,7 +604,7 @@ fn file_row(c: Ctx, i: usize) -> impl IntoView {
                         }).collect_view()}
                     </select>
                 </div>
-                {line(c, "Folder under it (empty: the folder itself)", true, "", || "Contoso\\App".into(),
+                {line(format!("per_user.files[{i}].destination"), "Folder under it (empty: the folder itself)", true, "", || "Contoso\\App".into(),
                     move || file(c, i, |f| f.destination.clone()).unwrap_or_default(),
                     move |t| edit_file(c, i, "destination", |f| f.destination = t))}
                 <label class="toggle"><input type="checkbox"
@@ -494,36 +618,26 @@ fn file_row(c: Ctx, i: usize) -> impl IntoView {
 }
 
 fn installer_fields(c: Ctx) -> impl IntoView {
-    let remove = move |_| {
-        let Some(mut probe) = c.project.get_untracked() else {
-            return;
-        };
-        let (keys, step) = installer_back(&mut probe);
-        c.edit_keys(keys, |p| {
-            installer_back(p);
-        });
-        if let Some(i) = step {
-            c.say(format!("Install step {} runs the installer again", i + 1));
-        }
-    };
+    // The package then installs for the computer: the installer goes back to its step.
+    let remove = move |_| install_for(c, InstallAs::System);
     view! {
         <div class="grid">
-            {line(c, "Installer in Files", true, "pu-installers", || "UserSetup.exe".into(),
+            {line("per_user.installer.file".into(), "Installer in Files", true, "pu-installers", || "UserSetup.exe".into(),
                 move || installer(c, |i| i.file.clone()),
                 move |t| edit_installer(c, "file", |i| i.file = t))}
-            {line(c, "Arguments", true, "", || "/VERYSILENT /CURRENTUSER".into(),
+            {line("per_user.installer.arguments".into(), "Arguments", true, "", || "/VERYSILENT /CURRENTUSER".into(),
                 move || installer(c, |i| i.arguments.clone()),
                 move |t| edit_installer(c, "arguments", |i| i.arguments = t))}
-            {line(c, "Success exit codes", true, "", || "0".into(),
+            {line("per_user.installer.success_exit_codes".into(), "Success exit codes", true, "", || "0".into(),
                 move || installer(c, |i| i.success_exit_codes.iter().map(i64::to_string).collect::<Vec<_>>().join(", ")),
                 move |t| {
                     let parsed: Result<Vec<i64>, _> = t.split(',').map(str::trim).filter(|s| !s.is_empty()).map(str::parse).collect();
                     if let Ok(list) = parsed { edit_installer(c, "success_exit_codes", |i| i.success_exit_codes = list) }
                 })}
-            {line(c, "Uninstall display name", false, "", move || read(c, |p| p.app.name.clone()),
+            {line("per_user.installer.uninstall_name".into(), "Uninstall display name", false, "", move || read(c, |p| p.app.name.clone()),
                 move || installer(c, |i| i.uninstall_name.clone()),
                 move |t| edit_installer(c, "uninstall_name", |i| i.uninstall_name = t))}
-            {line(c, "Uninstall arguments", true, "", || "/VERYSILENT".into(),
+            {line("per_user.installer.uninstall_arguments".into(), "Uninstall arguments", true, "", || "/VERYSILENT".into(),
                 move || installer(c, |i| i.uninstall_arguments.clone()),
                 move |t| edit_installer(c, "uninstall_arguments", |i| i.uninstall_arguments = t))}
         </div>
@@ -587,13 +701,9 @@ pub fn view() -> impl IntoView {
     let file_rows = move || read(c, |p| (0..p.per_user.files.len()).collect::<Vec<_>>());
     let has_installer = Memo::new(move |_| read(c, |p| p.per_user.installer.is_some()));
 
-    let import_reg = move |_| {
+    // A .reg file picked, or dropped on the window while this step is open.
+    let import_path = move |path: String| {
         spawn_local(async move {
-            let Ok(Some(path)) =
-                api::call::<Option<String>>("pick_file", json!({ "kind": "reg" })).await
-            else {
-                return;
-            };
             match api::call::<RegImport>(
                 "reg_to_powershell",
                 json!({ "path": path.clone(), "mode": "per-user" }),
@@ -605,6 +715,21 @@ pub fn view() -> impl IntoView {
             }
         });
     };
+    let import_reg = move |_| {
+        spawn_local(async move {
+            if let Ok(Some(path)) =
+                api::call::<Option<String>>("pick_file", json!({ "kind": "reg" })).await
+            {
+                import_path(path);
+            }
+        });
+    };
+    Effect::new(move |_| {
+        if let Some(path) = c.dropped.get() {
+            c.dropped.set(None);
+            import_path(path);
+        }
+    });
 
     view! {
         {head("Per user", "What every user gets in their own profile: registry values under HKEY_CURRENT_USER, files in the profile folders, and an installer that only installs per user.")}
@@ -615,6 +740,18 @@ pub fn view() -> impl IntoView {
         <datalist id="pu-installers">
             {move || installers.get().into_iter().map(|f| view! { <option value=f></option> }).collect_view()}
         </datalist>
+        <Show when=move || super::as_user(c)>
+            <section class="group">
+                <h3>"Not used while the package installs for the signed-in user"</h3>
+                <p class="warn-text">"A package that runs as the user cannot register Active Setup, so nothing on this step reaches anyone. Install for every user or for the computer to use it."</p>
+                <div class="row-actions">
+                    <button class="btn" type="button" on:click=move |_| c.jump("deployment.install_as")>"Change Install for in General"</button>
+                </div>
+            </section>
+        </Show>
+        <Show when=move || !super::as_user(c)>
+            {install_for_note(c)}
+        </Show>
         <section class="group">
             <h3>"How it reaches each user"</h3>
             <p class="note">"A package that installs as SYSTEM cannot write into a user's profile. What is listed here goes into a small script that Windows runs through Active Setup as each user: the signed-in user gets it during the install, every other user at their next logon. Each user gets it once per version and revision. Nothing is written into other users' profiles directly."</p>
@@ -624,7 +761,7 @@ pub fn view() -> impl IntoView {
                 <dt>"Script"</dt><dd class="mono">{stub}</dd>
             </dl>
             <div class="grid" style="margin-top:12px">
-                {line(c, "Key (empty: vendor and name)", true, "", key,
+                {line("per_user.key".into(), "Key (empty: vendor and name)", true, "", key,
                     move || read(c, |p| p.per_user.key.clone()),
                     move |t| c.edit_at("per_user.key", |p| p.per_user.key = t))}
             </div>
