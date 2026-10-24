@@ -1227,6 +1227,8 @@ pub struct PublishInfo {
 pub struct Ws1Files {
     zip: String,
     detect_script: String,
+    /// Whether the detection script is the one adtwrap generates for the project now.
+    detect_current: bool,
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -1244,7 +1246,7 @@ pub async fn publish_info(state: tauri::State<'_, State>, project_dir: String) -
         .map(|f| display(&f));
     let script = p.release().join("SCCM").join("Publish-SCCM.ps1");
     let workspaceone = if state.settings().features.workspaceone {
-        ws1_files(&p.release_workspaceone())
+        ws1_files(&p.release_workspaceone(), &dir)
     } else {
         None
     };
@@ -1284,7 +1286,7 @@ pub async fn publish_info(state: tauri::State<'_, State>, project_dir: String) -
 
 /// The zip and the detection script in `Release\WorkspaceONE`; both or none, since half of
 /// it is nothing to upload.
-fn ws1_files(dir: &Path) -> Option<Ws1Files> {
+fn ws1_files(dir: &Path, project_dir: &Path) -> Option<Ws1Files> {
     let files: Vec<PathBuf> = std::fs::read_dir(dir)
         .ok()?
         .flatten()
@@ -1298,9 +1300,13 @@ fn ws1_files(dir: &Path) -> Option<Ws1Files> {
         f.file_name()
             .is_some_and(|n| n.to_string_lossy().ends_with("-WS1.ps1"))
     })?;
+    let detect_current = ProjectDir::open(project_dir).is_ok_and(|pd| {
+        adtwrap_app::publish::ws1_detect_untouched(&pd.project, &Env::current(), detect)
+    });
     Some(Ws1Files {
         zip: display(zip),
         detect_script: display(detect),
+        detect_current,
     })
 }
 

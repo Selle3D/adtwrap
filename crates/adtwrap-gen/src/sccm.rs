@@ -100,22 +100,31 @@ $source = $Content
 $detection = $Detection
 $content = Join-Path $ContentShare ({vendor} + '\' + {app} + '\' + {version})
 
+if (-not $env:SMS_ADMIN_UI_PATH) {{ throw 'The Configuration Manager console is not installed on this machine.' }}
+Import-Module (Join-Path (Split-Path -Parent $env:SMS_ADMIN_UI_PATH) 'ConfigurationManager.psd1')
+if (-not (Get-PSDrive -Name $SiteCode -PSProvider CMSite -ErrorAction SilentlyContinue)) {{
+    New-PSDrive -Name $SiteCode -PSProvider CMSite -Root $SiteServer | Out-Null
+}}
+# Before anything is copied: mirroring over the content of an application already in
+# production would change what its distribution points send next.
+Push-Location "$($SiteCode):"
+try {{
+    if (Get-CMApplication -Name $ApplicationName -Fast) {{
+        throw "An application named $ApplicationName already exists. Nothing was copied."
+    }}
+}}
+finally {{
+    Pop-Location
+}}
+
 if ($PSCmdlet.ShouldProcess($content, 'Copy the package content')) {{
     New-Item -ItemType Directory -Path $content -Force | Out-Null
     & robocopy.exe $source $content /MIR /R:2 /W:5 /NP /NFL /NDL | Out-Null
     if ($LASTEXITCODE -ge 8) {{ throw "robocopy failed with exit code $LASTEXITCODE" }}
 }}
 
-if (-not $env:SMS_ADMIN_UI_PATH) {{ throw 'The Configuration Manager console is not installed on this machine.' }}
-Import-Module (Join-Path (Split-Path -Parent $env:SMS_ADMIN_UI_PATH) 'ConfigurationManager.psd1')
-if (-not (Get-PSDrive -Name $SiteCode -PSProvider CMSite -ErrorAction SilentlyContinue)) {{
-    New-PSDrive -Name $SiteCode -PSProvider CMSite -Root $SiteServer | Out-Null
-}}
 Push-Location "$($SiteCode):"
 try {{
-    if (Get-CMApplication -Name $ApplicationName -Fast) {{
-        throw "An application named $ApplicationName already exists."
-    }}
     if ($PSCmdlet.ShouldProcess($ApplicationName, 'Create the application')) {{
         New-CMApplication -Name $ApplicationName -Publisher {vendor} -SoftwareVersion {version} `
             -Description {description} -LocalizedApplicationName {display} | Out-Null
@@ -204,6 +213,8 @@ mod tests {
             r"[string]$Detection = (Join-Path $Release ('Detection\' + 'Detect-7-Zip.ps1'))"
         ));
         assert!(s.contains("$source = $Content\r\n$detection = $Detection\r\n"));
+        // An application that exists already is refused before its content is touched.
+        assert!(s.find("Get-CMApplication").unwrap() < s.find("robocopy.exe").unwrap());
         assert!(s.starts_with('\u{feff}'));
         if cfg!(windows) {
             let dir = tempfile::tempdir().unwrap();

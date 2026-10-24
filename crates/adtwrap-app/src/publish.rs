@@ -12,6 +12,11 @@
 //! manifest and, when the company signs its builds, carry valid signatures where they are
 //! PowerShell. Both are copied to the private folder as they are checked, and the script is
 //! given those copies, so nothing on the share is read after the check.
+//!
+//! What this does not do: the manifest lies on the same share. It catches a release that
+//! changed by accident or in part since the build, but someone who can write to the share
+//! can replace a file and its line in the manifest together. Binaries are not
+//! signature-checked, and any signer the machine trusts passes for PowerShell files.
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -56,6 +61,20 @@ pub fn intune_values(
         &format!("{package_name}.intunewin"),
         &crate::build::detect_script_name(project),
     )
+}
+
+/// Whether `script` (`Release\WorkspaceONE\Detect-<name>-WS1.ps1` on the share) is the
+/// detection script adtwrap generates for `project`, its signature block aside. The UEM
+/// console runs it as SYSTEM on every client, so a changed one must not be uploaded.
+pub fn ws1_detect_untouched(project: &Project, env: &Env, script: &Path) -> bool {
+    std::fs::read_to_string(script).is_ok_and(|text| {
+        without_signature(&text)
+            == adtwrap_gen::detect::render_with(
+                project,
+                &env.generator,
+                adtwrap_gen::detect::Style::ExitCode,
+            )
+    })
 }
 
 /// A checked copy of `Publish-SCCM.ps1`, ready to run as `powershell.exe -File <script>
@@ -144,8 +163,18 @@ pub fn sccm_script_to_run(
 
 #[derive(serde::Deserialize)]
 struct BuiltFiles {
+    /// 3 and up list every file with its SHA-256.
+    #[serde(default)]
+    schema: u32,
     files: Vec<crate::build::ManifestFile>,
 }
+
+/// The toolkit files every built `Release\PSADT` holds; a list without them is not a build.
+const REQUIRED: [&str; 3] = [
+    "Invoke-AppDeployToolkit.exe",
+    "Invoke-AppDeployToolkit.ps1",
+    r"PSAppDeployToolkit\PSAppDeployToolkit.psd1",
+];
 
 /// The manifest's way of naming a file, compared as Windows compares paths.
 fn manifest_key(rel: &str) -> String {
@@ -166,15 +195,38 @@ fn copy_checked(source: &Path, manifest: &Path, dest: &Path, signed: bool) -> Re
         .ok()
         .and_then(|t| serde_json::from_str(&t).ok())
         .ok_or_else(|| again(format!("{} cannot be read", manifest.display())))?;
+    let earlier = || {
+        again(format!(
+            "{} was written by an earlier adtwrap, without the files' SHA-256",
+            manifest.display()
+        ))
+    };
+    if built.schema < crate::build::MANIFEST_SCHEMA {
+        return Err(earlier());
+    }
+    // The original spelling of each path, for messages.
     let mut expected = HashMap::new();
     for f in built.files {
         let Some(hash) = f.sha256 else {
-            return Err(again(format!(
-                "{} was written by an earlier adtwrap, without the files' SHA-256",
-                manifest.display()
-            )));
+            return Err(earlier());
         };
-        expected.insert(manifest_key(&f.path), hash.to_lowercase());
+        expected.insert(manifest_key(&f.path), (f.path, hash.to_lowercase()));
+    }
+    // An empty or partial list would let robocopy /MIR empty the content folder.
+    if let Some(core) = REQUIRED
+        .iter()
+        .find(|r| !expected.contains_key(&manifest_key(r)))
+    {
+        return Err(again(format!(
+            "{} does not list {core}",
+            manifest.display()
+        )));
+    }
+    if !source.is_dir() {
+        return Err(Error::Other(format!(
+            "{} is missing: build the package first",
+            source.display()
+        )));
     }
     let mut copied = Vec::new();
     for entry in walkdir::WalkDir::new(source) {
@@ -190,7 +242,7 @@ fn copy_checked(source: &Path, manifest: &Path, dest: &Path, signed: bool) -> Re
             continue;
         }
         let key = manifest_key(&rel.display().to_string());
-        let Some(want) = expected.remove(&key) else {
+        let Some((_, want)) = expected.remove(&key) else {
             return Err(again(format!(
                 "{} is not one of the files the build wrote",
                 path.display()
@@ -204,7 +256,9 @@ fn copy_checked(source: &Path, manifest: &Path, dest: &Path, signed: bool) -> Re
         }
         copied.push(to);
     }
-    if let Some(missing) = expected.keys().next() {
+    let mut missing: Vec<String> = expected.into_values().map(|(path, _)| path).collect();
+    missing.sort();
+    if let Some(missing) = missing.first() {
         return Err(again(format!(
             "{} is missing from {}",
             missing,
@@ -315,9 +369,34 @@ mod tests {
         std::fs::create_dir_all(manifest.parent().unwrap()).unwrap();
         std::fs::write(
             &manifest,
-            serde_json::json!({ "files": listed }).to_string(),
+            serde_json::json!({ "schema": crate::build::MANIFEST_SCHEMA, "files": listed })
+                .to_string(),
         )
         .unwrap();
+    }
+
+    #[test]
+    fn a_changed_ws1_detection_script_is_noticed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let env = Env::fixed("A. Selle", "2026-10-25");
+        let project = Project::new(adtwrap_types::App::new("V", "A", "1.0"));
+        let f = tmp.path().join("Detect-A-WS1.ps1");
+        assert!(
+            !ws1_detect_untouched(&project, &env, &f),
+            "a missing script"
+        );
+        let text = adtwrap_gen::detect::render_with(
+            &project,
+            &env.generator,
+            adtwrap_gen::detect::Style::ExitCode,
+        );
+        std::fs::write(&f, &text).unwrap();
+        assert!(ws1_detect_untouched(&project, &env, &f));
+        let block = "# SIG # Begin signature block\r\n# MIIx\r\n# SIG # End signature block\r\n";
+        std::fs::write(&f, format!("{text}\r\n{block}")).unwrap();
+        assert!(ws1_detect_untouched(&project, &env, &f), "signed");
+        std::fs::write(&f, text.replace("exit 1", "exit 0")).unwrap();
+        assert!(!ws1_detect_untouched(&project, &env, &f));
     }
 
     #[test]
@@ -364,11 +443,13 @@ mod tests {
             .to_string();
         assert!(err.contains("cannot be read"), "{err}");
         let psadt_files = [
+            ("Invoke-AppDeployToolkit.exe", "launcher"),
             (
                 "Invoke-AppDeployToolkit.ps1",
                 "Write-Output 'ok'
 ",
             ),
+            ("PSAppDeployToolkit/PSAppDeployToolkit.psd1", "@{}"),
             ("Files/7z2409-x64.msi", "msi"),
         ];
         write_built(&release, &psadt_files);
@@ -417,6 +498,12 @@ mod tests {
         let listed = std::fs::read_to_string(&manifest).unwrap();
         std::fs::write(&manifest, listed.replace("\"sha256\"", "\"sha\"")).unwrap();
         refused("earlier adtwrap");
+        std::fs::write(&manifest, listed.replace("\"schema\":3", "\"schema\":2")).unwrap();
+        refused("earlier adtwrap");
+        // An empty list (and an empty folder) would let robocopy empty the content share.
+        std::fs::remove_dir_all(&psadt).unwrap();
+        write_built(&release, &[]);
+        refused("does not list Invoke-AppDeployToolkit.exe");
         write_built(&release, &psadt_files);
         // A company that signs its builds: unsigned PowerShell is refused.
         let mut signing = company.clone();

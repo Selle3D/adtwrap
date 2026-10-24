@@ -49,6 +49,9 @@ pub struct BuildReport {
     pub warnings: Vec<Diagnostic>,
 }
 
+/// 3: every file of `Release\PSADT` is listed with its SHA-256.
+pub(crate) const MANIFEST_SCHEMA: u32 = 3;
+
 #[derive(Serialize)]
 struct Manifest<'a> {
     schema: u32,
@@ -260,7 +263,7 @@ pub fn build(
     }
     let warnings: Vec<String> = diags.iter().map(ToString::to_string).collect();
     let manifest = Manifest {
-        schema: 2,
+        schema: MANIFEST_SCHEMA,
         generator: &env.generator,
         built: &env.date,
         built_at: &env.datetime,

@@ -60,6 +60,23 @@ All notable changes to adtwrap are listed here. The format follows
 
 - ctutils, rustls-webpki, webpki-root-certs and webpki-roots updated for
   RUSTSEC-2026-0381, -0382, -0383 and -0385.
+- The window starts PowerShell Editor Services only when its folder matches the SHA-256
+  list the build recorded, and keeps the files locked while it runs.
+- Build manifests list the SHA-256 of every `Release\PSADT` file (schema 3). Publishing to
+  Configuration Manager copies `Release\PSADT` and the detection script to a private folder,
+  checking each file as it is copied, and the script uses only those copies. A list that
+  does not name the toolkit's core files is refused, so robocopy can no longer empty the
+  content folder. This catches a release changed by accident or in part since the build;
+  it does not stop someone who can write to the share from changing a file and the
+  manifest together.
+- `Publish-SCCM.ps1` checks that the application does not exist yet before it copies
+  anything to the content share, so publishing a version again no longer overwrites the
+  content of the one in production.
+- The Publish step checks the Workspace ONE detection script against the project and warns
+  when it differs.
+
+**Upgrading:** build packages again before publishing them to Configuration Manager; a
+manifest from an earlier build is refused.
 
 ### Fixed
 

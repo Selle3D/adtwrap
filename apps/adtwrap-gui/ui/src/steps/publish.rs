@@ -494,6 +494,9 @@ pub fn view() -> impl IntoView {
                         <dt>"Package"</dt><dd class="mono">{w.zip.clone()}</dd>
                         <dt>"Detection"</dt><dd class="mono">{w.detect_script.clone()}</dd>
                     </dl>
+                    {(!w.detect_current).then(|| view! {
+                        <p class="err-text">"This detection script is not the one adtwrap generates for the package: it was changed after the build, or the package changed since. The UEM console runs it as SYSTEM on every client, so build the package again before uploading it."</p>
+                    })}
                     <p class="note">"Upload both in the UEM console as a Windows app; the Workspace ONE section of README-DEPLOY.md lists the commands and settings to enter."</p>
                     <div class="row-actions"><button class="btn" type="button" on:click=show(Some(w.zip))>"Show in Explorer"</button></div>
                 }.into_any(),

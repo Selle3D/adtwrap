@@ -471,6 +471,9 @@ pub struct PublishInfo {
 pub struct Ws1Files {
     pub zip: String,
     pub detect_script: String,
+    /// Whether the detection script is the one adtwrap generates for the project now.
+    #[serde(default)]
+    pub detect_current: bool,
 }
 
 /// One value to enter in the Intune admin center.
