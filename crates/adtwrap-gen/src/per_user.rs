@@ -573,19 +573,36 @@ fn text(v: &ParamValue) -> String {
     }
 }
 
-/// The lines the deployment script runs at the end of Post-Install: the stub and its
-/// files to `%ProgramFiles%`, and the Active Setup entry, which also runs the stub for
-/// the signed-in user now. Returns `(text, field keys)` per line, without indentation.
+/// `Set-ADTActiveSetup` for the entry `key` that runs the stub in `mode`. The entry runs
+/// Windows PowerShell 5.1 from System32 by its path, whatever host the deployment runs in:
+/// with a `.ps1` the toolkit would write the path of its own host, which is `pwsh.exe` with
+/// the launcher's `/Core` and the 32-bit one with `/32`.
+fn register(project: &Project, mode: &str, key: &str) -> String {
+    format!(
+        r#"Set-ADTActiveSetup -StubExePath $adtPowerShell -Arguments "-ExecutionPolicy Bypass -NoProfile -NoLogo -WindowStyle Hidden -File `"$adtPerUser\{}`" -Mode {mode}" -Key {} -Description {} -Version {}"#,
+        stub_name(project),
+        quote(key),
+        quote(&project.app.name),
+        quote(&PerUser::active_setup_version(&project.app).unwrap_or_default())
+    )
+}
+
+/// `$adtPowerShell`, the host every entry runs the stub in.
+const POWERSHELL: &str = r"$adtPowerShell = Join-Path -Path $envSystemRoot -ChildPath 'System32\WindowsPowerShell\v1.0\powershell.exe'";
+
+/// The lines the deployment script runs at the end of Post-Install, and of Post-Repair to
+/// put back what went missing: the stub and its files to `%ProgramFiles%`, and the Active
+/// Setup entry, which also runs the stub for the signed-in user now unless they have this
+/// version already. Returns `(text, field keys)` per line, without indentation.
 pub fn install_lines(project: &Project) -> Vec<(String, Vec<String>)> {
     let pu = &project.per_user;
     let key = pu.key_for(&project.app);
     let stub = stub_name(project);
-    let version = PerUser::active_setup_version(&project.app).unwrap_or_default();
     let k = |keys: &[&str]| keys.iter().map(|s| s.to_string()).collect::<Vec<_>>();
     let mut out = vec![
         (
             format!(
-                "## Per-user part: Active Setup runs {} once for each user at logon, as that user; the signed-in user gets it now.",
+                "## Per-user part: Active Setup runs {} once for each user at logon, as that user; the signed-in user gets it now unless they have this version.",
                 comment(&stub)
             ),
             k(&["per_user", "per_user.key"]),
@@ -608,6 +625,17 @@ pub fn install_lines(project: &Project) -> Vec<(String, Vec<String>)> {
             "Remove-ADTFolder -Path $adtPerUser".into(),
             k(&["per_user"]),
         ),
+        // Set-ADTActiveSetup copies a stub from Files only when the stub is what it runs. A
+        // key with a dot would look like a file to Copy-ADTFile, so the folder comes first.
+        ("New-ADTFolder -Path $adtPerUser".into(), k(&["per_user"])),
+        (
+            format!(
+                "Copy-ADTFile -Path (Join-Path -Path $adtSession.DirFiles -ChildPath {}) -Destination $adtPerUser",
+                quote(&stub)
+            ),
+            k(&["per_user", "per_user.key"]),
+        ),
+        (POWERSHELL.into(), k(&["per_user"])),
     ];
     if !pu.files.is_empty() {
         out.push((
@@ -645,16 +673,7 @@ pub fn install_lines(project: &Project) -> Vec<(String, Vec<String>)> {
     ]);
     // A stub that fails for the signed-in user fails only that profile, which tries again
     // at its next logon; the deployment fails only when the entry was not written.
-    out.extend(guarded(
-        format!(
-            r#"Set-ADTActiveSetup -StubExePath "$adtPerUser\{stub}" -Arguments '-Mode Install' -Key {} -Description {} -Version {} -ExecutionPolicy 'Bypass'"#,
-            quote(&key),
-            quote(&project.app.name),
-            quote(&version)
-        ),
-        &key,
-        keys,
-    ));
+    out.extend(guarded(register(project, "Install", &key), &key, keys));
     with_key_source(project, out)
 }
 
@@ -683,8 +702,6 @@ fn guarded(call: String, key: &str, keys: Vec<String>) -> Vec<(String, Vec<Strin
 pub fn uninstall_lines(project: &Project) -> Vec<(String, Vec<String>)> {
     let pu = &project.per_user;
     let key = pu.key_for(&project.app);
-    let stub = stub_name(project);
-    let version = PerUser::active_setup_version(&project.app).unwrap_or_default();
     let k = |keys: &[&str]| keys.iter().map(|s| s.to_string()).collect::<Vec<_>>();
     let both = || k(&["per_user", "per_user.cleanup_on_uninstall"]);
     let mut out = vec![
@@ -722,12 +739,24 @@ pub fn uninstall_lines(project: &Project) -> Vec<(String, Vec<String>)> {
         ]));
         // At the next logon, the signed-in user's too: a newer version installed before then
         // removes the entry, and nothing it would keep is cleaned away.
+        out.push((POWERSHELL.into(), both()));
         out.push((
             format!(
-                r#"Set-ADTActiveSetup -StubExePath "$adtPerUser\{stub}" -Arguments '-Mode Cleanup' -Key {} -Description {} -Version {} -ExecutionPolicy 'Bypass' -NoExecuteForCurrentUser"#,
-                quote(&cleanup_key(&key)),
-                quote(&project.app.name),
-                quote(&version)
+                "{} -NoExecuteForCurrentUser",
+                register(project, "Cleanup", &cleanup_key(&key))
+            ),
+            keys.clone(),
+        ));
+        // With -NoExecuteForCurrentUser the toolkit leaves the entry's name empty, and
+        // Windows shows "Setting up personalized settings for: " with nothing after it.
+        out.push((
+            format!(
+                "Set-ADTRegistryKey -Key {} -Name '(Default)' -Value {}",
+                quote(&format!(
+                    r"HKLM:\{INSTALLED_COMPONENTS}\{}",
+                    cleanup_key(&key)
+                )),
+                quote(&project.app.name)
             ),
             keys,
         ));
@@ -939,8 +968,23 @@ mod tests {
         // Inside a try/catch that fails the deployment only when the entry is missing.
         let register = lines
             .iter()
-            .position(|l| l == r#"    Set-ADTActiveSetup -StubExePath "$adtPerUser\PerUser-Igor_Pavlov_7-Zip.ps1" -Arguments '-Mode Install' -Key 'Igor_Pavlov_7-Zip' -Description '7-Zip' -Version '24,9,0,1' -ExecutionPolicy 'Bypass'"#)
+            .position(|l| l == r#"    Set-ADTActiveSetup -StubExePath $adtPowerShell -Arguments "-ExecutionPolicy Bypass -NoProfile -NoLogo -WindowStyle Hidden -File `"$adtPerUser\PerUser-Igor_Pavlov_7-Zip.ps1`" -Mode Install" -Key 'Igor_Pavlov_7-Zip' -Description '7-Zip' -Version '24,9,0,1'"#)
             .unwrap_or_else(|| panic!("{lines:#?}"));
+        // Windows PowerShell from System32, whatever host the deployment runs in.
+        let host = r"$adtPowerShell = Join-Path -Path $envSystemRoot -ChildPath 'System32\WindowsPowerShell\v1.0\powershell.exe'";
+        assert!(lines[..register].iter().any(|l| l == host), "{lines:#?}");
+        // The toolkit copies the stub only when it runs it itself.
+        let copy = r"Copy-ADTFile -Path (Join-Path -Path $adtSession.DirFiles -ChildPath 'PerUser-Igor_Pavlov_7-Zip.ps1') -Destination $adtPerUser";
+        let at = |l: &str| {
+            lines.iter().position(|x| x == l).unwrap_or_else(|| {
+                panic!(
+                    "{l}
+{lines:#?}"
+                )
+            })
+        };
+        assert!(at("Remove-ADTFolder -Path $adtPerUser") < at("New-ADTFolder -Path $adtPerUser"));
+        assert!(at("New-ADTFolder -Path $adtPerUser") < at(copy) && at(copy) < register);
         assert_eq!(lines[register - 2], "try");
         assert!(lines[register + 4].contains(
             r"Test-Path -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Active Setup\Installed Components\Igor_Pavlov_7-Zip'"
@@ -960,7 +1004,15 @@ mod tests {
             un.iter()
                 .any(|l| l.contains("-Key 'Igor_Pavlov_7-Zip_Cleanup'")
                     && l.contains("-Mode Cleanup")
+                    && l.contains("-StubExePath $adtPowerShell")
                     && l.ends_with("-NoExecuteForCurrentUser"))
+        );
+        let cleanup = un.iter().position(|l| l.contains("-Mode Cleanup")).unwrap();
+        assert!(un[..cleanup].iter().any(|l| l == host), "{un:#?}");
+        // The entry gets the name the toolkit leaves out with -NoExecuteForCurrentUser.
+        assert_eq!(
+            un[cleanup + 1],
+            r"Set-ADTRegistryKey -Key 'HKLM:\SOFTWARE\Microsoft\Active Setup\Installed Components\Igor_Pavlov_7-Zip_Cleanup' -Name '(Default)' -Value '7-Zip'"
         );
         // It keeps the stub and drops what only the install needed.
         assert!(!un.iter().any(|l| l == "Remove-ADTFolder -Path $adtPerUser"));

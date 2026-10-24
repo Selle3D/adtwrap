@@ -108,12 +108,46 @@ impl Editor {
         Ok(())
     }
 
-    /// Appends `[[array]]` built from `item`.
+    /// Appends `[[array]]` built from `item`, after the last entry there is.
     pub fn push<T: Serialize>(&mut self, array: &str, item: &T) -> Result<usize> {
-        let table = to_table(item).map_err(|m| self.err(m))?;
+        let len = self
+            .doc
+            .get(array)
+            .and_then(Item::as_array_of_tables)
+            .map_or(0, ArrayOfTables::len);
+        self.insert(array, len, item)?;
+        Ok(len)
+    }
+
+    /// Puts `[[array]]` built from `item` in at `index`: in the file before the entry now
+    /// there, or after the last entry, or after everything for a new list. The tables below
+    /// move down one.
+    pub fn insert<T: Serialize>(&mut self, array: &str, index: usize, item: &T) -> Result<()> {
+        let mut table = to_table(item).map_err(|m| self.err(m))?;
+        let end = last_position(self.doc.as_table()) + 1;
         let aot = self.array_mut(array, true)?;
-        aot.push(table);
-        Ok(aot.len() - 1)
+        if index > aot.len() {
+            return Err(Error::Edit {
+                path: PathBuf::new(),
+                message: format!("{array} has {} entries", aot.len()),
+            });
+        }
+        let at = match (
+            aot.get(index),
+            index.checked_sub(1).and_then(|i| aot.get(i)),
+        ) {
+            (Some(next), _) => first_position(next),
+            (None, Some(last)) => Some(last_position(last) + 1),
+            (None, None) => None,
+        }
+        .unwrap_or(end);
+        shift(self.doc.as_table_mut(), at);
+        table.set_position(Some(at));
+        let aot = self.array_mut(array, false)?;
+        let mut tables: Vec<Table> = aot.iter().cloned().collect();
+        tables.insert(index, table);
+        *aot = tables.into_iter().collect();
+        Ok(())
     }
 
     /// Replaces entry `index` of `[[array]]`, keeping the comment written above it.
@@ -145,7 +179,8 @@ impl Editor {
         Ok(())
     }
 
-    /// Moves entry `from` of `[[array]]` to position `to`.
+    /// Moves entry `from` of `[[array]]` to position `to`, in the file too: the entries
+    /// take the places the list had, in their new order, with their sub-tables and comments.
     pub fn reorder(&mut self, array: &str, from: usize, to: usize) -> Result<()> {
         let aot = self.array_mut(array, false)?;
         if from >= aot.len() || to >= aot.len() {
@@ -155,12 +190,18 @@ impl Editor {
             });
         }
         let mut tables: Vec<Table> = aot.iter().cloned().collect();
+        let mut slots: Vec<isize> = tables.iter().flat_map(positions).collect();
+        slots.sort_unstable();
         let t = tables.remove(from);
         tables.insert(to, t);
-        aot.clear();
-        for t in tables {
-            aot.push(t);
+        let mut slots = slots.into_iter();
+        for t in &mut tables {
+            let mut own = positions(t);
+            own.sort_unstable();
+            let map: Vec<(isize, isize)> = own.into_iter().zip(slots.by_ref()).collect();
+            renumber(t, &map);
         }
+        *aot = tables.into_iter().collect();
         Ok(())
     }
 
@@ -231,6 +272,57 @@ fn last_position(table: &Table) -> isize {
         }
     }
     last
+}
+
+/// The positions of the table headers of `table` and below it.
+fn positions(table: &Table) -> Vec<isize> {
+    let mut out: Vec<isize> = table.position().into_iter().collect();
+    for (_, item) in table.iter() {
+        match item {
+            Item::Table(t) => out.extend(positions(t)),
+            Item::ArrayOfTables(a) => out.extend(a.iter().flat_map(positions)),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// The lowest position of a table header in `table` and below it.
+fn first_position(table: &Table) -> Option<isize> {
+    positions(table).into_iter().min()
+}
+
+/// Every table header below `table` at `from` or later moves down one.
+fn shift(table: &mut Table, from: isize) {
+    for (_, item) in table.iter_mut() {
+        let one = |t: &mut Table| {
+            if let Some(p) = t.position().filter(|p| *p >= from) {
+                t.set_position(Some(p + 1));
+            }
+            shift(t, from);
+        };
+        match item {
+            Item::Table(t) => one(t),
+            Item::ArrayOfTables(a) => a.iter_mut().for_each(one),
+            _ => {}
+        }
+    }
+}
+
+/// Gives the table headers of `table` and below it the positions `map` has for them.
+fn renumber(table: &mut Table, map: &[(isize, isize)]) {
+    if let Some(p) = table.position()
+        && let Some((_, new)) = map.iter().find(|(old, _)| *old == p)
+    {
+        table.set_position(Some(*new));
+    }
+    for (_, item) in table.iter_mut() {
+        match item {
+            Item::Table(t) => renumber(t, map),
+            Item::ArrayOfTables(a) => a.iter_mut().for_each(|t| renumber(t, map)),
+            _ => {}
+        }
+    }
 }
 
 /// `v` as an array of tables, when TOML writes it as one.
@@ -411,6 +503,108 @@ FilePath = "7z.msi"
         let (text, p) = e.finish().unwrap();
         assert!(p.install.is_empty());
         assert!(!text.contains("[[install]]"));
+    }
+
+    const LISTS: &str = r#"[app]
+vendor = "V"
+name = "N"
+version = "1"
+
+# First.
+[[install]]
+command = "A"
+
+[install.params]
+X = "1"
+
+# Second.
+[[install]]
+command = "B"
+
+[install.params]
+Y = "2"
+
+[[uninstall]]
+command = "U"
+
+[behaviour]
+show_welcome = true
+"#;
+
+    fn order(text: &str, items: &[&str]) {
+        let at: Vec<usize> = items
+            .iter()
+            .map(|s| text.find(s).unwrap_or_else(|| panic!("{s} in {text}")))
+            .collect();
+        assert!(at.is_sorted(), "{items:?} in\n{text}");
+    }
+
+    #[test]
+    fn new_entries_go_after_the_last_of_their_list() {
+        let mut e = Editor::from_str(Path::new("adtwrap.toml"), LISTS).unwrap();
+        e.push(
+            "install",
+            &Action::command(Phase::Post, "C", "c").with("Z", "3"),
+        )
+        .unwrap();
+        e.push("uninstall", &Action::command(Phase::Post, "V", "v"))
+            .unwrap();
+        e.push("repair", &Action::command(Phase::Post, "R", "r"))
+            .unwrap();
+        let (text, p) = e.finish().unwrap();
+        order(
+            &text,
+            &[
+                "# First.",
+                "command = \"A\"",
+                "X = ",
+                "# Second.",
+                "command = \"B\"",
+                "Y = ",
+                "command = \"C\"",
+                "Z = ",
+                "command = \"U\"",
+                "command = \"V\"",
+                "[behaviour]",
+                "command = \"R\"",
+            ],
+        );
+        assert_eq!(p.install[2].command.as_deref(), Some("C"));
+        assert_eq!(p.uninstall[1].command.as_deref(), Some("V"));
+
+        // In the middle: before the entry that was there.
+        e.insert("install", 1, &Action::command(Phase::Post, "M", "m"))
+            .unwrap();
+        let (text, p) = e.finish().unwrap();
+        order(
+            &text,
+            &["X = ", "command = \"M\"", "# Second.", "command = \"B\""],
+        );
+        assert_eq!(p.install[1].command.as_deref(), Some("M"));
+        assert!(e.insert("install", 9, &Action::default()).is_err());
+    }
+
+    #[test]
+    fn reorder_moves_the_entry_in_the_file() {
+        let mut e = Editor::from_str(Path::new("adtwrap.toml"), LISTS).unwrap();
+        e.reorder("install", 0, 1).unwrap();
+        let (text, p) = e.finish().unwrap();
+        order(
+            &text,
+            &[
+                "[app]",
+                "# Second.",
+                "command = \"B\"",
+                "Y = ",
+                "# First.",
+                "command = \"A\"",
+                "X = ",
+                "[[uninstall]]",
+            ],
+        );
+        assert_eq!(p.install[0].command.as_deref(), Some("B"));
+        assert_eq!(p.install[0].params["Y"].as_str(), Some("2"));
+        assert_eq!(p.install[1].params["X"].as_str(), Some("1"));
     }
 
     #[test]

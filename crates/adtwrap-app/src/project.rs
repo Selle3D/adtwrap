@@ -88,20 +88,28 @@ fn write_array(ed: &mut Editor, key: &str, old: Option<&Value>, new: Option<&Val
         _ => empty.clone(),
     };
     let (old, new) = (as_list(old), as_list(new));
-    if old.len() == new.len() {
-        // Same length: replace only the entries that changed, keeping comments above them.
-        for (i, (o, n)) in old.iter().zip(&new).enumerate() {
-            if o != n {
-                ed.replace(key, i, n)?;
-            }
+    // The entries the same at the start and at the end stay as they are, with the comments
+    // above them; those between are replaced one for one, and the rest removed or put in
+    // where they are in the list.
+    let start = old.iter().zip(&new).take_while(|(o, n)| o == n).count();
+    let end = old[start..]
+        .iter()
+        .rev()
+        .zip(new[start..].iter().rev())
+        .take_while(|(o, n)| o == n)
+        .count();
+    let (old, new) = (&old[start..old.len() - end], &new[start..new.len() - end]);
+    for (i, (o, n)) in old.iter().zip(new).enumerate() {
+        if o != n {
+            ed.replace(key, start + i, n)?;
         }
-    } else {
-        for _ in 0..old.len() {
-            ed.remove(key, 0)?;
-        }
-        for n in &new {
-            ed.push(key, n)?;
-        }
+    }
+    let same = old.len().min(new.len());
+    for _ in same..old.len() {
+        ed.remove(key, start + same)?;
+    }
+    for (i, n) in new.iter().enumerate().skip(same) {
+        ed.insert(key, start + i, n)?;
     }
     Ok(())
 }
@@ -361,6 +369,48 @@ mod tests {
                 description: None,
             });
         assert_eq!(save_project(tmp.path(), &project).unwrap(), project);
+    }
+
+    #[test]
+    fn a_step_added_or_removed_leaves_the_others_where_they_are() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut project = Project::new(App::new("V", "N", "1.0"));
+        project
+            .install
+            .push(Action::command(Phase::Main, "Start-ADTMsiProcess", "msi"));
+        project
+            .install
+            .push(Action::command(Phase::Post, "Remove-ADTFile", "tidy"));
+        project.uninstall.push(Action::command(
+            Phase::Main,
+            "Uninstall-ADTApplication",
+            "un",
+        ));
+        let pd = ProjectDir::create(tmp.path(), project.clone()).unwrap();
+        let file = pd.file();
+        let text = std::fs::read_to_string(&file).unwrap();
+        let text = text.replacen("[[install]]", "# The MSI.\n[[install]]", 1);
+        std::fs::write(&file, text).unwrap();
+        let at = |text: &str, s: &str| text.find(s).unwrap_or_else(|| panic!("{s} in {text}"));
+
+        // "+": the new step goes after the last install step, before the uninstall ones.
+        project
+            .install
+            .push(Action::command(Phase::Post, "Copy-ADTFile", "copy"));
+        assert_eq!(save_project(tmp.path(), &project).unwrap(), project);
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(at(&text, "# The MSI.") < at(&text, "\"tidy\""), "{text}");
+        assert!(at(&text, "\"tidy\"") < at(&text, "\"copy\""), "{text}");
+        assert!(at(&text, "\"copy\"") < at(&text, "[[uninstall]]"), "{text}");
+        assert!(at(&text, "[app]") < at(&text, "# The MSI."), "{text}");
+
+        // A step removed from the middle takes nothing else along.
+        project.install.remove(1);
+        assert_eq!(save_project(tmp.path(), &project).unwrap(), project);
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.contains("# The MSI.\n[[install]]"), "{text}");
+        assert!(!text.contains("tidy"), "{text}");
+        assert!(at(&text, "\"copy\"") < at(&text, "[[uninstall]]"), "{text}");
     }
 
     fn write(path: &Path, text: &str) {

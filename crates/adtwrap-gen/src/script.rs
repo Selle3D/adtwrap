@@ -394,6 +394,11 @@ fn deployment_function(kind: DeploymentKind, p: &Project, catalog: &Catalog) -> 
             }
             out.extend(post_behaviour(&p.behaviour));
         }
+        // A repair puts back the stub's folder and the entry; with the same version, users
+        // who have the per-user part already do not get it again.
+        if phase == Phase::Post && kind == DeploymentKind::Repair && p.per_user.is_active() {
+            out.extend(per_user(crate::per_user::install_lines(p)));
+        }
     }
     out.push(line("}"));
     out
@@ -965,12 +970,14 @@ mod tests {
                 .position(|l| l.trim() == text)
                 .unwrap_or_else(|| panic!("{text}\n{}", out.text))
         };
-        let register = at(
-            r#"Set-ADTActiveSetup -StubExePath "$adtPerUser\PerUser-Igor_Pavlov_7-Zip.ps1" -Arguments '-Mode Install' -Key 'Igor_Pavlov_7-Zip' -Description '7-Zip' -Version '24,9,0,1' -ExecutionPolicy 'Bypass'"#,
-        );
+        let call = r#"Set-ADTActiveSetup -StubExePath $adtPowerShell -Arguments "-ExecutionPolicy Bypass -NoProfile -NoLogo -WindowStyle Hidden -File `"$adtPerUser\PerUser-Igor_Pavlov_7-Zip.ps1`" -Mode Install" -Key 'Igor_Pavlov_7-Zip' -Description '7-Zip' -Version '24,9,0,1'"#;
+        let register = at(call);
         let post = at("## MARK: Post-Install");
         let pre_uninstall = at("## MARK: Pre-Uninstall");
         assert!(post < register && register < pre_uninstall);
+        // A repair registers it again, after the repair itself.
+        let again = lines.iter().rposition(|l| l.trim() == call).unwrap();
+        assert!(at("## MARK: Post-Repair") < again, "{}", out.text);
         let purge = at("Set-ADTActiveSetup -Key 'Igor_Pavlov_7-Zip' -PurgeActiveSetupKey");
         let cleanup = lines
             .iter()

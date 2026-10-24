@@ -29,6 +29,12 @@ All notable changes to adtwrap are listed here. The format follows
 - ctutils, rustls-webpki, webpki-root-certs and webpki-roots updated for
   RUSTSEC-2026-0381, -0382, -0383 and -0385.
 
+### Fixed
+
+- A step added or removed in the window no longer moves the whole list to the end of
+  `adtwrap.toml` and drops the comments above its entries. A new step goes after the last
+  one of its list, and a moved entry moves in the file with its sub-tables.
+
 ## [0.3.0] - 2026-10-24
 
 ### Added
