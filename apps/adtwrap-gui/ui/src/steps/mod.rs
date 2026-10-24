@@ -1,4 +1,4 @@
-//! The numbered step rail and the eight step panels.
+//! The numbered step rail and the step panels.
 
 mod actions;
 mod behaviour;
@@ -6,6 +6,7 @@ mod build;
 mod detection;
 mod docs;
 mod general;
+mod per_user;
 mod publish;
 mod source;
 mod upgrade;
@@ -108,6 +109,7 @@ pub fn StepPanel() -> impl IntoView {
         Step::Detection => detection::view().into_any(),
         Step::Upgrade => upgrade::view().into_any(),
         Step::Behaviour => behaviour::behaviour().into_any(),
+        Step::PerUser => per_user::view().into_any(),
         Step::Configuration => behaviour::configuration().into_any(),
         Step::Documentation => docs::view().into_any(),
         Step::Build => build::view().into_any(),

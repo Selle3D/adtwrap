@@ -127,6 +127,20 @@ fn test_section() -> impl IntoView {
     let previous = RwSignal::new(String::new());
     let footprint = RwSignal::new(true);
     let checks = RwSignal::new(Vec::<&'static str>::new());
+    // The new-logon check is only offered, and only sent, while there is a per-user part.
+    let per_user = move || {
+        c.project
+            .with(|p| p.as_ref().is_some_and(|p| p.per_user.is_active()))
+    };
+    let wanted_checks = move || {
+        let per_user = untrack(per_user);
+        checks.with_untracked(|list| {
+            list.iter()
+                .copied()
+                .filter(|v| per_user || *v != PER_USER_CHECK)
+                .collect::<Vec<_>>()
+        })
+    };
     let running = c.test_running;
     let opened = RwSignal::new(None::<usize>);
     // "sequence": a fresh sandbox per run; "session": one sandbox, step by step.
@@ -162,7 +176,7 @@ fn test_section() -> impl IntoView {
         } else {
             earlier.into()
         };
-        let opts = json!({ "place": place.get_untracked(), "steps": steps, "networking": network.get_untracked(), "keep_open": keep_open.get_untracked(), "previous": earlier, "footprint": footprint.get_untracked(), "checks": checks.get_untracked() });
+        let opts = json!({ "place": place.get_untracked(), "steps": steps, "networking": network.get_untracked(), "keep_open": keep_open.get_untracked(), "previous": earlier, "footprint": footprint.get_untracked(), "checks": wanted_checks() });
         running.set(true);
         c.test_log.set(Vec::new());
         spawn_local(async move {
@@ -462,7 +476,7 @@ fn test_section() -> impl IntoView {
                     <div class="field" style="margin-top:10px">
                         <label>"Also check"</label>
                         <div class="checks">{CHECKS.iter().map(|(v, l, help)| view! {
-                            <label class="toggle"><input type="checkbox"
+                            <label class="toggle" hidden=move || *v == PER_USER_CHECK && !per_user()><input type="checkbox"
                                 prop:checked=move || checks.with(|c| c.contains(v))
                                 on:change=move |ev| {
                                     let on = event_target_checked(&ev);
@@ -630,7 +644,15 @@ const CHECKS: &[(&str, &str, &str)] = &[
         "Install while the app runs",
         "Starts the app, installs again and expects the install to close it (Behaviour → processes to close).",
     ),
+    (
+        PER_USER_CHECK,
+        "A new logon gets the per-user part",
+        "Runs the Active Setup entry again as the signed-in user, as at the next logon; it must succeed and leave its receipt (Per user).",
+    ),
 ];
+
+/// The check only a package with a per-user part offers.
+const PER_USER_CHECK: &str = "new_logon";
 
 /// A screenshot from a test run, read from the package's Documentation folder.
 fn screenshot_view(rel: String) -> impl IntoView {

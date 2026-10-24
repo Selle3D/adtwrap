@@ -73,6 +73,7 @@ pub enum Step {
     Detection,
     Upgrade,
     Behaviour,
+    PerUser,
     Configuration,
     Documentation,
     Build,
@@ -80,13 +81,14 @@ pub enum Step {
 }
 
 impl Step {
-    pub const ALL: [Step; 10] = [
+    pub const ALL: [Step; 11] = [
         Step::General,
         Step::Source,
         Step::Actions,
         Step::Detection,
         Step::Upgrade,
         Step::Behaviour,
+        Step::PerUser,
         Step::Configuration,
         Step::Documentation,
         Step::Build,
@@ -101,6 +103,7 @@ impl Step {
             Step::Detection => "Detection",
             Step::Upgrade => "Upgrade",
             Step::Behaviour => "Behaviour",
+            Step::PerUser => "Per user",
             Step::Configuration => "Configuration",
             Step::Documentation => "Documentation",
             Step::Build => "Build & Test",
@@ -118,6 +121,7 @@ impl Step {
             Step::Detection => head == "detection",
             Step::Upgrade => head == "upgrade",
             Step::Behaviour => head == "behaviour",
+            Step::PerUser => head == "per_user",
             Step::Configuration => head == "config",
             Step::Documentation | Step::Build | Step::Publish => false,
         }

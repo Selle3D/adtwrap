@@ -387,3 +387,12 @@ pub struct Snippets {
     pub snippets: Vec<Snippet>,
     pub problems: Vec<String>,
 }
+
+/// `reg_to_powershell`: the PowerShell for a `.reg` file, and with the mode `per-user` its
+/// HKCU part as values for the per-user part.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct RegImport {
+    pub script: String,
+    #[serde(default)]
+    pub per_user: Vec<adtwrap_types::PerUserValue>,
+}

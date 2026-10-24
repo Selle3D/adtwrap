@@ -21,3 +21,8 @@ body { margin: 0; overflow: hidden; }
 .welcome h2 { margin: 0; color: var(--fg); }
 .drop.over { outline: 2px solid var(--accent); }
 .code-host { width: 100%; border: 1px solid var(--line); border-radius: var(--r); overflow: hidden; margin-top: 4px; }
+/* Per user: one row per registry value or file, under a line. */
+.pu-row { border-top: 1px solid var(--line); padding: 10px 0 4px; }
+.pu-row:first-of-type { border-top: 0; padding-top: 0; }
+.pu-head { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; font-size: 13px; color: var(--muted); }
+.pu-row .toggle { align-self: end; }

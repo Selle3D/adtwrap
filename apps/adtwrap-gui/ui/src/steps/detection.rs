@@ -282,6 +282,31 @@ pub fn view() -> impl IntoView {
                 .unwrap_or_default()
         })
     };
+    // An application that only installs per user leaves nothing on the machine to find but
+    // its Active Setup entry; the rules come from the generator, as the build writes them.
+    let per_user_installer = move || {
+        c.project
+            .with(|p| p.as_ref().is_some_and(|p| p.per_user.installer.is_some()))
+    };
+    let active_setup = move |_| {
+        let Some(project) = c.project.get_untracked() else {
+            return;
+        };
+        spawn_local(async move {
+            match api::call::<Vec<DetectionRule>>("per_user_detection", json!({ "project": project }))
+                .await
+            {
+                Ok(rules) if rules.is_empty() => c.say(
+                    "The Active Setup version needs a version of up to four numbers and a numeric revision",
+                ),
+                Ok(rules) => {
+                    c.edit(|p| p.detection = rules);
+                    c.say("Detection now looks for this version's Active Setup entry");
+                }
+                Err(e) => c.say(e),
+            }
+        });
+    };
     view! {
         {head("Detection", "All rules must match for the app to count as installed. They are written to Release\\Detection as a script and in the manifest.")}
         {diagnostics(Step::Detection)}
@@ -298,6 +323,10 @@ pub fn view() -> impl IntoView {
             <button class="btn" type="button" prop:disabled=move || c.read_only() on:click=add(DetectionRule::File {
                 path: String::new(), file: String::new(), check: FileCheck::Exists, value: None, wow6432: false })>"+ File"</button>
             <button class="btn" type="button" prop:disabled=move || c.read_only() on:click=add(DetectionRule::Script { script: String::new() })>"+ Script"</button>
+            <Show when=per_user_installer>
+                <button class="btn" type="button" title="Replace the rules with this version's entry under HKLM\\SOFTWARE\\Microsoft\\Active Setup\\Installed Components"
+                    prop:disabled=move || c.read_only() on:click=active_setup>"Use Active Setup key"</button>
+            </Show>
         </div>
         {suggestions(c)}
     }

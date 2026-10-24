@@ -1,13 +1,13 @@
 //! 3 Actions: the steps of Install, Uninstall and Repair, in Pre, Main and Post lanes.
 
-use adtwrap_types::{Action, DeploymentKind, ParamInfo, ParamValue, Phase};
+use adtwrap_types::{Action, DeploymentKind, InstallAs, ParamInfo, ParamValue, Phase};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use serde_json::json;
 
-use super::{diagnostics, head};
+use super::{diagnostics, head, per_user};
 use crate::api;
-use crate::dto::{Snippet, Snippets};
+use crate::dto::{RegImport, Snippet, Snippets};
 use crate::editor::CodeEditor;
 use crate::state::{Ctx, Step, ctx};
 
@@ -198,6 +198,14 @@ pub fn view() -> impl IntoView {
             insert(s.action);
         }
     };
+    // A package running as SYSTEM asks where the HKCU part of a .reg file goes: the
+    // per-user part, or every profile now.
+    let reg_choice = RwSignal::new(None::<(String, String, RegImport)>);
+    let insert_reg = move |name: &str, script: String| {
+        if !script.trim().is_empty() {
+            insert(per_user::machine_step(name, script));
+        }
+    };
     let import_reg = move |_| {
         spawn_local(async move {
             let Ok(Some(path)) =
@@ -205,19 +213,87 @@ pub fn view() -> impl IntoView {
             else {
                 return;
             };
-            match api::call::<String>("reg_to_powershell", json!({ "path": path.clone() })).await {
-                Ok(script) => {
-                    let name = path.rsplit(['\\', '/']).next().unwrap_or(&path).to_string();
-                    insert(Action {
-                        description: Some(format!("Registry settings from {name}")),
-                        phase: Phase::Post,
-                        script: Some(script),
-                        ..Action::default()
-                    });
+            let as_user = c.project.with_untracked(|p| {
+                p.as_ref()
+                    .is_some_and(|p| p.deployment.install_as == InstallAs::User)
+            });
+            let Some(k) = kind.try_get_untracked() else {
+                return;
+            };
+            // A package running as the user writes HKCU itself; the per-user part only
+            // belongs to installing, so uninstall and repair keep every profile.
+            let mode = if as_user {
+                "current-user"
+            } else if k == DeploymentKind::Install {
+                "per-user"
+            } else {
+                "all-users"
+            };
+            let name = per_user::file_name(&path);
+            match api::call::<RegImport>(
+                "reg_to_powershell",
+                json!({ "path": path.clone(), "mode": mode }),
+            )
+            .await
+            {
+                Ok(r) if r.per_user.is_empty() => insert_reg(&name, r.script),
+                Ok(r) => {
+                    reg_choice.try_set(Some((path, name, r)));
                 }
                 Err(e) => c.say(e),
             }
         });
+    };
+    let to_per_user = move |_| {
+        if let Some((_, name, r)) = reg_choice.get_untracked() {
+            reg_choice.set(None);
+            // The values to the per-user part, the machine keys into a step here.
+            let values = RegImport {
+                script: String::new(),
+                per_user: r.per_user,
+            };
+            per_user::take_reg(c, &name, values);
+            insert_reg(&name, r.script);
+        }
+    };
+    let to_profiles = move |_| {
+        let Some((path, name, _)) = reg_choice.get_untracked() else {
+            return;
+        };
+        reg_choice.set(None);
+        spawn_local(async move {
+            match api::call::<RegImport>(
+                "reg_to_powershell",
+                json!({ "path": path, "mode": "all-users" }),
+            )
+            .await
+            {
+                Ok(r) => insert_reg(&name, r.script),
+                Err(e) => c.say(e),
+            }
+        });
+    };
+    let reg_question = move || {
+        reg_choice.with(|r| {
+            r.as_ref().map(|(_, name, r)| {
+                let text = format!(
+                    "{} value(s) in {name} are under HKEY_CURRENT_USER. The package installs as SYSTEM, so they have to be written into each user's profile.",
+                    r.per_user.len()
+                );
+                view! {
+                    <section class="group">
+                        <h3>"Values for the user"</h3>
+                        <p class="note">{text}</p>
+                        <div class="row-actions">
+                            <button class="btn primary" type="button" on:click=to_per_user>"Per user (Active Setup, recommended)"</button>
+                            <button class="btn" type="button" on:click=to_profiles>"Every profile now"</button>
+                            <button class="btn" type="button" on:click=move |_| reg_choice.set(None)>"Cancel"</button>
+                        </div>
+                        <p class="note">"Per user: every user gets them once, the signed-in user during the install and everyone else at their next logon, also users who sign in for the first time later. Every profile now: Invoke-ADTAllUsersRegistryAction writes them into the profiles on the computer during the install; later users get nothing."</p>
+                    </section>
+                }
+            })
+        })
     };
     let groups = move || {
         snippets.with(|list| {
@@ -258,6 +334,7 @@ pub fn view() -> impl IntoView {
             </select>
             <button class="btn" type="button" prop:disabled=move || c.read_only() on:click=import_reg>"Import .reg…"</button>
         </div>
+        {reg_question}
         <datalist id="adt-commands">
             {move || c.catalog.with(|cat| cat.as_ref().map(|cat| cat.commands.iter().map(|k| {
                 view! { <option value=k.name.clone()>{k.synopsis.clone()}</option> }

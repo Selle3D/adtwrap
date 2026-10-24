@@ -1266,9 +1266,27 @@ pub async fn snippets(state: tauri::State<'_, State>) -> R<Snippets> {
     Ok(Snippets { snippets, problems })
 }
 
-/// Turns a `.reg` file the packager picked into PowerShell.
+/// A `.reg` file as PowerShell, and with the mode `per-user` its HKCU part as values for
+/// the per-user part.
+#[derive(Serialize)]
+pub struct RegImport {
+    script: String,
+    per_user: Vec<adtwrap_types::PerUserValue>,
+}
+
+/// Turns a `.reg` file the packager picked into PowerShell. `mode` says where the HKCU
+/// keys go: `all-users` (every profile now, for a package running as SYSTEM),
+/// `current-user` (plain HKCU, for a package running as the user) or `per-user` (values
+/// for Active Setup, returned apart from the script).
 #[tauri::command(rename_all = "snake_case")]
-pub async fn reg_to_powershell(path: String) -> R<String> {
+pub async fn reg_to_powershell(path: String, mode: String) -> R<RegImport> {
+    use adtwrap_gen::reg::UserKeys;
+    let user_keys = match mode.as_str() {
+        "all-users" => UserKeys::AllUsers,
+        "current-user" => UserKeys::CurrentUser,
+        "per-user" => UserKeys::PerUser,
+        other => return Err(format!("unknown .reg import mode `{other}`")),
+    };
     let p = PathBuf::from(&path);
     if !p.extension().is_some_and(|x| x.eq_ignore_ascii_case("reg")) {
         return Err("pick a .reg file".into());
@@ -1278,5 +1296,79 @@ pub async fn reg_to_powershell(path: String) -> R<String> {
         return Err("the .reg file is larger than 8 MB".into());
     }
     let text = adtwrap_gen::reg::decode(&std::fs::read(&p).map_err(e)?);
-    adtwrap_gen::reg::to_powershell(&text).map_err(|err| format!("{path}: {err}"))
+    let c = adtwrap_gen::reg::convert(&text, user_keys).map_err(|err| format!("{path}: {err}"))?;
+    Ok(RegImport {
+        script: c.script,
+        per_user: c.per_user,
+    })
+}
+
+// ---------------------------------------------------------------- per user
+
+/// The detection rules that find this version's Active Setup entry.
+#[tauri::command(rename_all = "snake_case")]
+pub fn per_user_detection(project: Project) -> Vec<adtwrap_types::DetectionRule> {
+    adtwrap_gen::per_user::detection_rules(&project)
+}
+
+/// The folder of a package that `folder` names: `files` (Files) or `per-user`
+/// (SupportFiles\PerUser).
+fn package_folder(dir: &Path, folder: &str) -> R<PathBuf> {
+    let pd = ProjectDir::open(dir).map_err(e)?;
+    match folder {
+        "files" => Ok(pd.files_dir()),
+        "per-user" => Ok(pd.support_files_dir().join("PerUser")),
+        other => Err(format!("unknown package folder `{other}`")),
+    }
+}
+
+/// The files in a package folder (see [`package_folder`]), relative to it, sorted.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn package_folder_files(
+    state: tauri::State<'_, State>,
+    project_dir: String,
+    folder: String,
+) -> R<Vec<String>> {
+    let (_, dir) = state.guard(&project_dir)?;
+    let root = package_folder(&dir, &folder)?;
+    fn walk(base: &Path, dir: &Path, out: &mut Vec<String>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(base, &path, out);
+            } else if !adtwrap_core::is_housekeeping(&path)
+                && let Ok(rel) = path.strip_prefix(base)
+            {
+                out.push(rel.to_string_lossy().replace('/', "\\"));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(&root, &root, &mut out);
+    out.sort_by_key(|f| f.to_ascii_lowercase());
+    Ok(out)
+}
+
+/// Opens a package folder (see [`package_folder`]) in Explorer, made first when missing,
+/// which needs the package open for editing.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn open_package_folder(
+    state: tauri::State<'_, State>,
+    project_dir: String,
+    folder: String,
+) -> R<()> {
+    let (_, dir) = state.guard(&project_dir)?;
+    let root = package_folder(&dir, &folder)?;
+    if !root.is_dir() {
+        writable(&state, &project_dir)?;
+        std::fs::create_dir_all(&root).map_err(e)?;
+    }
+    std::process::Command::new(explorer())
+        .arg(display(&root))
+        .spawn()
+        .map(|_| ())
+        .map_err(e)
 }

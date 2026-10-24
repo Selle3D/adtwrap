@@ -71,6 +71,9 @@ fn main() {
             commands::publish_sccm,
             commands::snippets,
             commands::reg_to_powershell,
+            commands::per_user_detection,
+            commands::package_folder_files,
+            commands::open_package_folder,
             lsp::lsp_start,
             lsp::lsp_send,
         ])

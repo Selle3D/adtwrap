@@ -6,17 +6,26 @@
 pub const SCRIPT: &str = "script";
 pub const DETECT: &str = "detect";
 pub const DETECT_WS1: &str = "detect-ws1";
+/// `PerUser-<key>.ps1`, the script Active Setup runs for each user.
+pub const PER_USER: &str = "per-user";
 pub const CONFIG: &str = "config";
 pub const STRINGS: &str = "strings";
 pub const README: &str = "readme";
 
 /// Every role, in the order the tabs show them.
-pub const ORDER: [&str; 6] = [SCRIPT, DETECT, DETECT_WS1, CONFIG, STRINGS, README];
+pub const ORDER: [&str; 7] = [
+    SCRIPT, DETECT, DETECT_WS1, PER_USER, CONFIG, STRINGS, README,
+];
 
 /// The files an edit of the field `key` (as `validate.rs` names it) is written to.
 pub fn home(key: &str) -> &'static [&'static str] {
     if key.starts_with("detection") {
         &[DETECT, DETECT_WS1]
+    } else if key == "per_user.key" || key == "per_user.cleanup_on_uninstall" {
+        // The stub, and the script that registers and removes it.
+        &[PER_USER, SCRIPT]
+    } else if key.starts_with("per_user") {
+        &[PER_USER]
     } else if key.starts_with("config.") {
         &[CONFIG]
     } else if key == "behaviour.custom_message" {
@@ -80,9 +89,14 @@ mod tests {
         assert_eq!(home("deployment.deploy_mode"), [SCRIPT]);
         assert_eq!(home("app.vendor"), [SCRIPT]);
         assert_eq!(home("app.icon"), [SCRIPT, CONFIG]);
+        assert_eq!(home("per_user.registry[0].value"), [PER_USER]);
+        assert_eq!(home("per_user.installer.file"), [PER_USER]);
+        assert_eq!(home("per_user.key"), [PER_USER, SCRIPT]);
         assert_eq!(
             preferred(&keys(&["portal.notes", "detection[0].op"])),
-            [README, DETECT, DETECT_WS1, SCRIPT, CONFIG, STRINGS]
+            [
+                README, DETECT, DETECT_WS1, SCRIPT, PER_USER, CONFIG, STRINGS
+            ]
         );
         assert_eq!(preferred(&[]), ORDER);
     }
@@ -113,6 +127,9 @@ mod tests {
         assert_eq!(choose(SCRIPT, &message, &[STRINGS]), Some(STRINGS));
         let portal = keys(&["portal.information_url"]);
         assert_eq!(choose(DETECT, &portal, &[README]), Some(README));
+        // A per-user value goes to the stub, also from the script that registers it.
+        let value = keys(&["per_user.registry[0].value"]);
+        assert_eq!(choose(SCRIPT, &value, &[PER_USER]), Some(PER_USER));
     }
 
     #[test]

@@ -1,14 +1,23 @@
 //! 1 General: the application, the session switches and Company Portal metadata.
 
-use adtwrap_types::{Arch, DeployMode};
+use adtwrap_types::{Arch, DeployMode, InstallAs};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use serde_json::json;
 
-use super::{diagnostics, head};
+use super::{diagnostics, head, per_user};
 use crate::api;
 use crate::state::{Step, ctx};
 use crate::widgets::*;
+
+/// The three choices of Install for. Every user is SYSTEM with an installer in the
+/// per-user part.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum For {
+    Computer,
+    EveryUser,
+    User,
+}
 
 const ARCH: &[(&str, &str)] = &[("x64", "x64"), ("x86", "x86"), ("arm64", "arm64")];
 const MODES: &[(DeployMode, &str)] = &[
@@ -81,6 +90,15 @@ pub fn view() -> impl IntoView {
             }
         });
     }
+    let install_for = move || {
+        c.project.with(|p| {
+            p.as_ref().map(|p| match p.deployment.install_as {
+                InstallAs::User => For::User,
+                InstallAs::System if p.per_user.installer.is_some() => For::EveryUser,
+                InstallAs::System => For::Computer,
+            })
+        })
+    };
     let mode = move || {
         c.project
             .with(|p| p.as_ref().map(|p| p.deployment.deploy_mode))
@@ -132,17 +150,14 @@ pub fn view() -> impl IntoView {
             <div class="field" style="margin-bottom:12px">
                 <label>"Install for"</label>
                 <div class="seg" role="group" aria-label="Install for">
-                    {[(adtwrap_types::InstallAs::System, "The computer (SYSTEM)"), (adtwrap_types::InstallAs::User, "The signed-in user")].into_iter().map(|(who, l)| {
-                        view! { <button type="button"
-                            aria-pressed=move || c.project.with(|p| p.as_ref().is_some_and(|p| p.deployment.install_as == who)).to_string()
-                            on:click=move |_| c.edit_keys(["deployment.install_as", "deployment.require_admin"], |p| {
-                                p.deployment.install_as = who;
-                                // A user install runs without administrator rights.
-                                if who == adtwrap_types::InstallAs::User { p.deployment.require_admin = false; }
-                            })>{l}</button> }
-                    }).collect_view()}
+                    <button type="button" aria-pressed=move || (install_for() == Some(For::Computer)).to_string()
+                        on:click=move |_| per_user::install_for(c, InstallAs::System)>"The computer (SYSTEM)"</button>
+                    <button type="button" aria-pressed=move || (install_for() == Some(For::EveryUser)).to_string()
+                        on:click=move |_| per_user::choose_every_user(c)>"Every user (Active Setup)"</button>
+                    <button type="button" aria-pressed=move || (install_for() == Some(For::User)).to_string()
+                        on:click=move |_| per_user::install_for(c, InstallAs::User)>"The signed-in user"</button>
                 </div>
-                <span class="hint">"Intune's Install behavior and SCCM's installation behavior. A per-user installer runs as the signed-in user, also in Windows Sandbox."</span>
+                <span class="hint">"Intune's Install behavior and SCCM's installation behavior. A per-user installer runs as the signed-in user, also in Windows Sandbox. Every user installs as SYSTEM and runs the installer once for each user at logon (see Per user)."</span>
             </div>
             <div class="toggles">
                 {toggle("Require administrator", "deployment.require_admin", "Stop when not elevated.", |p| p.deployment.require_admin, |p, v| p.deployment.require_admin = v)}
