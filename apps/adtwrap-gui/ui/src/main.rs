@@ -2,6 +2,7 @@
 //! file and process work happens in the backend commands.
 
 mod api;
+mod config_table;
 mod dto;
 mod editor;
 mod files;
@@ -15,6 +16,7 @@ mod shell;
 mod start;
 mod state;
 mod steps;
+mod templates;
 mod widgets;
 
 fn main() {

@@ -1,10 +1,9 @@
-//! Settings, in tabs: the app, the active company, package defaults, testing, the toolkit
-//! and publishing.
+//! Settings, in tabs: the app, the active company, templates, testing, the toolkit and
+//! publishing.
 //!
 //! Personal settings are kept in `%APPDATA%\adtwrap\settings.toml`, company ones in
 //! `<root>\.adtwrap\company.toml`; both are saved as each field is left.
 
-use adtwrap_types::ParamValue;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use serde_json::{Value, json};
@@ -12,13 +11,13 @@ use serde_json::{Value, json};
 use crate::api;
 use crate::dto::{CompanyView, Settings};
 use crate::state::{Ctx, Modal, ctx};
-use crate::steps::{CONFIG_SECTIONS, TEST_CHECKS, TEST_SEQUENCES, config_shown, config_typed};
+use crate::steps::{TEST_CHECKS, TEST_SEQUENCES};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
     App,
     Company,
-    Defaults,
+    Templates,
     Test,
     Toolkit,
     Publishing,
@@ -28,7 +27,7 @@ impl Tab {
     const ALL: [Tab; 6] = [
         Tab::App,
         Tab::Company,
-        Tab::Defaults,
+        Tab::Templates,
         Tab::Test,
         Tab::Toolkit,
         Tab::Publishing,
@@ -38,7 +37,7 @@ impl Tab {
         match self {
             Tab::App => "App",
             Tab::Company => "Company",
-            Tab::Defaults => "Package defaults",
+            Tab::Templates => "Templates",
             Tab::Test => "Test and sandbox",
             Tab::Toolkit => "Toolkit",
             Tab::Publishing => "Publishing",
@@ -206,9 +205,9 @@ pub fn SettingsView() -> impl IntoView {
                 </div>
                 <div role="tabpanel" aria-label=move || tab.get().title()>
                     {move || match tab.get() {
-                        Tab::App => app_tab(co).into_any(),
+                        Tab::App => app_tab().into_any(),
                         Tab::Company => company_tab(co).into_any(),
-                        Tab::Defaults => defaults_tab(co).into_any(),
+                        Tab::Templates => crate::templates::tab(co.view, co.error).into_any(),
                         Tab::Test => test_tab().into_any(),
                         Tab::Toolkit => toolkit_tab().into_any(),
                         Tab::Publishing => publishing_tab(co).into_any(),
@@ -241,7 +240,7 @@ fn personal_text(c: Ctx, key: &str) -> String {
 
 // ------------------------------------------------------------------------------ App
 
-fn app_tab(co: Co) -> impl IntoView {
+fn app_tab() -> impl IntoView {
     let c = ctx();
     let s = move || settings(c);
     let user = move || {
@@ -249,11 +248,7 @@ fn app_tab(co: Co) -> impl IntoView {
             .with(|i| i.as_ref().map(|i| i.user.clone()).unwrap_or_default())
     };
     let example = move || {
-        // The company's language wins, as it does for a new package.
-        let lang = co
-            .value("package_defaults.lang")
-            .and_then(|v| v.as_str().map(str::to_string))
-            .or_else(|| Some(personal_text(c, "lang")))
+        let lang = Some(personal_text(c, "lang"))
             .filter(|l| !l.trim().is_empty())
             .unwrap_or_else(|| "EN".into());
         s().package_pattern
@@ -271,9 +266,6 @@ fn app_tab(co: Co) -> impl IntoView {
                 <input type="text" aria-label=label placeholder=placeholder
                     prop:value=move || personal_text(c, key)
                     on:change=move |ev| c.patch_settings(json!({ "package_defaults": { key: text_or_null(&event_target_value(&ev)) } })) />
-                {move || co.value(&format!("package_defaults.{key}"))
-                    .filter(|v| !v.is_null())
-                    .map(|v| view! { <span class="from-note">{format!("The company sets {}; it wins.", v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string()))}</span> })}
             </div>
         }
     };
@@ -301,7 +293,7 @@ fn app_tab(co: Co) -> impl IntoView {
                 {personal("author", "Author", Signal::derive(move || format!("Built-in: {}", user())))}
                 {personal("lang", "Language", Signal::derive(|| "Built-in: EN".to_string()))}
             </div>
-            <p class="note">"Used for packages you create. Defaults the company sets in its company.toml win over these, as noted under a field."</p>
+            <p class="note">"Used for packages you create. A template that sets them wins over these."</p>
         </section>
         <section class="group">
             <h3>"Package naming"</h3>
@@ -397,12 +389,6 @@ fn no_company(co: Co) -> impl IntoView {
 }
 
 fn company_tab(co: Co) -> impl IntoView {
-    let template = move || co.text("default_template");
-    let templates = move || {
-        co.view
-            .with(|v| v.as_ref().map(|v| v.templates.clone()))
-            .unwrap_or_default()
-    };
     let saved_in = move || {
         co.view.with(|v| {
             v.as_ref()
@@ -413,30 +399,7 @@ fn company_tab(co: Co) -> impl IntoView {
         {companies()}
         <Show when=move || co.loaded() fallback=move || no_company(co)>
             <p class="hint" style="margin:0 0 12px">"The active company's settings, saved in "<span class="mono">{saved_in}</span>
-                " as each field is left. Passwords and tokens are never stored there."</p>
-            <section class="group"><h3>"General"</h3><div class="grid">
-                {company_text(co, "company_name", "CompanyName in dialogs", false, "")}
-                <div class="field"><label>"Default template"</label>
-                    <select aria-label="Default template" on:change=move |ev| {
-                        let t = event_target_value(&ev);
-                        co.save(json!({ "default_template": if t == "builtin" { Value::Null } else { t.into() } }));
-                    }>
-                        <option value="builtin" selected=move || template().is_empty()>"builtin"</option>
-                        {move || templates().into_iter().map(|t| {
-                            let t2 = t.clone();
-                            let v = t.clone();
-                            view! { <option value=v selected=move || template() == t2>{t}</option> }
-                        }).collect_view()}
-                    </select></div>
-                {company_text(co, "active_setup_prefix", "Active Setup key prefix", true,
-                    "New packages get Prefix_Vendor_Name as their Active Setup key; existing packages keep theirs.")}
-            </div></section>
-            <section class="group"><h3>"Branding"</h3><div class="grid">
-                {company_text(co, "branding.icon", "Icon (relative to .adtwrap)", true, "")}
-                {company_text(co, "branding.icon_dark", "Dark mode icon", true, "")}
-                {company_text(co, "branding.banner", "Banner (Classic, 900×125)", true, "")}
-                {company_text(co, "branding.accent_color", "Fluent accent colour", true, "")}
-            </div></section>
+                " as each field is left. Passwords and tokens are never stored there. CompanyName, branding, the Active Setup prefix and what new packages start with are part of a template: see Templates."</p>
             {ignore_list(co)}
         </Show>
     }
@@ -491,16 +454,10 @@ fn ignore_list(co: Co) -> impl IntoView {
     }
 }
 
-// ------------------------------------------------------------------------------ Package defaults
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Scope {
-    Company,
-    Personal,
-}
+// ------------------------------------------------------------------------------ Template fields
 
 #[derive(Clone, Copy)]
-enum Kind {
+pub(crate) enum Kind {
     /// A select of (value, label); `true`/`false` are saved as switches.
     Choice(&'static [(&'static str, &'static str)]),
     /// Whole numbers, comma separated.
@@ -511,108 +468,19 @@ enum Kind {
     Text,
 }
 
-/// A field of `[package_defaults]`, with what applies when it is not set.
+/// A field of a template, with what applies when it is not set.
 #[derive(Clone, Copy)]
-struct Spec {
-    key: &'static str,
-    label: &'static str,
-    kind: Kind,
-    built_in: &'static str,
+pub(crate) struct Spec {
+    pub key: &'static str,
+    pub label: &'static str,
+    pub kind: Kind,
+    pub built_in: &'static str,
 }
 
-const ON_OFF: &[(&str, &str)] = &[("true", "On"), ("false", "Off")];
-
-const DEPLOYMENT: &[Spec] = &[
-    Spec {
-        key: "deploy_mode",
-        label: "Deploy mode",
-        kind: Kind::Choice(&[
-            ("auto", "Auto"),
-            ("interactive", "Interactive"),
-            ("noninteractive", "NonInteractive"),
-            ("silent", "Silent"),
-        ]),
-        built_in: "Auto",
-    },
-    Spec {
-        key: "install_as",
-        label: "Install for",
-        kind: Kind::Choice(&[
-            ("system", "The computer (SYSTEM)"),
-            ("user", "The signed-in user"),
-        ]),
-        built_in: "computer",
-    },
-    Spec {
-        key: "require_admin",
-        label: "Require administrator",
-        kind: Kind::Choice(ON_OFF),
-        built_in: "on",
-    },
-    Spec {
-        key: "success_exit_codes",
-        label: "Success exit codes",
-        kind: Kind::Ints,
-        built_in: "0",
-    },
-    Spec {
-        key: "reboot_exit_codes",
-        label: "Restart exit codes",
-        kind: Kind::Ints,
-        built_in: "1641, 3010",
-    },
-];
-
-const BEHAVIOUR: &[Spec] = &[
-    Spec {
-        key: "show_welcome",
-        label: "Show the welcome dialog",
-        kind: Kind::Choice(ON_OFF),
-        built_in: "on",
-    },
-    Spec {
-        key: "allow_defer",
-        label: "Allow deferral",
-        kind: Kind::Choice(ON_OFF),
-        built_in: "on",
-    },
-    Spec {
-        key: "defer_times",
-        label: "Deferrals allowed",
-        kind: Kind::Number,
-        built_in: "3",
-    },
-    Spec {
-        key: "defer_days",
-        label: "Defer for at most (days)",
-        kind: Kind::Number,
-        built_in: "no limit",
-    },
-    Spec {
-        key: "close_countdown",
-        label: "Close-apps countdown (s)",
-        kind: Kind::Number,
-        built_in: "60",
-    },
-];
-
-const PORTAL: &[Spec] = &[
-    Spec {
-        key: "information_url",
-        label: "Information URL",
-        kind: Kind::Text,
-        built_in: "none",
-    },
-    Spec {
-        key: "categories",
-        label: "Categories",
-        kind: Kind::Words,
-        built_in: "none",
-    },
-];
+pub(crate) const ON_OFF: &[(&str, &str)] = &[("true", "On"), ("false", "Off")];
 
 /// A default as the field shows it.
-fn shown(v: &Value, kind: Kind) -> String {
+pub(crate) fn shown(v: &Value, kind: Kind) -> String {
     match (v, kind) {
         (Value::Bool(b), Kind::Choice(_)) => b.to_string(),
         (Value::Array(a), _) => a
@@ -630,7 +498,7 @@ fn shown(v: &Value, kind: Kind) -> String {
 }
 
 /// The typed text as the value to save; `null` when empty, an error when it does not fit.
-fn parsed(text: &str, kind: Kind) -> Result<Value, String> {
+pub(crate) fn parsed(text: &str, kind: Kind) -> Result<Value, String> {
     let t = text.trim();
     if t.is_empty() {
         return Ok(Value::Null);
@@ -655,226 +523,6 @@ fn parsed(text: &str, kind: Kind) -> Result<Value, String> {
             .map(|n| json!(n))
             .map_err(|_| format!("{t} is not a whole number")),
         Kind::Text => Ok(t.into()),
-    }
-}
-
-/// What a default reads as in a sentence: the label of a choice, else the text.
-fn spoken(v: &Value, kind: Kind) -> String {
-    let s = shown(v, kind);
-    match kind {
-        Kind::Choice(options) => options
-            .iter()
-            .find(|(value, _)| *value == s)
-            .map(|(_, l)| l.to_string())
-            .unwrap_or(s),
-        _ => s,
-    }
-}
-
-fn defaults_of(c: Ctx, co: Co, scope: Scope, key: &str) -> Value {
-    match scope {
-        Scope::Company => co.value(&format!("package_defaults.{key}")),
-        Scope::Personal => c.info.with(|i| {
-            i.as_ref()
-                .and_then(|i| i.settings.package_defaults.get(key).cloned())
-        }),
-    }
-    .unwrap_or(Value::Null)
-}
-
-fn default_field(c: Ctx, co: Co, scope: Scope, spec: Spec) -> impl IntoView {
-    let Spec {
-        key,
-        label,
-        kind,
-        built_in,
-    } = spec;
-    let current = move || shown(&defaults_of(c, co, scope, key), kind);
-    let save = move |text: String| match parsed(&text, kind) {
-        Ok(v) => {
-            let patch = json!({ "package_defaults": { key: v } });
-            match scope {
-                Scope::Company => co.save(patch),
-                Scope::Personal => c.patch_settings(patch),
-            }
-        }
-        Err(e) => c.say(e),
-    };
-    // A packager's own default the company overrides.
-    let overridden = move || {
-        if scope != Scope::Personal {
-            return None;
-        }
-        let company = co.value(&format!("package_defaults.{key}"))?;
-        (!company.is_null())
-            .then(|| format!("The company sets {}; it wins.", spoken(&company, kind)))
-    };
-    let control = match kind {
-        Kind::Choice(options) => view! {
-            <select aria-label=label on:change=move |ev| save(event_target_value(&ev))>
-                <option value="" selected=move || current().is_empty()>{format!("Built-in: {built_in}")}</option>
-                {options.iter().map(|(v, l)| view! { <option value=*v selected=move || current() == *v>{*l}</option> }).collect_view()}
-            </select>
-        }
-        .into_any(),
-        _ => view! {
-            <input type="text" aria-label=label placeholder=format!("Built-in: {built_in}")
-                prop:value=current on:change=move |ev| save(event_target_value(&ev)) />
-        }
-        .into_any(),
-    };
-    view! {
-        <div class="field"><label>{label}</label>
-            {control}
-            {move || overridden().map(|n| view! { <span class="from-note">{n}</span> })}
-        </div>
-    }
-}
-
-fn defaults_tab(co: Co) -> impl IntoView {
-    let c = ctx();
-    let scope = RwSignal::new(Scope::Company);
-    // Without a company only the packager's own defaults can be set. A memo, so saving a
-    // field (which replaces the company's view) does not rebuild the fields.
-    let scope_now = Memo::new(move |_| {
-        if co.loaded() {
-            scope.get()
-        } else {
-            Scope::Personal
-        }
-    });
-    let pick = move |s: Scope, label: &'static str| {
-        view! {
-            <button type="button" aria-pressed=move || (scope_now.get() == s).to_string()
-                prop:disabled=move || s == Scope::Company && !co.loaded()
-                on:click=move |_| scope.set(s)>{label}</button>
-        }
-    };
-    let fields = move |specs: &'static [Spec], s: Scope| {
-        specs
-            .iter()
-            .map(|spec| default_field(c, co, s, *spec))
-            .collect_view()
-    };
-    view! {
-        <p class="hint" style="margin:0 0 12px">"What a new package starts with. The company's defaults win over each packager's own, which win over the built-in ones. The installer's own findings (a per-user installer) win over all of them. Existing packages are not changed."</p>
-        <div class="seg" role="group" aria-label="Whose defaults" style="margin-bottom:14px">
-            {pick(Scope::Company, "For the company (company.toml)")}
-            {pick(Scope::Personal, "Just for me (settings.toml)")}
-        </div>
-        {move || {
-            let s = scope_now.get();
-            view! {
-                <section class="group"><h3>"Deployment"</h3><div class="grid">{fields(DEPLOYMENT, s)}</div></section>
-                <section class="group"><h3>"Behaviour"</h3><div class="grid">{fields(BEHAVIOUR, s)}</div></section>
-                <section class="group" data-feature="intune"><h3>"Company Portal"</h3><div class="grid">{fields(PORTAL, s)}</div>
-                    <p class="note">"Categories are comma separated."</p></section>
-                {(s == Scope::Company).then(|| config_defaults(co))}
-            }
-        }}
-    }
-}
-
-/// `config.psd1` values every package of the company gets, unless its Toolkit config step
-/// sets the key itself.
-fn config_defaults(co: Co) -> impl IntoView {
-    let keys = move || {
-        co.value("config")
-            .and_then(|v| v.as_object().cloned())
-            .map(|sections| {
-                sections
-                    .iter()
-                    .flat_map(|(s, keys)| {
-                        keys.as_object()
-                            .map(|k| k.keys().map(|k| (s.clone(), k.clone())).collect::<Vec<_>>())
-                            .unwrap_or_default()
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default()
-    };
-    let value_of = move |s: &str, k: &str| {
-        co.view
-            .with(|v| {
-                v.as_ref()
-                    .and_then(|v| v.config.get("config")?.get(s)?.get(k).cloned())
-            })
-            .and_then(|v| serde_json::from_value::<ParamValue>(v).ok())
-            .map(|v| config_shown(&v))
-            .unwrap_or_default()
-    };
-    let set = move |s: String, k: String, text: String| {
-        let v = serde_json::to_value(config_typed(&text)).unwrap_or(Value::Null);
-        co.save(json!({ "config": { s: { k: v } } }));
-    };
-    let remove = move |s: String, k: String| {
-        let last = co.view.with_untracked(|v| {
-            v.as_ref()
-                .and_then(|v| {
-                    v.config
-                        .get("config")?
-                        .get(&s)?
-                        .as_object()
-                        .map(|m| m.len())
-                })
-                .unwrap_or(0)
-                <= 1
-        });
-        co.save(if last {
-            json!({ "config": { s: null } })
-        } else {
-            json!({ "config": { s: { k: null } } })
-        });
-    };
-    let row = move |(s, k): (String, String)| {
-        let (s1, k1) = (s.clone(), k.clone());
-        let (s2, k2) = (s.clone(), k.clone());
-        let (s3, k3) = (s.clone(), k.clone());
-        view! {
-            <tr>
-                <td class="mono">{s}</td>
-                <td class="mono">{k}</td>
-                <td><input type="text" class="mono" style="width:100%" aria-label="Value"
-                    prop:value=move || value_of(&s1, &k1)
-                    on:change=move |ev| set(s2.clone(), k2.clone(), event_target_value(&ev)) /></td>
-                <td><button class="x" type="button" aria-label="Remove"
-                    on:click=move |_| remove(s3.clone(), k3.clone())>"✕"</button></td>
-            </tr>
-        }
-    };
-    let (section, key, value) = (
-        RwSignal::new("Toolkit".to_string()),
-        RwSignal::new(String::new()),
-        RwSignal::new(String::new()),
-    );
-    let add = move |_| {
-        let k = key.get_untracked().trim().to_string();
-        if k.is_empty() {
-            return;
-        }
-        set(section.get_untracked(), k, value.get_untracked());
-        key.set(String::new());
-        value.set(String::new());
-    };
-    view! {
-        <section class="group"><h3>"config.psd1"</h3>
-            <p class="note" style="margin:0 0 8px">"Written into Config\\config.psd1 of every package of the company. A package's Toolkit config step overrides a key; CompanyName and branding come from the Company tab."</p>
-            <div class="tablewrap"><table class="list">
-                <thead><tr><th>"Section"</th><th>"Key"</th><th>"Value"</th><th></th></tr></thead>
-                <tbody><For each=keys key=|k| k.clone() children=row /></tbody>
-            </table></div>
-            <div class="row-actions">
-                <select aria-label="Section" on:change=move |ev| section.set(event_target_value(&ev))>
-                    {CONFIG_SECTIONS.iter().map(|s| view! { <option value=*s selected=*s == "Toolkit">{*s}</option> }).collect_view()}
-                </select>
-                <input type="text" class="mono" placeholder="Key, e.g. LogPath" aria-label="Key"
-                    prop:value=key on:input=move |ev| key.set(event_target_value(&ev)) />
-                <input type="text" class="mono" placeholder="Value" aria-label="Value of the new key"
-                    prop:value=value on:input=move |ev| value.set(event_target_value(&ev)) />
-                <button class="btn small" type="button" on:click=add>"+ Default"</button>
-            </div>
-            <p class="note">"Type $true or $false for switches; whole numbers stay numbers."</p>
-        </section>
     }
 }
 

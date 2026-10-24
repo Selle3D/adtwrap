@@ -8,7 +8,12 @@ pub mod diag;
 pub mod footprint;
 pub mod project;
 pub mod relpath;
+pub mod template;
 
 pub use catalog::{Catalog, CommandInfo, ParamInfo, ParameterSet, SetParameter};
 pub use diag::{Diagnostic, Severity};
 pub use project::*;
+pub use template::{
+    BRANDING_DIR, Change, TEMPLATE_FILE, TemplateApp, TemplateBehaviour, TemplateBranding,
+    TemplateDeployment, TemplatePortal, TemplateSettings,
+};

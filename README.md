@@ -186,7 +186,7 @@ crates\adtwrap-catalog    PSADT command catalog
 crates\adtwrap-inspect    MSI/EXE inspection
 crates\adtwrap-gen        script, config and documentation generation
 crates\adtwrap-psadt      toolkit acquisition (local module or verified download)
-crates\adtwrap-workspace  companies and the Vendor\App\Version folder structure
+crates\adtwrap-workspace  companies, templates and the Vendor\App\Version folder structure
 crates\adtwrap-runner     local and Windows Sandbox test runs
 crates\adtwrap-intune     native .intunewin packages
 crates\adtwrap-process    starting helper processes (Windows PowerShell by full path)
@@ -210,14 +210,13 @@ window starts PSES only when the folder matches that list exactly and its entry 
 Microsoft's signature, and keeps the files locked while PSES runs. Fetch PSES before building
 the window, or the list is empty and PSES is never started.
 
-**Steps.** The rail on the left groups the twelve steps and numbers them 01 to 12:
+**Steps.** The rail on the left groups the eleven steps and numbers them 01 to 11:
 
 | Group | Steps |
 | --- | --- |
 | Package | General, Source |
 | Logic | Actions, Detection, Upgrade |
 | Users | Behaviour, Per user |
-| Advanced | Toolkit config (`config.psd1`) |
 | Ship | Build, Test, Documentation, Publish |
 
 Build makes `Release\` and lists what to fix; Test runs it in Windows Sandbox or on this
@@ -226,13 +225,53 @@ choices on the Test step. A problem in a list jumps to its field. Dots on Build,
 Publish show whether the build is current, the last test passed and the package is ready to
 publish. The window reopens a package on the step you left it on.
 
-**Settings** has tabs: App (theme, start-up, naming, defaults for new packages), Company,
-Package defaults, Test and sandbox, Toolkit and Publishing. A company is added in a dialog
-and edited in the Company tab. Package defaults (deployment mode, Install for, exit codes,
-dialogs, Company Portal, `config.psd1`) are taken for a new package from the company
-(`company.toml`, `[package_defaults]`), then from the personal settings (`settings.toml`),
-then from the built-in values; `adtwrap new` uses the personal ones too. "Open the last package
-again" is on by default. Test and sandbox also holds the default choices for the Test step.
+**Settings** has tabs: App (theme, start-up, naming, your own author and language for new
+packages), Company, Templates, Test and sandbox, Toolkit and Publishing. A company is added in
+a dialog; the Company tab lists the companies and the footprint ignore list. "Open the last
+package again" is on by default. Test and sandbox also holds the default choices for the Test
+step.
+
+**Templates** are a company's packaging standards, made in Settings → Templates and chosen in
+the Template box at the top of General. A template holds:
+
+- deployment settings (deploy mode, Install for, administrator rights, exit codes, OOBE and
+  session detection, Terminal Server mode, Mount WIM) and the welcome, deferral, close-apps,
+  progress, completion and restart settings of Behaviour;
+- Company Portal information URL and categories, the author, language and script version;
+- `config.psd1` values, with the toolkit's own keys, defaults and comments offered as you type;
+- standard Pre and Post steps for Install, Uninstall and Repair (from a snippet, a line of
+  PowerShell or the open package);
+- branding: CompanyName in the dialogs, the Fluent accent colour, logo, dark-mode logo and
+  Classic banner;
+- the Active Setup key prefix for new packages;
+- optionally its own `Invoke-AppDeployToolkit.ps1`, edited in the script editor, and any other
+  files to lay over `Release\PSADT` (Strings, Assets, extensions).
+
+Testing is not part of a template. When a package takes a template, its settings, `config.psd1`
+values and steps are copied into the package, after a list of what changes; Ctrl+Z takes it
+back. The package then stands on its own: a later change to the template reaches it only with
+"Apply again". Choosing another template takes the old one's steps out again unless the package
+changed them. Branding and the template's files are the exception: they are read at build from
+the template the package names, so a new logo reaches every package at its next build. Install
+for and the Active Setup prefix are only set on a new package. "Save as template…" in General
+makes a template from the open package. A template marked "Default for new packages" is what a
+new package (and `adtwrap new`) starts with; the packager's own author and language sit under
+it, the built-in values under those.
+
+A template is a folder, `.adtwrap\templates\<name>`, so it travels with the company folder:
+
+```text
+.adtwrap\templates\contoso-standard\
+├── template.toml                  the settings (not copied into a release)
+├── branding\                      logos and banner the build writes into Assets
+├── Invoke-AppDeployToolkit.ps1    optional: the script skeleton
+└── Strings\, Assets\, ...          optional: laid over Release\PSADT
+```
+
+A folder without `template.toml` is still a template: files only, as before. A `company.toml`
+with package defaults, `config.psd1` defaults, CompanyName, branding or an Active Setup prefix
+from earlier versions keeps working; Settings → Templates offers to move them into the default
+template (or a new `standard`).
 
 **Undo.** Ctrl+Z undoes a change to the open package; Ctrl+Shift+Z or Ctrl+Y does it again
 (the arrows in the title bar do the same). Changes that touch many things ask first. Inside a

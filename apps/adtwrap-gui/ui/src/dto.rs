@@ -131,7 +131,31 @@ pub struct CompanyView {
     pub config: serde_json::Value,
     pub templates: Vec<String>,
     #[serde(default)]
+    pub template_info: Vec<TemplateEntry>,
+    /// `company.toml` still has defaults that now belong in a template.
+    #[serde(default)]
+    pub legacy_defaults: bool,
+    #[serde(default)]
     pub pfx_password_set: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct TemplateEntry {
+    pub name: String,
+    pub description: Option<String>,
+    pub is_default: bool,
+}
+
+/// A template as the Templates tab edits it (`template_get`).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct TemplateView {
+    pub name: String,
+    pub dir: String,
+    pub settings: adtwrap_types::TemplateSettings,
+    pub files: Vec<String>,
+    pub problems: Vec<(String, String)>,
+    pub images: std::collections::BTreeMap<String, String>,
+    pub has_script: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]

@@ -1,12 +1,11 @@
-//! 1 General: the application, the session switches and Company Portal metadata.
+//! 1 General: the template, the application, the session switches, `config.psd1`
+//! overrides and Company Portal metadata.
 
 use adtwrap_types::{Arch, DeployMode, InstallAs};
 use leptos::prelude::*;
-use leptos::task::spawn_local;
-use serde_json::json;
 
 use super::{diagnostics, head, per_user};
-use crate::api;
+use crate::config_table::{config_table, with_key};
 use crate::state::{Step, ctx};
 use crate::widgets::*;
 
@@ -25,13 +24,13 @@ const MORE: &[&str] = &[
     "app.script_version",
     "deployment.install_name",
     "deployment.install_title",
-    "template",
     "deployment.success_exit_codes",
     "deployment.reboot_exit_codes",
     "deployment.oobe_detection",
     "deployment.session_detection",
     "deployment.terminal_server_mode",
     "deployment.mount_wim",
+    "config",
 ];
 
 const ARCH: &[(&str, &str)] = &[("x64", "x64"), ("x86", "x86"), ("arm64", "arm64")];
@@ -64,19 +63,6 @@ pub fn view() -> impl IntoView {
         let dir = c.open.with(|o| o.as_ref().map(|o| o.project_dir.clone()))?;
         (!file.is_empty()).then(|| format!(r"{dir}\Files\{file}"))
     };
-    let templates = RwSignal::new(Vec::<String>::new());
-    if let Some(name) = c
-        .open
-        .with_untracked(|o| o.as_ref().map(|o| o.company.clone()))
-    {
-        spawn_local(async move {
-            if let Ok(v) =
-                api::call::<crate::dto::CompanyView>("company_get", json!({ "name": name })).await
-            {
-                templates.set(v.templates);
-            }
-        });
-    }
     let install_for = move || {
         c.project.with(|p| {
             p.as_ref().map(|p| match p.deployment.install_as {
@@ -97,6 +83,15 @@ pub fn view() -> impl IntoView {
             })
         })
     };
+    let config = Signal::derive(move || {
+        c.project
+            .with(|p| p.as_ref().map(|p| p.config.clone()).unwrap_or_default())
+    });
+    let set_config = move |s: String, k: String, v| {
+        c.edit_at(format!("config.{s}.{k}"), |p| {
+            with_key(&mut p.config, s, k, v)
+        });
+    };
     let mode = move || {
         c.project
             .with(|p| p.as_ref().map(|p| p.deployment.deploy_mode))
@@ -105,6 +100,7 @@ pub fn view() -> impl IntoView {
     view! {
         {head("General", "What is being packaged, and how the session behaves. The command line can still override the deploy mode.")}
         {diagnostics(Step::General)}
+        {crate::templates::template_box()}
         <section class="group">
             <h3>"Application"</h3>
             <div class="app-block">
@@ -165,25 +161,13 @@ pub fn view() -> impl IntoView {
                     let open = event_target::<web_sys::HtmlElement>(&ev).has_attribute("open");
                     c.set_general_more(open);
                 }>
-                <summary>"More options"<span class="inherit">"Author, script version, template, install name and title, session switches, exit codes"</span>
+                <summary>"More options"<span class="inherit">"Author, script version, install name and title, session switches, exit codes, config.psd1"</span>
                     {move || match folded_problems() { 0 => None, n => Some(view! { <span class="badge warn">{format!("{n} problem{}", if n == 1 { "" } else { "s" })}</span> }) }}</summary>
                 <div class="grid" style="margin-top:12px">
                     {text_opt("Author", "app.author", |p| p.app.author.clone(), |p, v| p.app.author = v)}
                     {text("Script version", "app.script_version", |p| p.app.script_version.clone(), |p, v| p.app.script_version = v)}
                     {text_opt("Install name", "deployment.install_name", |p| p.deployment.install_name.clone(), |p, v| p.deployment.install_name = v)}
                     {text_opt("Install title", "deployment.install_title", |p| p.deployment.install_title.clone(), |p, v| p.deployment.install_title = v)}
-                    <div class="field" data-key="template">
-                        <label>"Template"</label>
-                        <select aria-label="Template" prop:disabled=move || c.read_only()
-                            on:change=move |ev| { let v = event_target_value(&ev); c.edit_at("template", |p| p.template = (!v.is_empty()).then_some(v)) }>
-                            <option value="" selected=move || c.project.with(|p| p.as_ref().is_some_and(|p| p.template.is_none()))>"Company default"</option>
-                            <option value="builtin" selected=move || c.project.with(|p| p.as_ref().and_then(|p| p.template.clone()).as_deref() == Some("builtin"))>"builtin"</option>
-                            {move || templates.get().into_iter().map(|t| {
-                                let t2 = t.clone();
-                                let v = t.clone(); view! { <option value=v selected=move || c.project.with(|p| p.as_ref().and_then(|p| p.template.clone()) == Some(t2.clone()))>{t}</option> }
-                            }).collect_view()}
-                        </select>
-                    </div>
                     {ints("Success exit codes", "deployment.success_exit_codes", |p| p.deployment.success_exit_codes.clone(), |p, v| p.deployment.success_exit_codes = v)}
                     {ints("Restart exit codes", "deployment.reboot_exit_codes", |p| p.deployment.reboot_exit_codes.clone(), |p, v| p.deployment.reboot_exit_codes = v)}
                 </div>
@@ -193,6 +177,9 @@ pub fn view() -> impl IntoView {
                     {toggle("Terminal Server mode", "deployment.terminal_server_mode", "Put RDS hosts in install mode for the run.", |p| p.deployment.terminal_server_mode, |p, v| p.deployment.terminal_server_mode = v)}
                     {toggle("Mount WIM", "deployment.mount_wim", "Mount the first WIM in Files.", |p| p.deployment.mount_wim, |p, v| p.deployment.mount_wim = v)}
                 </div>
+                <h4 style="margin:16px 0 6px">"Toolkit config (config.psd1)"</h4>
+                <p class="note" style="margin:0 0 8px">"Values written into Config\\config.psd1 for this package. A template puts its values here when it is chosen; the template's branding is added at build."</p>
+                {config_table(config, set_config, Signal::derive(move || c.read_only()), Some("config"), "No values: the package uses the toolkit's own.")}
             </details>
         </section>
         <section class="group" data-feature="intune">

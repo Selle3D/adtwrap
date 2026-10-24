@@ -19,11 +19,13 @@ pub mod package;
 pub mod recent;
 pub mod secret;
 pub mod settings;
+pub mod template;
 
 pub use company::Company;
 pub use defaults::PackageDefaults;
 pub use package::PackagePath;
 pub use settings::Settings;
+pub use template::Template;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

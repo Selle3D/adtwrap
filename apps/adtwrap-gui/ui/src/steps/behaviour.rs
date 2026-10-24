@@ -1,4 +1,4 @@
-//! 6 Behaviour (what the user sees) and 8 Toolkit config (`config.psd1` overrides).
+//! 6 Behaviour (what the user sees), and the `config.psd1` value helpers the config tables use.
 
 use adtwrap_types::{ParamValue, ProcessToClose};
 use leptos::prelude::*;
@@ -132,94 +132,5 @@ pub(crate) fn typed(s: &str) -> ParamValue {
         "$true" | "true" => ParamValue::Bool(true),
         "$false" | "false" => ParamValue::Bool(false),
         _ => t.parse().map(ParamValue::Int).unwrap_or_else(|_| s.into()),
-    }
-}
-
-pub fn configuration() -> impl IntoView {
-    let c = ctx();
-    c.span.set(None);
-    let keys = move || {
-        c.project.with(|p| {
-            p.as_ref()
-                .map(|p| {
-                    p.config
-                        .iter()
-                        .flat_map(|(s, m)| m.keys().map(move |k| (s.clone(), k.clone())))
-                        .collect::<Vec<_>>()
-                })
-                .unwrap_or_default()
-        })
-    };
-    let new_section = RwSignal::new("Toolkit".to_string());
-    let new_key = RwSignal::new(String::new());
-    let row = move |(section, key): (String, String)| {
-        let (s1, k1) = (section.clone(), key.clone());
-        let (s2, k2) = (section.clone(), key.clone());
-        let (s3, k3) = (section.clone(), key.clone());
-        let at = format!("config.{section}.{key}");
-        view! {
-            <tr data-key=at>
-                <td class="mono">{section}</td>
-                <td class="mono">{key}</td>
-                <td><input type="text" class="mono" style="width:100%" aria-label="Value"
-                    prop:value=move || c.project.with(|p| p.as_ref().and_then(|p| p.config.get(&s1)?.get(&k1).map(shown)).unwrap_or_default())
-                    prop:readOnly=move || c.read_only()
-                    on:input=move |ev| {
-                        let v = typed(&event_target_value(&ev));
-                        let (s, k) = (s2.clone(), k2.clone());
-                        c.edit_at(format!("config.{s}.{k}"), |p| { p.config.entry(s).or_default().insert(k, v); });
-                    } /></td>
-                <td><button class="x" type="button" aria-label="Remove" prop:disabled=move || c.read_only()
-                    on:click=move |_| {
-                        let (s, k) = (s3.clone(), k3.clone());
-                        c.edit_at(format!("config.{s}.{k}"), |p| {
-                            if let Some(m) = p.config.get_mut(&s) {
-                                m.remove(&k);
-                                if m.is_empty() { p.config.remove(&s); }
-                            }
-                        });
-                    }>"✕"</button></td>
-            </tr>
-        }
-    };
-    let add = move |_| {
-        let (s, k) = (
-            new_section.get_untracked(),
-            new_key.get_untracked().trim().to_string(),
-        );
-        if k.is_empty() {
-            return;
-        }
-        c.edit_at(format!("config.{s}.{k}"), |p| {
-            p.config
-                .entry(s)
-                .or_default()
-                .entry(k)
-                .or_insert(ParamValue::String(String::new()));
-        });
-        new_key.set(String::new());
-    };
-    view! {
-        {head("Toolkit config", "Values written into Config\\config.psd1 for this package. They override the company defaults, which override the toolkit's own.")}
-        {diagnostics(Step::ToolkitConfig)}
-        <section class="group cfg-edit">
-            <h3>"Overrides"</h3>
-            <div class="tablewrap"><table class="list">
-                <thead><tr><th>"Section"</th><th>"Key"</th><th>"Value"</th><th></th></tr></thead>
-                <tbody><For each=keys key=|k| k.clone() children=row /></tbody>
-            </table></div>
-            <Show when=move || keys().is_empty()>
-                <p class="note">"No overrides: the package uses the company defaults (CompanyName, accent colour, branding) and the toolkit's own values."</p>
-            </Show>
-            <div class="row-actions">
-                <select aria-label="Section" prop:disabled=move || c.read_only() on:change=move |ev| new_section.set(event_target_value(&ev))>
-                    {SECTIONS.iter().map(|s| view! { <option value=*s selected=*s == "Toolkit">{*s}</option> }).collect_view()}
-                </select>
-                <input type="text" class="mono" placeholder="Key, e.g. LogPath" aria-label="Key"
-                    prop:disabled=move || c.read_only() prop:value=new_key on:input=move |ev| new_key.set(event_target_value(&ev)) />
-                <button class="btn small" type="button" prop:disabled=move || c.read_only() on:click=add>"+ Override"</button>
-            </div>
-            <p class="note">"Type $true or $false for switches; whole numbers stay numbers."</p>
-        </section>
     }
 }

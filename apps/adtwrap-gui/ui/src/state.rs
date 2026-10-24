@@ -80,7 +80,6 @@ pub enum Step {
     Upgrade,
     Behaviour,
     PerUser,
-    ToolkitConfig,
     Build,
     Test,
     Documentation,
@@ -88,7 +87,7 @@ pub enum Step {
 }
 
 impl Step {
-    pub const ALL: [Step; 12] = [
+    pub const ALL: [Step; 11] = [
         Step::General,
         Step::Source,
         Step::Actions,
@@ -96,7 +95,6 @@ impl Step {
         Step::Upgrade,
         Step::Behaviour,
         Step::PerUser,
-        Step::ToolkitConfig,
         Step::Build,
         Step::Test,
         Step::Documentation,
@@ -104,11 +102,10 @@ impl Step {
     ];
 
     /// The rail's groups, in the order of [`Step::ALL`].
-    pub const GROUPS: [(&'static str, &'static [Step]); 5] = [
+    pub const GROUPS: [(&'static str, &'static [Step]); 4] = [
         ("Package", &[Step::General, Step::Source]),
         ("Logic", &[Step::Actions, Step::Detection, Step::Upgrade]),
         ("Users", &[Step::Behaviour, Step::PerUser]),
-        ("Advanced", &[Step::ToolkitConfig]),
         (
             "Ship",
             &[Step::Build, Step::Test, Step::Documentation, Step::Publish],
@@ -124,7 +121,6 @@ impl Step {
             Step::Upgrade => "Upgrade",
             Step::Behaviour => "Behaviour",
             Step::PerUser => "Per user",
-            Step::ToolkitConfig => "Toolkit config",
             Step::Build => "Build",
             Step::Test => "Test",
             Step::Documentation => "Documentation",
@@ -142,7 +138,6 @@ impl Step {
             Step::Upgrade => "upgrade",
             Step::Behaviour => "behaviour",
             Step::PerUser => "per-user",
-            Step::ToolkitConfig => "toolkit-config",
             Step::Build => "build",
             Step::Test => "test",
             Step::Documentation => "documentation",
@@ -167,14 +162,16 @@ impl Step {
     pub fn owns(self, location: &str) -> bool {
         let head = location.split(['.', '[']).next().unwrap_or_default();
         match self {
-            Step::General => matches!(head, "app" | "deployment" | "portal" | "template"),
+            Step::General => matches!(
+                head,
+                "app" | "deployment" | "portal" | "template" | "config"
+            ),
             Step::Source => head == "source",
             Step::Actions => matches!(head, "install" | "uninstall" | "repair"),
             Step::Detection => head == "detection",
             Step::Upgrade => head == "upgrade",
             Step::Behaviour => head == "behaviour",
             Step::PerUser => head == "per_user",
-            Step::ToolkitConfig => head == "config",
             Step::Build | Step::Test | Step::Documentation | Step::Publish => false,
         }
     }

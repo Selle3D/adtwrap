@@ -79,6 +79,72 @@ pub fn find(text: &str, section: &str, key: &str) -> Option<usize> {
     None
 }
 
+/// One key of a top-level section, as the file has it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Key {
+    pub section: String,
+    pub key: String,
+    /// As written after `=`.
+    pub value: String,
+    /// The `#` lines just above it, without the `#`.
+    pub comment: String,
+}
+
+/// The keys [`set`] can write: the direct children of each top-level section that are
+/// not hashtables themselves, in file order.
+pub fn keys(text: &str) -> Vec<Key> {
+    let mut out = Vec::new();
+    let mut section: Option<(String, i32)> = None;
+    let mut comment: Vec<String> = Vec::new();
+    for line in text.lines() {
+        let trimmed = line.trim_start();
+        let indent = line.len() - trimmed.len();
+        match &mut section {
+            None => {
+                if indent == 4
+                    && trimmed.contains("@{")
+                    && let Some((name, _)) = trimmed.split_once('=')
+                {
+                    section = Some((name.trim().to_string(), 1));
+                    comment.clear();
+                }
+            }
+            Some((name, depth)) => {
+                if let Some(c) = trimmed.strip_prefix('#') {
+                    comment.push(c.trim().to_string());
+                    continue;
+                }
+                if *depth == 1
+                    && !trimmed.contains("@{")
+                    && let Some((key, value)) = trimmed.split_once('=')
+                    && !key.trim().is_empty()
+                    && key
+                        .trim()
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '_')
+                {
+                    out.push(Key {
+                        section: name.clone(),
+                        key: key.trim().to_string(),
+                        value: value.trim().to_string(),
+                        comment: comment.join(" "),
+                    });
+                }
+                if !trimmed.is_empty() {
+                    comment.clear();
+                }
+                let opens = trimmed.matches("@{").count() as i32;
+                let closes = if trimmed.starts_with('}') { 1 } else { 0 };
+                *depth += opens - closes;
+                if *depth <= 0 {
+                    section = None;
+                }
+            }
+        }
+    }
+    out
+}
+
 fn is_assignment_of(trimmed: &str, key: &str) -> bool {
     trimmed
         .strip_prefix(key)
@@ -116,6 +182,39 @@ mod tests {
         );
         assert!(!set(&mut t, "Nope", "Logo", "'x'"));
         assert!(t.ends_with("}\r\n"));
+    }
+
+    #[test]
+    fn keys_lists_what_set_can_write() {
+        let src = "@{\r\n    Assets = @{\r\n        # Specify filename of the logo.\r\n        Logo = '..\\Assets\\AppIcon.png'\r\n    }\r\n\r\n    UI = @{\r\n        # One.\r\n        # Two.\r\n        DefaultTimeout = 3300\r\n\r\n        Nested = @{\r\n            Inner = 1\r\n        }\r\n        FluentAccentColor = $null\r\n    }\r\n}\r\n";
+        let k = keys(src);
+        let names: Vec<(&str, &str, &str, &str)> = k
+            .iter()
+            .map(|k| {
+                (
+                    k.section.as_str(),
+                    k.key.as_str(),
+                    k.value.as_str(),
+                    k.comment.as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            names,
+            [
+                (
+                    "Assets",
+                    "Logo",
+                    "'..\\Assets\\AppIcon.png'",
+                    "Specify filename of the logo."
+                ),
+                ("UI", "DefaultTimeout", "3300", "One. Two."),
+                ("UI", "FluentAccentColor", "$null", ""),
+            ]
+        );
+        for k in &k {
+            assert!(find(src, &k.section, &k.key).is_some(), "{k:?}");
+        }
     }
 
     #[test]
