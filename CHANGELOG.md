@@ -107,6 +107,26 @@ manifest from an earlier build is refused.
 - A step added or removed in the window no longer moves the whole list to the end of
   `adtwrap.toml` and drops the comments above its entries. A new step goes after the last
   one of its list, and a moved entry moves in the file with its sub-tables.
+- Detection scripts compare versions by their numbers: 24.09 equals 24.9.0.0, and
+  `24.09 (x64)` reads as 24.9.0.0 instead of 24.964. Before, an "equals" or "at most" version
+  rule with fewer parts than the installed version never matched.
+- A registry Integer or file size rule whose value is not a number stops the build, and the
+  script counts it as not installed instead of comparing with 0.
+- An MSI detection rule that checks a different version than the package's is warned about,
+  and a new version made without its installer says that detection still names the old one.
+- `Publish-SCCM.ps1` copies content to a folder per application
+  (`<share>\Vendor\App\<package name>`), so publishing another revision or architecture of the
+  same version no longer mirrors over the content of the one already deployed.
+- The record of a verified PSAppDeployToolkit is kept in the packager's own
+  `%LOCALAPPDATA%\adtwrap\verified-toolkits`, not in the cache, where anyone who could change
+  the toolkit could also change the record. A cached toolkit without such a record is fetched
+  and verified again.
+- The window saves one change at a time, so a slow share cannot write an older version of
+  the package over a newer one, and a build stops when the latest changes could not be saved.
+- Taking over a package's lock while its window refreshes the lock is no longer undone by
+  that refresh.
+- A build refuses links (symbolic links, junctions) in the package's or template's files
+  instead of copying what they point at.
 
 ## [0.3.0] - 2026-10-24
 

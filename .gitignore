@@ -6,3 +6,9 @@
 /apps/*/src-tauri/gen/
 /apps/*/src-tauri/bin/
 /apps/*/src-tauri/pses/
+/tools/manual/sandbox_screens/
+/tools/manual/*.pdf
+/tools/manual/__pycache__/
+/tools/manual/sandbox_screens.new/
+/tools/manual/reference_screens/
+/tools/manual/reference_screens.new/

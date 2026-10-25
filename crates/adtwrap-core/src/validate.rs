@@ -7,7 +7,7 @@ use adtwrap_catalog::validate_action;
 use adtwrap_types::relpath::{plain_name_problem, relative_path_problem};
 use adtwrap_types::{
     ApplicationType, Catalog, DeploymentKind, DetectionRule, Diagnostic, FileCheck, InstallAs,
-    ParamValue, PerUser, Project, UpgradeRule,
+    ParamValue, PerUser, Project, RegistryCheck, UpgradeRule,
 };
 
 /// Parameters whose value names a file the package should carry.
@@ -367,14 +367,39 @@ fn validate_detection(project: &Project, out: &mut Vec<Diagnostic>) {
                 } else if !is_guid(product_code) {
                     out.push(Diagnostic::warning(&at, format!("`{product_code}` is not a product code like {{XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX}}")));
                 }
-                if version.as_deref().is_some_and(|v| !is_version(v)) {
-                    out.push(Diagnostic::warning(
+                match version.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+                    Some(v) if !is_version(v) => out.push(Diagnostic::warning(
                         &at,
                         "the version is not dotted numbers",
-                    ));
+                    )),
+                    // A new version started without its installer keeps the old rule, which
+                    // the old version still passes: the new one would never install.
+                    Some(v)
+                        if is_version(project.app.version.trim())
+                            && four_parts(v) != four_parts(project.app.version.trim()) =>
+                    {
+                        out.push(Diagnostic::warning(
+                            &at,
+                            format!(
+                                "checks for version {v}, but the package is version {}; set the version (and product code) of the new installer",
+                                project.app.version.trim()
+                            ),
+                        ))
+                    }
+                    _ => {}
                 }
             }
-            DetectionRule::Registry { key, .. } => {
+            DetectionRule::Registry {
+                key, check, data, ..
+            } => {
+                if matches!(check, RegistryCheck::Integer(_))
+                    && data.as_deref().unwrap_or("").trim().parse::<i64>().is_err()
+                {
+                    out.push(Diagnostic::error(
+                        &at,
+                        "the value to compare with must be a whole number",
+                    ));
+                }
                 if key.trim().is_empty() {
                     out.push(Diagnostic::warning(&at, "the registry key is empty"));
                 } else if key.contains('<') {
@@ -401,6 +426,16 @@ fn validate_detection(project: &Project, out: &mut Vec<Diagnostic>) {
                     && value.as_deref().is_none_or(|v| v.trim().is_empty())
                 {
                     out.push(Diagnostic::warning(&at, "has nothing to compare with"));
+                } else if matches!(check, FileCheck::SizeMb(_))
+                    && !value
+                        .as_deref()
+                        .and_then(|v| v.trim().parse::<f64>().ok())
+                        .is_some_and(f64::is_finite)
+                {
+                    out.push(Diagnostic::error(
+                        &at,
+                        "the size to compare with must be a number of MB",
+                    ));
                 }
             }
             DetectionRule::Script { script } => {
@@ -424,6 +459,15 @@ pub fn is_guid(s: &str) -> bool {
                 c.is_ascii_hexdigit()
             }
         })
+}
+
+/// A dotted version as four numbers, so 24.09 and 24.9.0.0 compare equal.
+fn four_parts(v: &str) -> [u64; 4] {
+    let mut out = [0; 4];
+    for (slot, part) in out.iter_mut().zip(v.split('.')) {
+        *slot = part.parse().unwrap_or(0);
+    }
+    out
 }
 
 pub fn is_version(s: &str) -> bool {
@@ -456,6 +500,45 @@ mod tests {
             op: VersionOp::GreaterThanOrEqual,
         });
         p
+    }
+
+    #[test]
+    fn detection_that_lags_the_version_or_cannot_compare_is_flagged() {
+        let files = ["7z.msi"];
+        // 24.09.00.0 is 24.09: nothing to say.
+        assert!(run(&project(), &files).is_empty());
+        let mut p = project();
+        p.app.version = "25.01".into();
+        let d = run(&p, &files);
+        assert!(
+            d.iter()
+                .any(|d| !d.is_error() && d.to_string().contains("package is version 25.01")),
+            "{d:?}"
+        );
+
+        let mut p = project();
+        p.detection = vec![
+            DetectionRule::Registry {
+                hive: "HKLM".into(),
+                key: r"SOFTWARE\7-Zip".into(),
+                value: Some("N".into()),
+                check: RegistryCheck::Integer(VersionOp::Equals),
+                data: Some("1.5".into()),
+                wow6432: false,
+            },
+            DetectionRule::File {
+                path: r"%ProgramFiles%\7-Zip".into(),
+                file: "7z.exe".into(),
+                check: FileCheck::SizeMb(VersionOp::GreaterThan),
+                value: Some("big".into()),
+                wow6432: false,
+            },
+        ];
+        let errors: Vec<_> = run(&p, &files)
+            .into_iter()
+            .filter(|d| d.is_error())
+            .collect();
+        assert_eq!(errors.len(), 2, "{errors:?}");
     }
 
     fn run(p: &Project, files: &[&str]) -> Vec<Diagnostic> {

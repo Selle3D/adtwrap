@@ -173,9 +173,11 @@ The first build of a version runs `New-ADTTemplate` from the installed module, o
 `PSAppDeployToolkit_Template_v4.zip` from the GitHub release and checks it against the SHA256
 GitHub publishes. Either way every script and binary in the module folder and the launcher
 must carry a valid Authenticode signature, the toolkit's own files by its publisher (Patch My
-PC, LLC), before the toolkit is cached in `%LOCALAPPDATA%\adtwrap-cache`. The cache records
-the SHA-256 of every file; a build stops when one has changed since, so a shared or tampered
-cache is noticed. Later builds are offline.
+PC, LLC), before the toolkit is cached in `%LOCALAPPDATA%\adtwrap-cache`. The SHA-256 of
+every file is recorded in the packager's own `%LOCALAPPDATA%\adtwrap\verified-toolkits`, not in
+the cache, and a build stops when a file has changed since, so a shared or tampered cache is
+noticed. A cached toolkit with no record of the packager's own (one a colleague fetched into a
+shared cache) is fetched and verified again. Later builds are offline.
 
 ## Layout
 
