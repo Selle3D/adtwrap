@@ -254,6 +254,11 @@ pub fn new_version(
             ));
         }
         changes.push("check inline scripts for the old installer's name".into());
+    } else {
+        changes.push(format!(
+            "detection and the steps still name the {} installer; import the new installer or update them, or the old version will count as installed",
+            previous.version
+        ));
     }
     update_index(company, &next);
     Ok((next.project(), changes))

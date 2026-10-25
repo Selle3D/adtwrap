@@ -11,12 +11,17 @@ use adtwrap_types::{DetectionRule, FileCheck, Project, RegistryCheck, VersionOp}
 use crate::ps::{BOM, comment, quote};
 use crate::tagged::{Builder, Tagged};
 
+/// The first dotted number in the text, always as four parts: `24.09 (x64)` is 24.9.0.0, not
+/// 24.964, and 24.9 equals 24.9.0.0 (a `[version]` with fewer parts would not).
 const HELPERS: &str = r#"function ConvertTo-DetectVersion([string]$Value)
 {
-    if ([string]::IsNullOrWhiteSpace($Value)) { return $null }
-    $clean = ($Value -replace '[^0-9.]', '').Trim('.')
-    if ($clean -notmatch '\.') { $clean = "$clean.0" }
-    try { [version]$clean } catch { $null }
+    if ($Value -notmatch '\d+(\.\d+){0,3}') { return $null }
+    try
+    {
+        $p = [int[]]($Matches[0].Split('.') + @(0, 0, 0))[0..3]
+        [version]::new($p[0], $p[1], $p[2], $p[3])
+    }
+    catch { $null }
 }
 "#;
 
@@ -217,11 +222,14 @@ fn rule_body(rule: &DetectionRule) -> Vec<(String, Parts)> {
                 }
                 RegistryCheck::Integer(op) => {
                     out.push(read);
-                    out.push(ret(format!(
-                        "return $null -ne $value -and [long]$value {} {}",
-                        op.powershell(),
-                        data.parse::<i64>().unwrap_or(0)
-                    )));
+                    out.push(ret(match data.trim().parse::<i64>() {
+                        Ok(n) => format!(
+                            "return $null -ne $value -and [long]$value {} {n}",
+                            op.powershell()
+                        ),
+                        // Comparing with 0 instead would count almost anything as installed.
+                        Err(_) => NOT_A_NUMBER.into(),
+                    }));
                 }
             }
             out
@@ -259,11 +267,13 @@ fn rule_body(rule: &DetectionRule) -> Vec<(String, Parts)> {
                     "return $null -ne $item -and {}",
                     version_compare("$item.VersionInfo.FileVersionRaw", *op, v)
                 ),
-                FileCheck::SizeMb(op) => format!(
-                    "return $null -ne $item -and ($item.Length / 1MB) {} {}",
-                    op.powershell(),
-                    v.parse::<f64>().unwrap_or(0.0)
-                ),
+                FileCheck::SizeMb(op) => match number(v) {
+                    Some(mb) => format!(
+                        "return $null -ne $item -and ($item.Length / 1MB) {} {mb}",
+                        op.powershell()
+                    ),
+                    None => NOT_A_NUMBER.into(),
+                },
                 FileCheck::Modified(op) => format!(
                     "return $null -ne $item -and $item.LastWriteTime.Date {} [datetime]{}",
                     op.powershell(),
@@ -290,6 +300,14 @@ fn rule_body(rule: &DetectionRule) -> Vec<(String, Parts)> {
             out
         }
     }
+}
+
+/// What a numeric check with no number to compare with returns: not installed.
+const NOT_A_NUMBER: &str = "return $false  # the value to compare with is not a number";
+
+/// A finite decimal number, as PowerShell reads it.
+pub fn number(s: &str) -> Option<f64> {
+    s.trim().parse::<f64>().ok().filter(|f| f.is_finite())
 }
 
 /// `SOFTWARE\Vendor` → `SOFTWARE\WOW6432Node\Vendor`.
@@ -663,6 +681,63 @@ mod tests {
             out.status.code().unwrap(),
             String::from_utf8_lossy(&out.stdout).trim().to_string(),
         )
+    }
+
+    #[test]
+    fn versions_compare_by_their_numbers() {
+        if !cfg!(windows) {
+            return;
+        }
+        let cases = [
+            ("24.9.0.0", "-eq", "24.09", true),
+            ("24.9.0.0", "-le", "24.09", true),
+            ("1.2.3", "-eq", "1.2.3.0", true),
+            ("24.09 (x64)", "-lt", "24.10", true),
+            ("1.2.3 beta 4", "-eq", "1.2.3", true),
+            ("", "-ge", "1.0", false),
+            ("99999999999.1", "-ge", "1.0", false),
+        ];
+        let mut script = format!("{BOM}{}", HELPERS.replace('\n', "\r\n"));
+        for (left, op, right, _) in cases {
+            script.push_str(&format!(
+                "[string]((ConvertTo-DetectVersion {}) {op} (ConvertTo-DetectVersion {}))\r\n",
+                quote(left),
+                quote(right)
+            ));
+        }
+        let (code, out) = run(&script);
+        assert_eq!(code, 0);
+        let got: Vec<&str> = out.lines().map(str::trim).collect();
+        let want: Vec<&str> = cases
+            .iter()
+            .map(|c| if c.3 { "True" } else { "False" })
+            .collect();
+        assert_eq!(got, want);
+    }
+
+    #[test]
+    fn a_value_that_is_not_a_number_never_matches() {
+        let mut p = Project::new(App::new("V", "A", "1"));
+        p.detection = vec![
+            DetectionRule::Registry {
+                hive: "HKLM".into(),
+                key: r"SOFTWARE\V".into(),
+                value: Some("N".into()),
+                check: RegistryCheck::Integer(VersionOp::GreaterThanOrEqual),
+                data: Some("1.5".into()),
+                wow6432: false,
+            },
+            DetectionRule::File {
+                path: r"%ProgramFiles%\V".into(),
+                file: "a.exe".into(),
+                check: FileCheck::SizeMb(VersionOp::GreaterThan),
+                value: Some("NaN".into()),
+                wow6432: false,
+            },
+        ];
+        let s = render(&p, "t");
+        assert_eq!(s.matches(NOT_A_NUMBER).count(), 2, "{s}");
+        assert!(!s.contains("[long]$value"));
     }
 
     #[test]

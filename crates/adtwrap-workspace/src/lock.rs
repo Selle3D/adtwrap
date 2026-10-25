@@ -76,7 +76,7 @@ pub fn read(project_dir: &Path) -> Option<LockInfo> {
 fn read_checked(project_dir: &Path) -> Result<Option<LockInfo>> {
     let p = path(project_dir);
     for attempt in 0..2 {
-        let text = match std::fs::read_to_string(&p) {
+        let text = match busy_retry(|| std::fs::read_to_string(&p)) {
             Ok(t) => t,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(io(&p)(e)),
@@ -91,10 +91,57 @@ fn read_checked(project_dir: &Path) -> Result<Option<LockInfo>> {
     Ok(None)
 }
 
+/// Runs `f` again while another process has the lock file open for an update, for up to
+/// about a second.
+fn busy_retry<T>(mut f: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
+    // ERROR_SHARING_VIOLATION and ERROR_LOCK_VIOLATION.
+    let busy = |e: &std::io::Error| matches!(e.raw_os_error(), Some(32 | 33));
+    for _ in 0..40 {
+        match f() {
+            Err(e) if busy(&e) => std::thread::sleep(Duration::from_millis(25)),
+            other => return other,
+        }
+    }
+    f()
+}
+
+/// The lock file opened so that nobody else can open it until it is closed: reading it,
+/// deciding and writing it back is one step, and a takeover in another window cannot land
+/// between the read and the write and be overwritten. Shares honour this too.
+fn open_exclusive(p: &Path, create: bool) -> std::io::Result<std::fs::File> {
+    busy_retry(|| {
+        let mut o = std::fs::OpenOptions::new();
+        o.read(true).write(true).create(create);
+        #[cfg(windows)]
+        std::os::windows::fs::OpenOptionsExt::share_mode(&mut o, 0);
+        o.open(p)
+    })
+}
+
+fn read_open(f: &mut std::fs::File) -> std::io::Result<Option<LockInfo>> {
+    use std::io::Read;
+    let mut text = String::new();
+    f.read_to_string(&mut text)?;
+    Ok(serde_json::from_str(&text).ok())
+}
+
+fn write_open(f: &mut std::fs::File, info: &LockInfo) -> std::io::Result<()> {
+    use std::io::{Seek, Write};
+    f.set_len(0)?;
+    f.seek(std::io::SeekFrom::Start(0))?;
+    f.write_all(
+        serde_json::to_string_pretty(info)
+            .expect("lock serialises")
+            .as_bytes(),
+    )
+}
+
 /// Takes the lock for `me`. Fails with [`Error::Locked`] when someone else holds a lock
 /// that is not stale; the caller decides whether to [`take_over`] or open read-only.
 pub fn acquire(project_dir: &Path, me: &LockInfo) -> Result<()> {
-    if let Some(held) = read(project_dir) {
+    let p = path(project_dir);
+    let mut f = open_exclusive(&p, true).map_err(io(&p))?;
+    if let Some(held) = read_open(&mut f).map_err(io(&p))? {
         // The packager's own lock, from another window or a crash: that window finds
         // out on its next write.
         let mine = held.same_packager(me);
@@ -107,16 +154,13 @@ pub fn acquire(project_dir: &Path, me: &LockInfo) -> Result<()> {
             });
         }
     }
-    take_over(project_dir, me)
+    write_open(&mut f, me).map_err(io(&p))
 }
 
 pub fn take_over(project_dir: &Path, me: &LockInfo) -> Result<()> {
     let p = path(project_dir);
-    std::fs::write(
-        &p,
-        serde_json::to_string_pretty(me).expect("lock serialises"),
-    )
-    .map_err(io(&p))
+    let mut f = open_exclusive(&p, true).map_err(io(&p))?;
+    write_open(&mut f, me).map_err(io(&p))
 }
 
 /// Checks that `me` still holds the lock: nobody took it over and it was not removed.
@@ -132,9 +176,21 @@ pub fn verify(project_dir: &Path, me: &LockInfo) -> Result<LockInfo> {
 /// [`verify`], then moves the stale check on to `me.since_epoch`, so a package that
 /// stays open is never taken for abandoned. `since` keeps the time it was opened.
 pub fn refresh(project_dir: &Path, me: &LockInfo) -> Result<()> {
-    let mut held = verify(project_dir, me)?;
-    held.since_epoch = me.since_epoch;
-    take_over(project_dir, &held)
+    let p = path(project_dir);
+    let mut f = match open_exclusive(&p, false) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Err(Error::LockLost(None));
+        }
+        Err(e) => return Err(io(&p)(e)),
+    };
+    match read_open(&mut f).map_err(io(&p))? {
+        Some(mut held) if held.is(me) => {
+            held.since_epoch = me.since_epoch;
+            write_open(&mut f, &held).map_err(io(&p))
+        }
+        held => Err(Error::LockLost(held.map(Box::new))),
+    }
 }
 
 /// Releases the lock if it is ours; someone who took it over keeps it, and so does
@@ -189,6 +245,34 @@ mod tests {
             since_epoch: at,
             token: format!("{user}@{machine}").to_lowercase(),
         }
+    }
+
+    /// A takeover that comes while another window is refreshing waits for it and lands
+    /// after it, instead of being written over by it.
+    #[test]
+    fn a_takeover_during_a_refresh_is_not_lost() {
+        if !cfg!(windows) {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let a = who("A. Selle", "PKG-01", 1000);
+        let b = who("J. Berg", "PKG-02", 2000);
+        acquire(dir.path(), &a).unwrap();
+        let p = path(dir.path());
+        let mut held = open_exclusive(&p, false).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (d, b2) = (dir.path().to_path_buf(), b.clone());
+        let t = std::thread::spawn(move || {
+            tx.send(()).unwrap();
+            take_over(&d, &b2).unwrap();
+        });
+        rx.recv().unwrap();
+        std::thread::sleep(Duration::from_millis(150));
+        // A's refresh finishes its write while B waits.
+        write_open(&mut held, &a).unwrap();
+        drop(held);
+        t.join().unwrap();
+        assert_eq!(read(dir.path()), Some(b));
     }
 
     #[test]

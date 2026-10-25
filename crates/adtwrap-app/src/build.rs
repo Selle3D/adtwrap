@@ -438,11 +438,24 @@ fn copy_filtered(from: &Path, to: &Path, skip: impl Fn(&Path) -> bool) -> Result
             .expect("under the walk root");
         let dest = to.join(rel);
         let name = entry.file_name().to_string_lossy();
+        refuse_link(&entry)?;
         if entry.file_type().is_dir() {
             std::fs::create_dir_all(&dest).map_err(io(&dest))?;
         } else if !BOOKKEEPING.contains(&name.as_ref()) && !is_housekeeping(entry.path()) {
             std::fs::copy(entry.path(), &dest).map_err(io(entry.path()))?;
         }
+    }
+    Ok(())
+}
+
+/// A link (symbolic link or junction) in a folder a release is made from. Copying would
+/// follow it and ship whatever it points at, wherever that is, to every client.
+fn refuse_link(entry: &walkdir::DirEntry) -> Result<()> {
+    if entry.path_is_symlink() {
+        return Err(Error::Other(format!(
+            "{} is a link; a release takes only files and folders that are really there. Replace it with the file itself.",
+            entry.path().display()
+        )));
     }
     Ok(())
 }
@@ -475,6 +488,7 @@ fn overlay_template(name: &str, dir: &Path, toolkit: &Toolkit, release: &Path) -
         .map_err(|e| Error::Other(e.to_string()))?;
     let mut replaced = Vec::new();
     for entry in &files {
+        refuse_link(entry)?;
         let rel = entry.path().strip_prefix(dir).expect("under the walk root");
         if entry.file_type().is_dir() || !is_verified_toolkit_file(rel) {
             continue;
@@ -947,6 +961,33 @@ mod tests {
             files: Default::default(),
         };
         (tmp, toolkit, release, template)
+    }
+
+    /// A junction in SupportFiles pointing outside the package is refused, not followed.
+    #[test]
+    fn links_are_not_copied_into_a_release() {
+        if !cfg!(windows) {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let outside = tmp.path().join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("secret.txt"), "x").unwrap();
+        let support = tmp.path().join("SupportFiles");
+        std::fs::create_dir_all(&support).unwrap();
+        std::fs::write(support.join("ok.txt"), "x").unwrap();
+        let made = std::process::Command::new("cmd.exe")
+            .arg("/c")
+            .arg("mklink")
+            .arg("/J")
+            .arg(support.join("linked"))
+            .arg(&outside)
+            .output()
+            .unwrap();
+        assert!(made.status.success());
+        let e = copy_tree(&support, &tmp.path().join("Release")).unwrap_err();
+        assert!(e.to_string().contains("is a link"), "{e}");
+        assert!(!tmp.path().join(r"Release\linked\secret.txt").exists());
     }
 
     #[test]

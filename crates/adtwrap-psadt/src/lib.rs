@@ -5,7 +5,11 @@
 //! writes, which is also the content of the release's `PSAppDeployToolkit_Template_v4.zip`.
 //! A cached toolkit needs no network and no PowerShell on later builds, but it is checked
 //! against the SHA-256 of every file recorded when it was verified, so a cache someone
-//! changed since (the folder may be shared) stops the build.
+//! changed since (the folder may be shared) stops the build. That record is the packager's
+//! own, under `%LOCALAPPDATA%\adtwrap\verified-toolkits`, never in the cache: whoever can
+//! change the cache could change a record kept beside it. A cached toolkit the packager has
+//! no record of (one a colleague fetched, or one from before records) is fetched and
+//! verified again.
 //!
 //! Every toolkit is checked before it is cached: every script and binary in the module
 //! folder and the launcher must carry a valid Authenticode signature, the toolkit's own
@@ -105,15 +109,35 @@ fn version_dir(cache: &Path, version: &str) -> PathBuf {
     cache.join("psadt").join(version)
 }
 
+/// Where the packager's records of verified toolkits are kept: per user, whatever cache
+/// folder the settings name.
+pub fn records_dir() -> PathBuf {
+    std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+        .join("adtwrap")
+        .join("verified-toolkits")
+}
+
 /// The toolkit for `version`, acquiring and caching it when needed.
 pub fn acquire(version: &str, source: Source, cache: &Path, now: &str) -> Result<Toolkit> {
-    if let Some(t) = checked_cache(cache, version)? {
+    acquire_with(version, source, cache, &records_dir(), now)
+}
+
+fn acquire_with(
+    version: &str,
+    source: Source,
+    cache: &Path,
+    records: &Path,
+    now: &str,
+) -> Result<Toolkit> {
+    if let Some(t) = checked_cache(cache, records, version)? {
         return Ok(t);
     }
     let local = || -> Result<Toolkit> {
         let psd1 =
             find_local_module(version).ok_or_else(|| Error::NoLocalModule(version.into()))?;
-        install(cache, version, now, "local module", None, |tmp| {
+        install(cache, records, version, now, "local module", None, |tmp| {
             from_local_module(&psd1, tmp)
         })
     };
@@ -121,6 +145,7 @@ pub fn acquire(version: &str, source: Source, cache: &Path, now: &str) -> Result
         let (url, digest) = release_asset(version)?;
         install(
             cache,
+            records,
             version,
             now,
             "GitHub release",
@@ -152,26 +177,53 @@ pub fn cached(cache: &Path, version: &str) -> Option<Toolkit> {
     })
 }
 
-/// The cached toolkit for `version`, checked against the hashes recorded when it was
-/// verified. One cached before hashes were recorded is verified now and given them. An error
-/// names what changed: the folder has to go before the toolkit is fetched again.
-fn checked_cache(cache: &Path, version: &str) -> Result<Option<Toolkit>> {
-    let Some(mut t) = cached(cache, version) else {
+/// The packager's record of a verified toolkit folder: the SHA-256 of each of its files.
+#[derive(Serialize, Deserialize)]
+struct Record {
+    dir: String,
+    files: BTreeMap<String, String>,
+}
+
+/// The record file for `dir`, named by a hash of its canonical path.
+fn record_path(records: &Path, dir: &Path) -> PathBuf {
+    let canonical = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let key = canonical.display().to_string().to_lowercase();
+    records.join(format!("{}.json", hex(&Sha256::digest(key.as_bytes()))))
+}
+
+fn read_record(records: &Path, dir: &Path) -> Option<BTreeMap<String, String>> {
+    let text = std::fs::read_to_string(record_path(records, dir)).ok()?;
+    let r: Record = serde_json::from_str(&text).ok()?;
+    Some(r.files).filter(|f| !f.is_empty())
+}
+
+fn write_record(records: &Path, dir: &Path, files: &BTreeMap<String, String>) -> Result<()> {
+    std::fs::create_dir_all(records).map_err(io(records.display()))?;
+    let path = record_path(records, dir);
+    let record = Record {
+        dir: dir.display().to_string(),
+        files: files.clone(),
+    };
+    let text = serde_json::to_string_pretty(&record).expect("serialises");
+    std::fs::write(&path, text).map_err(io(path.display()))
+}
+
+/// The cached toolkit for `version`, checked against the packager's record of the hashes
+/// taken when it was verified. Without a record it is not used: it is fetched and verified
+/// again. An error names what changed: the folder has to go before the toolkit is fetched
+/// again.
+fn checked_cache(cache: &Path, records: &Path, version: &str) -> Result<Option<Toolkit>> {
+    let Some(t) = cached(cache, version) else {
+        return Ok(None);
+    };
+    let Some(recorded) = read_record(records, &t.dir) else {
         return Ok(None);
     };
     let now = hash_tree(&t.dir)?;
-    if t.files.is_empty() {
-        t.signer = verify_toolkit(&t.dir)?;
-        t.files = now;
-        let marker = serde_json::to_string_pretty(&t).expect("serialises");
-        std::fs::write(t.dir.join(MARKER), marker).map_err(io("toolkit marker"))?;
-        return Ok(Some(t));
-    }
-    let mut changed: Vec<&str> = t
-        .files
+    let mut changed: Vec<&str> = recorded
         .keys()
         .chain(now.keys())
-        .filter(|k| t.files.get(*k) != now.get(*k))
+        .filter(|k| recorded.get(*k) != now.get(*k))
         .map(String::as_str)
         .collect();
     changed.sort_unstable();
@@ -311,6 +363,7 @@ fn find_local_module(version: &str) -> Option<PathBuf> {
 /// into place, so a half-written toolkit is never mistaken for a cached one.
 fn install(
     cache: &Path,
+    records: &Path,
     version: &str,
     now: &str,
     source: &str,
@@ -339,6 +392,7 @@ fn install(
         std::fs::write(tmp.join(MARKER), marker).map_err(io("toolkit marker"))?;
         let _ = std::fs::remove_dir_all(&target);
         std::fs::rename(&tmp, &target).map_err(io(target.display()))?;
+        write_record(records, &target, &toolkit.files)?;
         Ok(toolkit)
     })();
     if result.is_err() {
@@ -636,7 +690,17 @@ mod tests {
             return;
         }
         let cache = tempfile::tempdir().unwrap();
-        let t = acquire("4.1.8", Source::LocalModule, cache.path(), "2026-10-17").unwrap();
+        let records = tempfile::tempdir().unwrap();
+        let acquire = |cache: &Path| {
+            acquire_with(
+                "4.1.8",
+                Source::LocalModule,
+                cache,
+                records.path(),
+                "2026-10-17",
+            )
+        };
+        let t = acquire(cache.path()).unwrap();
         assert_eq!(t.source, "local module");
         assert!(t.script_template().is_file());
         assert!(
@@ -653,34 +717,61 @@ mod tests {
         assert!(t.files.len() > 100, "{}", t.files.len());
 
         // Unchanged: the cache is used. Changed: the build stops and names the file.
-        assert!(checked_cache(cache.path(), "4.1.8").unwrap().is_some());
+        assert!(
+            checked_cache(cache.path(), records.path(), "4.1.8")
+                .unwrap()
+                .is_some()
+        );
         let config = t.dir.join("Config").join("config.psd1");
         let mut text = std::fs::read_to_string(&config).unwrap();
         text.push_str("\n# changed\n");
-        std::fs::write(&config, text).unwrap();
-        let e = acquire("4.1.8", Source::LocalModule, cache.path(), "2026-10-17").unwrap_err();
+        std::fs::write(&config, &text).unwrap();
+        let e = acquire(cache.path()).unwrap_err();
         assert!(e.to_string().contains("Config/config.psd1"), "{e}");
+
+        // Hashes rewritten beside the change, in the cache's own marker, change nothing:
+        // the record is the packager's.
+        let mut marker: Toolkit =
+            serde_json::from_str(&std::fs::read_to_string(t.dir.join(MARKER)).unwrap()).unwrap();
+        marker.files = hash_tree(&t.dir).unwrap();
+        std::fs::write(t.dir.join(MARKER), serde_json::to_string(&marker).unwrap()).unwrap();
+        assert!(acquire(cache.path()).is_err());
     }
 
     #[test]
-    fn a_cache_from_before_hashes_gets_them() {
+    fn a_cache_without_the_packagers_record_is_not_trusted() {
         let cache = tempfile::tempdir().unwrap();
+        let records = tempfile::tempdir().unwrap();
         let dir = version_dir(cache.path(), "9.9.9");
         std::fs::create_dir_all(dir.join(MODULE)).unwrap();
         std::fs::write(dir.join("Invoke-AppDeployToolkit.ps1"), "x").unwrap();
         std::fs::write(dir.join(MODULE).join(format!("{MODULE}.psd1")), "@{}").unwrap();
-        std::fs::write(
-            dir.join(MARKER),
+        let mut t: Toolkit = serde_json::from_str(
             r#"{"version":"9.9.9","source":"local module","signer":null,"sha256":null,"acquired":"2026-10-01"}"#,
         )
         .unwrap();
-        // Unsigned files: on Windows the late verification refuses them.
-        let r = checked_cache(cache.path(), "9.9.9");
-        if cfg!(windows) {
-            assert!(matches!(r, Err(Error::Verify(_))), "{r:?}");
-        } else {
-            assert_eq!(r.unwrap().unwrap().files.len(), 2);
-        }
+        // A marker that lists the files as they are, as anyone who changed them could write.
+        t.files = hash_tree(&dir).unwrap();
+        std::fs::write(dir.join(MARKER), serde_json::to_string(&t).unwrap()).unwrap();
+        assert!(cached(cache.path(), "9.9.9").is_some());
+        assert!(
+            checked_cache(cache.path(), records.path(), "9.9.9")
+                .unwrap()
+                .is_none()
+        );
+
+        // With the packager's record of those files, it is used; changed after, it stops.
+        write_record(records.path(), &dir, &t.files).unwrap();
+        assert!(
+            checked_cache(cache.path(), records.path(), "9.9.9")
+                .unwrap()
+                .is_some()
+        );
+        std::fs::write(dir.join("Invoke-AppDeployToolkit.ps1"), "changed").unwrap();
+        assert!(matches!(
+            checked_cache(cache.path(), records.path(), "9.9.9"),
+            Err(Error::Verify(_))
+        ));
     }
 
     /// Network test: `ADTWRAP_TEST_DOWNLOAD=1 cargo test -p adtwrap-psadt download`.
@@ -690,7 +781,15 @@ mod tests {
             return;
         }
         let cache = tempfile::tempdir().unwrap();
-        let t = acquire("4.1.8", Source::Download, cache.path(), "2026-10-17").unwrap();
+        let records = tempfile::tempdir().unwrap();
+        let t = acquire_with(
+            "4.1.8",
+            Source::Download,
+            cache.path(),
+            records.path(),
+            "2026-10-17",
+        )
+        .unwrap();
         assert_eq!(t.source, "GitHub release");
         assert_eq!(
             t.sha256.as_deref(),

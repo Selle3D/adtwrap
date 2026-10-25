@@ -398,6 +398,8 @@ pub struct Ctx {
     /// the keys no longer say everything, or still name the rows by their old index.
     pending_unkeyed: StoredValue<bool>,
     generation: StoredValue<u64>,
+    /// A save of the project is on its way to disk; the next one waits for it.
+    saving: StoredValue<bool>,
     notes_gen: StoredValue<u64>,
     /// NOTES.md text waiting to be saved, with the package it belongs to.
     notes_pending: StoredValue<Option<(String, String)>>,
@@ -467,6 +469,7 @@ impl Ctx {
             pending_keys: StoredValue::new(Vec::new()),
             pending_unkeyed: StoredValue::new(false),
             generation: StoredValue::new(0),
+            saving: StoredValue::new(false),
             notes_gen: StoredValue::new(0),
             notes_pending: StoredValue::new(None),
             toast_gen: StoredValue::new(0),
@@ -867,6 +870,12 @@ impl Ctx {
     /// Saves the project (when editable) and refreshes the preview, marking what the
     /// edits since the last save changed.
     pub async fn save_now(self) {
+        // One save at a time, so the file is written in the order of the edits: on a slow
+        // share an earlier save that finished last would put older content back. The
+        // project is read after the wait, so the save that waited writes the latest.
+        while self.saving.get_value() {
+            pause(25).await;
+        }
         let (Some(dir), Some(project)) = (self.project_dir(), self.project.get_untracked()) else {
             return;
         };
@@ -879,12 +888,14 @@ impl Ctx {
             keys.clear();
         }
         if !self.read_only() {
-            match api::call::<Project>(
+            self.saving.set_value(true);
+            let saved = api::call::<Project>(
                 "save_project",
                 json!({ "project_dir": dir, "project": project }),
             )
-            .await
-            {
+            .await;
+            self.saving.set_value(false);
+            match saved {
                 Ok(_) => self.save.set(Save::Saved),
                 Err(e) => self.save.set(Save::Failed(e)),
             }
@@ -1342,6 +1353,17 @@ impl Ctx {
         self.build_result.set(None);
         // Whatever is still waiting to be saved goes first.
         self.save_now().await;
+        // A build reads the project from disk: after a failed save it would build an older
+        // one than the window shows.
+        if let Save::Failed(why) = self.save.get_untracked() {
+            self.build_timer.stop();
+            self.build_result.set(Some(Err(format!(
+                "Not built: the latest changes could not be saved ({why})."
+            ))));
+            self.building.set(false);
+            self.note("Not built: the latest changes could not be saved".to_string());
+            return false;
+        }
         let snapshot = self.project.get_untracked();
         let note = self.build_note.get_untracked();
         let r =
@@ -1659,6 +1681,16 @@ fn focus_field(location: &str) {
 }
 
 /// Adds `p` to a history, dropping the oldest beyond [`HISTORY`].
+/// Waits `ms` milliseconds without blocking the window.
+async fn pause(ms: i32) {
+    let wait = js_sys::Promise::new(&mut |resolve, _| {
+        if let Some(w) = web_sys::window() {
+            let _ = w.set_timeout_with_callback_and_timeout_and_arguments_0(&resolve, ms);
+        }
+    });
+    let _ = wasm_bindgen_futures::JsFuture::from(wait).await;
+}
+
 fn push_bounded(list: &mut Vec<Project>, p: Project) {
     list.push(p);
     if list.len() > HISTORY {

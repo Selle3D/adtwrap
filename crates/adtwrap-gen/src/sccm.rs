@@ -98,7 +98,9 @@ if (-not $SiteCode -or -not $ContentShare) {{
 }}
 $source = $Content
 $detection = $Detection
-$content = Join-Path $ContentShare ({vendor} + '\' + {app} + '\' + {version})
+# A folder per application: another revision, architecture or language of the same version
+# is another application, and mirroring into its folder would change what it distributes.
+$content = Join-Path $ContentShare ({vendor} + '\' + {app} + '\' + $ApplicationName)
 
 if (-not $env:SMS_ADMIN_UI_PATH) {{ throw 'The Configuration Manager console is not installed on this machine.' }}
 Import-Module (Join-Path (Split-Path -Parent $env:SMS_ADMIN_UI_PATH) 'ConfigurationManager.psd1')
@@ -213,6 +215,10 @@ mod tests {
             r"[string]$Detection = (Join-Path $Release ('Detection\' + 'Detect-7-Zip.ps1'))"
         ));
         assert!(s.contains("$source = $Content\r\n$detection = $Detection\r\n"));
+        // Rev 02 must not mirror over rev 01's content: the folder is the application's.
+        assert!(s.contains(
+            r"$content = Join-Path $ContentShare ('Igor Pavlov' + '\' + '7-Zip' + '\' + $ApplicationName)"
+        ));
         // An application that exists already is refused before its content is touched.
         assert!(s.find("Get-CMApplication").unwrap() < s.find("robocopy.exe").unwrap());
         assert!(s.starts_with('\u{feff}'));
