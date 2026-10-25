@@ -20,7 +20,7 @@ use crate::{Env, Error, Log, Result, io};
 pub(crate) const REPORT_INFO: &str = ".adtwrap-report.json";
 
 const BOOKKEEPING: &[&str] = &[
-    "template.toml",
+    adtwrap_types::TEMPLATE_FILE,
     "README-TEMPLATE.md",
     ".adtwrap-toolkit.json",
     "Add Setup Files Here.txt",
@@ -467,8 +467,10 @@ pub(crate) fn is_verified_toolkit_file(rel: &Path) -> bool {
 /// are never taken from the template: a template may carry them (a copy of a whole
 /// `New-ADTTemplate` folder does), but only byte for byte as verified, else the build stops.
 fn overlay_template(name: &str, dir: &Path, toolkit: &Toolkit, release: &Path) -> Result<()> {
+    // The template's own branding images are written by `config_values`, not laid over.
     let files: Vec<walkdir::DirEntry> = walkdir::WalkDir::new(dir)
         .into_iter()
+        .filter_entry(|e| !(e.depth() == 1 && e.file_name() == adtwrap_types::BRANDING_DIR))
         .collect::<std::result::Result<_, _>>()
         .map_err(|e| Error::Other(e.to_string()))?;
     let mut replaced = Vec::new();
@@ -646,36 +648,55 @@ pub(crate) fn config_values(
         });
     };
 
-    if let Some(name) = &company.config.company_name {
+    // Branding: the package's template's, else what `company.toml` still has from before
+    // templates carried it.
+    let template = company
+        .template_name(project.template.as_deref())
+        .and_then(|n| company.template(&n).ok());
+    let tb = template.as_ref().map(|t| &t.settings.branding);
+    let b = &company.config.branding;
+    let pick = |t: Option<&String>, c: Option<&String>| -> Option<(String, &'static str)> {
+        t.map(|v| (v.clone(), "template"))
+            .or_else(|| c.map(|v| (v.clone(), "company")))
+    };
+
+    if let Some((name, origin)) = pick(
+        tb.and_then(|b| b.company_name.as_ref()),
+        company.config.company_name.as_ref(),
+    ) {
         push(
             "Toolkit",
             "CompanyName",
             psd1::literal(&ParamValue::from(name.as_str())),
-            "company",
+            origin,
             None,
             None,
         );
     }
-    if let Some(accent) = &company.config.branding.accent_color {
+    if let Some((accent, origin)) = pick(
+        tb.and_then(|b| b.accent_color.as_ref()),
+        b.accent_color.as_ref(),
+    ) {
         let hex = accent.trim_start_matches('#');
         if hex.len() == 6 && hex.chars().all(|c| c.is_ascii_hexdigit()) {
             push(
                 "UI",
                 "FluentAccentColor",
                 format!("0xFF{}", hex.to_ascii_uppercase()),
-                "company",
+                origin,
                 None,
                 None,
             );
         } else {
             diags.push(Diagnostic::warning(
-                "company.branding.accent_color",
+                format!("{origin}.branding.accent_color"),
                 format!("`{accent}` is not a colour like #0B5CAD"),
             ));
         }
     }
 
-    // Branding images: the company's, else the application's own icon for the logo.
+    // Branding images: the template's or company's, else the application's own icon for
+    // the logo. A path outside its folder is never looked at.
     let mut image = |key: &str, src: Option<PathBuf>, origin: &'static str, from_app: bool| {
         let Some(src) = src.filter(|p| p.is_file()) else {
             return;
@@ -694,17 +715,22 @@ pub(crate) fn config_values(
             Some((src, name)),
         );
     };
-    let b = &company.config.branding;
+    let resolve = |picked: Option<(String, &'static str)>| -> (Option<PathBuf>, &'static str) {
+        match picked {
+            Some((rel, "template")) => (template.as_ref().and_then(|t| t.asset(&rel)), "template"),
+            Some((rel, origin)) => (company.asset(&rel), origin),
+            None => (None, "company"),
+        }
+    };
     let app_icon = project
         .app
         .icon
         .as_deref()
         .and_then(|i| adtwrap_core::join_inside(project_root, i));
-    let logo = b
-        .icon
-        .as_ref()
-        .and_then(|i| company.asset(i))
-        .filter(|p| p.is_file());
+    let icon_pick = pick(tb.and_then(|b| b.icon.as_ref()), b.icon.as_ref());
+    let icon_set = icon_pick.is_some();
+    let (logo, logo_origin) = resolve(icon_pick);
+    let logo = logo.filter(|p| p.is_file());
     let from_app = logo.is_none();
     image(
         "Logo",
@@ -712,16 +738,16 @@ pub(crate) fn config_values(
         if from_app {
             "application icon"
         } else {
-            "company"
+            logo_origin
         },
         from_app,
     );
-    let dark = b
-        .icon_dark
-        .as_ref()
-        .and_then(|i| company.asset(i))
-        .filter(|p| p.is_file());
-    let dark_from_app = dark.is_none() && b.icon.is_none();
+    let (dark, dark_origin) = resolve(pick(
+        tb.and_then(|b| b.icon_dark.as_ref()),
+        b.icon_dark.as_ref(),
+    ));
+    let dark = dark.filter(|p| p.is_file());
+    let dark_from_app = dark.is_none() && !icon_set;
     image(
         "LogoDark",
         dark.or_else(|| {
@@ -731,15 +757,12 @@ pub(crate) fn config_values(
                 None
             }
         }),
-        "company",
+        dark_origin,
         dark_from_app,
     );
-    image(
-        "Banner",
-        b.banner.as_ref().and_then(|i| company.asset(i)),
-        "company",
-        false,
-    );
+    let (banner, banner_origin) =
+        resolve(pick(tb.and_then(|b| b.banner.as_ref()), b.banner.as_ref()));
+    image("Banner", banner, banner_origin, false);
 
     for (origin, table) in [
         ("company", &company.config.config),
@@ -1129,6 +1152,39 @@ mod tests {
         );
         assert!(of("config.Toolkit.NoSuchKey").is_empty());
         assert_eq!(fields.len(), 4);
+    }
+
+    #[test]
+    fn the_templates_branding_wins_over_the_companys() {
+        let (_tmp, company, mut project, project_root) = branded();
+        let mut t = adtwrap_types::TemplateSettings::default();
+        t.branding.company_name = Some("Fabrikam".into());
+        t.branding.accent_color = Some("#112233".into());
+        t.branding.banner = Some(r"branding\wide.png".into());
+        // Outside the template folder: never looked at.
+        t.branding.icon = Some(r"..\..\logo.png".into());
+        let made = company.create_template("fabrikam", None, &t).unwrap();
+        write(&made.dir.join(r"branding\wide.png"), "wide");
+        project.template = Some("fabrikam".into());
+
+        let mut diags = Vec::new();
+        let values = config_values(&company, &project, &project_root, &mut diags);
+        let of = |key: &str| {
+            values
+                .iter()
+                .rfind(|v| v.key == key)
+                .map(|v| (v.literal.as_str(), v.origin))
+        };
+        assert_eq!(of("CompanyName"), Some(("'Fabrikam'", "template")));
+        assert_eq!(of("FluentAccentColor"), Some(("0xFF112233", "template")));
+        assert_eq!(of("Banner"), Some(("'..\\Assets\\wide.png'", "template")));
+        // The logo falls back to the application's icon.
+        assert_eq!(
+            of("Logo"),
+            Some(("'..\\Assets\\AppIcon.png'", "application icon"))
+        );
+        // The package's own [config] still has the last word.
+        assert_eq!(of("LogPath").map(|v| v.1), Some("project"));
     }
 
     #[test]

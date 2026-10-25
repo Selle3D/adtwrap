@@ -193,7 +193,6 @@ pub fn StepPanel() -> impl IntoView {
         Step::Upgrade => upgrade::view().into_any(),
         Step::Behaviour => behaviour::behaviour().into_any(),
         Step::PerUser => per_user::view().into_any(),
-        Step::ToolkitConfig => behaviour::configuration().into_any(),
         Step::Build => build::view().into_any(),
         Step::Test => test::view().into_any(),
         Step::Documentation => docs::view().into_any(),

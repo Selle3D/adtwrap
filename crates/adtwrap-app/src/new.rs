@@ -24,7 +24,8 @@ pub struct NewRequest {
     /// Who it installs for, when the packager chose; it wins over the installer's guess and
     /// the defaults. A user install runs without administrator rights.
     pub install_as: Option<InstallAs>,
-    /// The packager's own defaults (`settings.toml`); the company's win over them.
+    /// The packager's own defaults (`settings.toml`); the company's and the template's win
+    /// over them.
     pub personal: PackageDefaults,
 }
 
@@ -76,6 +77,20 @@ pub fn new_package(company: &Company, req: &NewRequest, env: &Env) -> Result<New
         .package_defaults
         .over(&req.personal)
         .apply(&mut project, |field| provenance.contains_key(field));
+    // The template on top: the company's standard for a package, where the installer
+    // said nothing.
+    project.template = req
+        .template
+        .clone()
+        .or_else(|| company.config.default_template.clone());
+    if let Some(name) = company.template_name(project.template.as_deref()) {
+        company
+            .template(&name)?
+            .settings
+            .apply(&mut project, None, true, |field| {
+                provenance.contains_key(field)
+            });
+    }
     if let Some(lang) = req.lang.as_ref().filter(|l| !l.trim().is_empty()) {
         project.app.lang = lang.trim().to_string();
     }
@@ -106,10 +121,6 @@ pub fn new_package(company: &Company, req: &NewRequest, env: &Env) -> Result<New
             project.app.name.trim()
         );
     }
-    project.template = req
-        .template
-        .clone()
-        .or_else(|| company.config.default_template.clone());
 
     for (field, value) in [
         ("vendor", &project.app.vendor),
@@ -376,6 +387,48 @@ mod defaults_tests {
         let p = ProjectDir::open(&made.project_dir).unwrap().project;
         assert_eq!(p.deployment.install_as, InstallAs::System);
         assert!(p.deployment.require_admin);
+    }
+
+    #[test]
+    fn a_new_package_takes_the_default_template() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut company = Company::init("Contoso", &tmp.path().join("Contoso")).unwrap();
+        // The company's old defaults sit under the template.
+        company.config.package_defaults.deploy_mode = Some(DeployMode::Interactive);
+        company.config.package_defaults.defer_times = Some(1);
+        let mut t = adtwrap_types::TemplateSettings {
+            active_setup_prefix: Some("Contoso".into()),
+            install: vec![adtwrap_types::Action {
+                phase: adtwrap_types::Phase::Pre,
+                command: Some("Write-ADTLogEntry".into()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        t.deployment.deploy_mode = Some(DeployMode::Silent);
+        company.create_template("standard", None, &t).unwrap();
+        company.config.default_template = Some("standard".into());
+        let req = NewRequest {
+            vendor: Some("Igor Pavlov".into()),
+            name: Some("7-Zip".into()),
+            version: Some("24.09".into()),
+            ..Default::default()
+        };
+        let made = new_package(&company, &req, &Env::fixed("A. Selle", "2026-10-24")).unwrap();
+        let p = ProjectDir::open(&made.project_dir).unwrap().project;
+        assert_eq!(p.template.as_deref(), Some("standard"));
+        assert_eq!(p.deployment.deploy_mode, DeployMode::Silent);
+        assert_eq!(p.behaviour.defer_times, 1);
+        assert_eq!(p.install[0].command.as_deref(), Some("Write-ADTLogEntry"));
+        assert_eq!(p.per_user.key_for(&p.app), "Contoso_Igor_Pavlov_7-Zip");
+
+        // A template that is not there stops it, rather than building something else.
+        let req = NewRequest {
+            version: Some("25.01".into()),
+            template: Some("gone".into()),
+            ..req
+        };
+        assert!(new_package(&company, &req, &Env::fixed("A. Selle", "2026-10-24")).is_err());
     }
 }
 

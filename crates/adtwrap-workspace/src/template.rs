@@ -1,0 +1,390 @@
+//! A company template: a folder in `.adtwrap\templates` with its settings in
+//! `template.toml`, its branding images in `branding\` and any other file laid over
+//! `Release\PSADT` at build.
+
+use std::path::{Path, PathBuf};
+
+use adtwrap_types::relpath::plain_name_problem;
+use adtwrap_types::{
+    BRANDING_DIR, TEMPLATE_FILE, TemplateApp, TemplateBehaviour, TemplateBranding,
+    TemplateDeployment, TemplatePortal, TemplateSettings,
+};
+
+use crate::{Company, Error, Result, io, read_toml, write_toml};
+
+/// The template a package without one gets when the company names no default.
+pub const BUILTIN: &str = "builtin";
+
+#[derive(Debug, Clone)]
+pub struct Template {
+    pub name: String,
+    pub dir: PathBuf,
+    /// Empty for a folder from before templates had settings.
+    pub settings: TemplateSettings,
+}
+
+impl Template {
+    /// A branding image, resolved against the template folder; `None` when `rel` is not a
+    /// relative path inside it.
+    pub fn asset(&self, rel: &str) -> Option<PathBuf> {
+        adtwrap_core::join_inside(&self.dir, rel)
+    }
+
+    /// The files laid over the release, relative to the folder: everything but the
+    /// settings and the branding images.
+    pub fn files(&self) -> Vec<String> {
+        let mut out: Vec<String> = walkdir::WalkDir::new(&self.dir)
+            .min_depth(1)
+            .into_iter()
+            .filter_entry(|e| !(e.depth() == 1 && e.file_name() == BRANDING_DIR))
+            .flatten()
+            .filter(|e| e.file_type().is_file())
+            .filter(|e| !(e.depth() == 1 && e.file_name() == TEMPLATE_FILE))
+            .filter_map(|e| {
+                e.path()
+                    .strip_prefix(&self.dir)
+                    .ok()
+                    .map(|p| p.display().to_string())
+            })
+            .collect();
+        out.sort_by_key(|n| n.to_ascii_lowercase());
+        out
+    }
+}
+
+fn check_name(name: &str) -> Result<()> {
+    if name == BUILTIN {
+        return Err(Error::Invalid(format!(
+            "`{BUILTIN}` is adtwrap's own template"
+        )));
+    }
+    match plain_name_problem(name) {
+        Some(why) => Err(Error::Invalid(format!("the template name {why}"))),
+        None => Ok(()),
+    }
+}
+
+impl Company {
+    /// The template a package uses: its own, else the company's default; `None` for
+    /// the built-in one.
+    pub fn template_name(&self, chosen: Option<&str>) -> Option<String> {
+        chosen
+            .map(str::to_string)
+            .or_else(|| self.config.default_template.clone())
+            .filter(|n| n != BUILTIN)
+    }
+
+    /// A template with its settings. A folder without `template.toml` has none.
+    pub fn template(&self, name: &str) -> Result<Template> {
+        let dir = self.template_dir(name).ok_or_else(|| {
+            Error::Invalid(format!(
+                "template `{name}` is not in {}",
+                self.templates_dir().display()
+            ))
+        })?;
+        let file = dir.join(TEMPLATE_FILE);
+        let settings = if file.is_file() {
+            read_toml(&file)?
+        } else {
+            TemplateSettings::default()
+        };
+        Ok(Template {
+            name: name.into(),
+            dir,
+            settings,
+        })
+    }
+
+    pub fn save_template(&self, name: &str, settings: &TemplateSettings) -> Result<()> {
+        check_name(name)?;
+        write_toml(
+            &self.templates_dir().join(name).join(TEMPLATE_FILE),
+            settings,
+            "# adtwrap template. A package takes these settings when the template is chosen;\n\
+             # the other files in this folder are laid over Release\\PSADT at build.",
+        )
+    }
+
+    /// A new template; `from` is copied (files and all) when given.
+    pub fn create_template(
+        &self,
+        name: &str,
+        from: Option<&str>,
+        settings: &TemplateSettings,
+    ) -> Result<Template> {
+        check_name(name)?;
+        let dir = self.templates_dir().join(name);
+        if dir.exists() {
+            return Err(Error::Exists(format!("template `{name}`")));
+        }
+        match from {
+            Some(src) => {
+                let src = self.template(src)?;
+                copy_dir(&src.dir, &dir)?;
+            }
+            None => std::fs::create_dir_all(&dir).map_err(io(&dir))?,
+        }
+        if from.is_none() || !settings.is_empty() {
+            self.save_template(name, settings)?;
+        }
+        self.template(name)
+    }
+
+    /// Renames a template; the company default follows it. Packages naming the old name
+    /// keep it until they are changed.
+    pub fn rename_template(&mut self, from: &str, to: &str) -> Result<()> {
+        check_name(to)?;
+        let src = self.template(from)?.dir;
+        let dest = self.templates_dir().join(to);
+        if dest.exists() {
+            return Err(Error::Exists(format!("template `{to}`")));
+        }
+        std::fs::rename(&src, &dest).map_err(io(&src))?;
+        if self.config.default_template.as_deref() == Some(from) {
+            self.config.default_template = Some(to.into());
+            self.save()?;
+        }
+        Ok(())
+    }
+
+    /// Removes a template folder with everything in it.
+    pub fn delete_template(&mut self, name: &str) -> Result<()> {
+        let dir = self.template(name)?.dir;
+        std::fs::remove_dir_all(&dir).map_err(io(&dir))?;
+        if self.config.default_template.as_deref() == Some(name) {
+            self.config.default_template = None;
+            self.save()?;
+        }
+        Ok(())
+    }
+
+    /// Copies an image into the template's `branding` folder and returns the path to
+    /// store, relative to the template folder.
+    pub fn add_template_image(&self, name: &str, src: &Path) -> Result<String> {
+        let dir = self.template(name)?.dir.join(BRANDING_DIR);
+        let file = src
+            .file_name()
+            .ok_or_else(|| Error::Invalid(format!("{} is not a file", src.display())))?;
+        std::fs::create_dir_all(&dir).map_err(io(&dir))?;
+        let dest = dir.join(file);
+        if dest != src {
+            std::fs::copy(src, &dest).map_err(io(src))?;
+        }
+        Ok(format!(r"{BRANDING_DIR}\{}", file.to_string_lossy()))
+    }
+
+    /// Whether `company.toml` still has settings that now belong in a template.
+    pub fn has_legacy_defaults(&self) -> bool {
+        let c = &self.config;
+        !c.package_defaults.is_empty()
+            || !c.config.is_empty()
+            || c.company_name.is_some()
+            || c.branding != Default::default()
+            || c.active_setup_prefix.is_some()
+    }
+
+    /// Moves the package defaults, `config.psd1` defaults, branding and Active Setup
+    /// prefix out of `company.toml` into a template: the company's default template when
+    /// it has one, else a new `standard`, which becomes the default. A value the template
+    /// already sets stays. Returns the template's name.
+    pub fn move_defaults_to_template(&mut self) -> Result<String> {
+        let name = self
+            .template_name(None)
+            .filter(|n| self.template_dir(n).is_some())
+            .unwrap_or_else(|| "standard".into());
+        let mut t = if self.template_dir(&name).is_some() {
+            self.template(&name)?
+        } else {
+            self.create_template(&name, None, &TemplateSettings::default())?
+        };
+        let c = self.config.clone();
+        let s = &mut t.settings;
+        let d = &c.package_defaults;
+        fn fill<T>(target: &mut Option<T>, value: Option<T>) {
+            if target.is_none() {
+                *target = value;
+            }
+        }
+        let a: &mut TemplateApp = &mut s.app;
+        fill(&mut a.author, d.author.clone());
+        fill(&mut a.lang, d.lang.clone());
+        let dep: &mut TemplateDeployment = &mut s.deployment;
+        fill(&mut dep.deploy_mode, d.deploy_mode);
+        fill(&mut dep.install_as, d.install_as);
+        fill(&mut dep.require_admin, d.require_admin);
+        fill(&mut dep.success_exit_codes, d.success_exit_codes.clone());
+        fill(&mut dep.reboot_exit_codes, d.reboot_exit_codes.clone());
+        let b: &mut TemplateBehaviour = &mut s.behaviour;
+        fill(&mut b.show_welcome, d.show_welcome);
+        fill(&mut b.allow_defer, d.allow_defer);
+        fill(&mut b.defer_times, d.defer_times);
+        fill(&mut b.defer_days, d.defer_days);
+        fill(&mut b.close_countdown, d.close_countdown);
+        let p: &mut TemplatePortal = &mut s.portal;
+        fill(&mut p.information_url, d.information_url.clone());
+        fill(&mut p.categories, d.categories.clone());
+        fill(&mut s.active_setup_prefix, c.active_setup_prefix.clone());
+        for (section, keys) in &c.config {
+            let target = s.config.entry(section.clone()).or_default();
+            for (key, value) in keys {
+                target.entry(key.clone()).or_insert_with(|| value.clone());
+            }
+        }
+        let br: &mut TemplateBranding = &mut s.branding;
+        fill(&mut br.company_name, c.company_name.clone());
+        fill(&mut br.accent_color, c.branding.accent_color.clone());
+        for (target, rel) in [
+            (&mut br.icon, &c.branding.icon),
+            (&mut br.icon_dark, &c.branding.icon_dark),
+            (&mut br.banner, &c.branding.banner),
+        ] {
+            if target.is_none()
+                && let Some(src) = rel.as_deref().and_then(|r| self.asset(r))
+                && src.is_file()
+            {
+                *target = Some(self.add_template_image(&name, &src)?);
+            }
+        }
+        self.save_template(&name, &t.settings)?;
+
+        let cfg = &mut self.config;
+        cfg.package_defaults = Default::default();
+        cfg.config.clear();
+        cfg.company_name = None;
+        cfg.branding = Default::default();
+        cfg.active_setup_prefix = None;
+        cfg.default_template = Some(name.clone());
+        self.save()?;
+        Ok(name)
+    }
+}
+
+fn copy_dir(src: &Path, dest: &Path) -> Result<()> {
+    for entry in walkdir::WalkDir::new(src) {
+        let entry = entry.map_err(|e| Error::Invalid(e.to_string()))?;
+        let rel = entry.path().strip_prefix(src).expect("under the walk root");
+        let to = dest.join(rel);
+        if entry.file_type().is_dir() {
+            std::fs::create_dir_all(&to).map_err(io(&to))?;
+        } else if entry.file_type().is_file() {
+            std::fs::copy(entry.path(), &to).map_err(io(entry.path()))?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use adtwrap_types::DeployMode;
+
+    #[test]
+    fn create_save_rename_delete() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut c = Company::init("Contoso", dir.path()).unwrap();
+        let mut s = TemplateSettings {
+            description: Some("Silent".into()),
+            ..Default::default()
+        };
+        s.deployment.deploy_mode = Some(DeployMode::Silent);
+        let t = c.create_template("silent", None, &s).unwrap();
+        assert_eq!(t.settings, s);
+        assert!(c.create_template("silent", None, &s).is_err());
+        assert!(c.create_template(r"..\x", None, &s).is_err());
+        assert!(c.create_template(BUILTIN, None, &s).is_err());
+
+        std::fs::create_dir_all(t.dir.join("Assets")).unwrap();
+        std::fs::write(t.dir.join(r"Assets\AppIcon.png"), b"png").unwrap();
+        let img = dir.path().join("logo.png");
+        std::fs::write(&img, b"logo").unwrap();
+        assert_eq!(
+            c.add_template_image("silent", &img).unwrap(),
+            r"branding\logo.png"
+        );
+        assert_eq!(
+            c.template("silent").unwrap().files(),
+            [r"Assets\AppIcon.png"]
+        );
+
+        let copy = c
+            .create_template("copy", Some("silent"), &TemplateSettings::default())
+            .unwrap();
+        assert_eq!(copy.settings, s);
+        assert!(copy.dir.join(r"branding\logo.png").is_file());
+
+        c.config.default_template = Some("silent".into());
+        c.rename_template("silent", "quiet").unwrap();
+        assert_eq!(c.config.default_template.as_deref(), Some("quiet"));
+        assert_eq!(c.templates(), ["copy", "quiet"]);
+        c.delete_template("quiet").unwrap();
+        assert_eq!(c.config.default_template, None);
+        assert_eq!(c.templates(), ["copy"]);
+    }
+
+    #[test]
+    fn a_folder_without_settings_is_a_template_with_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = Company::init("Contoso", dir.path()).unwrap();
+        std::fs::create_dir_all(c.templates_dir().join("old")).unwrap();
+        assert!(c.template("old").unwrap().settings.is_empty());
+        assert_eq!(c.template_name(Some(BUILTIN)), None);
+        assert_eq!(c.template_name(Some("old")).as_deref(), Some("old"));
+    }
+
+    #[test]
+    fn company_defaults_move_into_a_template() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut c = Company::init("Contoso", dir.path()).unwrap();
+        std::fs::write(c.meta_dir().join(r"assets\logo.png"), b"logo").unwrap();
+        c.config.company_name = Some("Contoso IT".into());
+        c.config.branding.icon = Some(r"assets\logo.png".into());
+        c.config.branding.accent_color = Some("#0B5CAD".into());
+        c.config.active_setup_prefix = Some("Contoso".into());
+        c.config.package_defaults.deploy_mode = Some(DeployMode::Silent);
+        c.config.package_defaults.close_countdown = Some(120);
+        c.config
+            .config
+            .entry("Toolkit".into())
+            .or_default()
+            .insert("LogPath".into(), r"C:\Logs".into());
+        c.save().unwrap();
+        assert!(c.has_legacy_defaults());
+
+        let name = c.move_defaults_to_template().unwrap();
+        assert_eq!(name, "standard");
+        assert!(!c.has_legacy_defaults());
+        assert_eq!(c.config.default_template.as_deref(), Some("standard"));
+        let t = c.template("standard").unwrap();
+        let s = &t.settings;
+        assert_eq!(s.deployment.deploy_mode, Some(DeployMode::Silent));
+        assert_eq!(s.behaviour.close_countdown, Some(120));
+        assert_eq!(s.active_setup_prefix.as_deref(), Some("Contoso"));
+        assert_eq!(s.branding.company_name.as_deref(), Some("Contoso IT"));
+        assert_eq!(s.branding.icon.as_deref(), Some(r"branding\logo.png"));
+        assert!(t.dir.join(r"branding\logo.png").is_file());
+        assert_eq!(s.config["Toolkit"]["LogPath"].as_str(), Some(r"C:\Logs"));
+        // And company.toml no longer has them.
+        let back = Company::open("Contoso", dir.path()).unwrap();
+        assert!(!back.has_legacy_defaults());
+    }
+
+    #[test]
+    fn defaults_move_into_the_existing_default_template_without_overwriting_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut c = Company::init("Contoso", dir.path()).unwrap();
+        std::fs::create_dir_all(c.templates_dir().join("contoso")).unwrap();
+        let mut s = TemplateSettings::default();
+        s.deployment.deploy_mode = Some(DeployMode::Interactive);
+        c.save_template("contoso", &s).unwrap();
+        c.config.default_template = Some("contoso".into());
+        c.config.package_defaults.deploy_mode = Some(DeployMode::Silent);
+        c.config.package_defaults.defer_times = Some(1);
+        assert_eq!(c.move_defaults_to_template().unwrap(), "contoso");
+        let t = c.template("contoso").unwrap();
+        assert_eq!(
+            t.settings.deployment.deploy_mode,
+            Some(DeployMode::Interactive)
+        );
+        assert_eq!(t.settings.behaviour.defer_times, Some(1));
+    }
+}

@@ -312,15 +312,36 @@ pub struct CompanyView {
     root: String,
     config: CompanyConfig,
     templates: Vec<String>,
+    /// The templates with their descriptions, for the pickers.
+    template_info: Vec<TemplateEntry>,
+    /// `company.toml` still has defaults that now belong in a template.
+    legacy_defaults: bool,
     pfx_password_set: bool,
 }
 
+#[derive(Serialize)]
+pub struct TemplateEntry {
+    name: String,
+    description: Option<String>,
+    is_default: bool,
+}
+
 fn company_view(c: &Company) -> CompanyView {
+    let templates = c.templates();
     CompanyView {
         name: c.name.clone(),
         root: c.root.display().to_string(),
         config: c.config.clone(),
-        templates: c.templates(),
+        template_info: templates
+            .iter()
+            .map(|n| TemplateEntry {
+                name: n.clone(),
+                description: c.template(n).ok().and_then(|t| t.settings.description),
+                is_default: c.config.default_template.as_deref() == Some(n),
+            })
+            .collect(),
+        legacy_defaults: c.has_legacy_defaults(),
+        templates,
         pfx_password_set: adtwrap_workspace::secret::get(&adtwrap_app::sign::pfx_secret(&c.name))
             .ok()
             .flatten()
@@ -356,6 +377,220 @@ pub fn company_ignore_set(
     patterns: Vec<String>,
 ) -> R<Vec<String>> {
     adtwrap_app::set_company_ignore(&state.named(&name)?, &patterns).map_err(e)
+}
+
+// ---------------------------------------------------------------- templates
+
+#[derive(Serialize)]
+pub struct TemplateView {
+    name: String,
+    dir: String,
+    settings: adtwrap_types::TemplateSettings,
+    /// Laid over `Release\PSADT` at build.
+    files: Vec<String>,
+    /// What is wrong, by key.
+    problems: Vec<(String, String)>,
+    /// The branding images as data URLs, by field (`icon`, `icon_dark`, `banner`).
+    images: std::collections::BTreeMap<String, String>,
+    /// The template has its own `Invoke-AppDeployToolkit.ps1`.
+    has_script: bool,
+}
+
+const SCRIPT: &str = "Invoke-AppDeployToolkit.ps1";
+
+fn template_view(t: adtwrap_workspace::Template) -> TemplateView {
+    let mut problems = t.settings.problems();
+    let b = &t.settings.branding;
+    let mut images = std::collections::BTreeMap::new();
+    for (field, rel) in [
+        ("icon", &b.icon),
+        ("icon_dark", &b.icon_dark),
+        ("banner", &b.banner),
+    ] {
+        let Some(rel) = rel else { continue };
+        match t
+            .asset(rel)
+            .filter(|p| p.is_file())
+            .and_then(|p| data_url(&p))
+        {
+            Some(url) => {
+                images.insert(field.to_string(), url);
+            }
+            None => problems.push((
+                format!("branding.{field}"),
+                format!("{rel} is not an image in the template folder"),
+            )),
+        }
+    }
+    let script = t.dir.join(SCRIPT);
+    if let Ok(text) = std::fs::read_to_string(&script) {
+        problems.extend(
+            adtwrap_gen::script::skeleton_problems(&text)
+                .into_iter()
+                .map(|p| ("script".to_string(), p)),
+        );
+    }
+    TemplateView {
+        name: t.name.clone(),
+        dir: display(&t.dir),
+        files: t.files(),
+        problems,
+        images,
+        has_script: script.is_file(),
+        settings: t.settings,
+    }
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn template_get(
+    state: tauri::State<'_, State>,
+    company: String,
+    name: String,
+) -> R<TemplateView> {
+    let c = state.named(&company)?;
+    Ok(template_view(c.template(&name).map_err(e)?))
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn template_save(
+    state: tauri::State<'_, State>,
+    company: String,
+    name: String,
+    settings: adtwrap_types::TemplateSettings,
+) -> R<TemplateView> {
+    let c = state.named(&company)?;
+    c.template(&name).map_err(e)?;
+    c.save_template(&name, &settings).map_err(e)?;
+    Ok(template_view(c.template(&name).map_err(e)?))
+}
+
+/// A new template: empty, a copy of `from`, or `settings` (taken from the open package).
+#[tauri::command(rename_all = "snake_case")]
+pub fn template_create(
+    state: tauri::State<'_, State>,
+    company: String,
+    name: String,
+    from: Option<String>,
+    settings: Option<adtwrap_types::TemplateSettings>,
+) -> R<CompanyView> {
+    let c = state.named(&company)?;
+    c.create_template(name.trim(), from.as_deref(), &settings.unwrap_or_default())
+        .map_err(e)?;
+    Ok(company_view(&c))
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn template_rename(
+    state: tauri::State<'_, State>,
+    company: String,
+    from: String,
+    to: String,
+) -> R<CompanyView> {
+    let mut c = state.named(&company)?;
+    c.rename_template(&from, to.trim()).map_err(e)?;
+    Ok(company_view(&c))
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn template_delete(
+    state: tauri::State<'_, State>,
+    company: String,
+    name: String,
+) -> R<CompanyView> {
+    let mut c = state.named(&company)?;
+    c.delete_template(&name).map_err(e)?;
+    Ok(company_view(&c))
+}
+
+/// Moves `company.toml`'s old defaults and branding into a template.
+#[tauri::command(rename_all = "snake_case")]
+pub fn template_move_defaults(state: tauri::State<'_, State>, company: String) -> R<CompanyView> {
+    let mut c = state.named(&company)?;
+    c.move_defaults_to_template().map_err(e)?;
+    Ok(company_view(&c))
+}
+
+/// Asks for an image and copies it into the template's `branding` folder. Returns the
+/// path to store, or `None` when the packager cancelled.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn template_pick_image(
+    app: AppHandle,
+    state: tauri::State<'_, State>,
+    company: String,
+    name: String,
+) -> R<Option<String>> {
+    let c = state.named(&company)?;
+    c.template(&name).map_err(e)?;
+    let picked = app
+        .dialog()
+        .file()
+        .add_filter("Images", &["png", "jpg", "jpeg"])
+        .blocking_pick_file();
+    let Some(f) = picked else { return Ok(None) };
+    let src = f.into_path().map_err(e)?;
+    c.add_template_image(&name, &src).map(Some).map_err(e)
+}
+
+/// The template's own script; `create` first copies the toolkit's in when it has none.
+#[tauri::command(rename_all = "snake_case")]
+pub fn template_script_get(
+    state: tauri::State<'_, State>,
+    company: String,
+    name: String,
+    create: bool,
+) -> R<Option<String>> {
+    let c = state.named(&company)?;
+    let path = c.template(&name).map_err(e)?.dir.join(SCRIPT);
+    if !path.is_file() {
+        if !create {
+            return Ok(None);
+        }
+        let settings = state.settings();
+        let version = &settings.psadt.default_version;
+        let toolkit = adtwrap_psadt::cached(&adtwrap_app::cache_dir(&settings), version)
+            .ok_or_else(|| {
+                format!(
+                    "PSAppDeployToolkit {version} is not downloaded yet; build a package or fetch it in Settings > Toolkit first"
+                )
+            })?;
+        std::fs::copy(toolkit.dir.join(SCRIPT), &path).map_err(e)?;
+    }
+    std::fs::read_to_string(&path).map(Some).map_err(e)
+}
+
+/// Writes the template's script and says what it lacks; an empty text removes it, so the
+/// toolkit's is used.
+#[tauri::command(rename_all = "snake_case")]
+pub fn template_script_save(
+    state: tauri::State<'_, State>,
+    company: String,
+    name: String,
+    text: String,
+) -> R<Vec<String>> {
+    let c = state.named(&company)?;
+    let path = c.template(&name).map_err(e)?.dir.join(SCRIPT);
+    if text.trim().is_empty() {
+        if path.is_file() {
+            std::fs::remove_file(&path).map_err(e)?;
+        }
+        return Ok(Vec::new());
+    }
+    std::fs::write(&path, &text).map_err(e)?;
+    Ok(adtwrap_gen::script::skeleton_problems(&text))
+}
+
+/// The keys of the toolkit's `config.psd1`, with their defaults and comments, for the
+/// config tables; empty until the toolkit has been downloaded.
+#[tauri::command(rename_all = "snake_case")]
+pub fn config_keys(state: tauri::State<'_, State>) -> Vec<adtwrap_gen::psd1::Key> {
+    let settings = state.settings();
+    adtwrap_psadt::cached(
+        &adtwrap_app::cache_dir(&settings),
+        &settings.psadt.default_version,
+    )
+    .and_then(|t| std::fs::read_to_string(t.dir.join("Config").join("config.psd1")).ok())
+    .map(|text| adtwrap_gen::psd1::keys(&text))
+    .unwrap_or_default()
 }
 
 /// The package the window had open when it closed, when it is still there and belongs to

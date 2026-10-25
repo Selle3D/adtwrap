@@ -175,6 +175,27 @@ fn field_spans(lines: &[Line]) -> Vec<FieldSpan> {
 }
 
 /// From the line `start` matches to the next line that is exactly `}` at column 0.
+/// What a script skeleton lacks for [`render`] to fill it in: the three deployment
+/// functions and the `$adtSession` block. Empty when it has them all.
+pub fn skeleton_problems(text: &str) -> Vec<String> {
+    let lines: Vec<String> = text.lines().map(str::to_string).collect();
+    let mut out = Vec::new();
+    for kind in DeploymentKind::ALL {
+        let name = format!("function {}-ADTDeployment", kind.psadt());
+        if find_block(&lines, |l| l.trim_end() == name).is_none() {
+            out.push(format!("the script has no `{name}` ending in a `}}` line"));
+        }
+    }
+    if find_block(&lines, |l| {
+        l.trim_start().starts_with("$adtSession = @{") && !l.starts_with(' ')
+    })
+    .is_none()
+    {
+        out.push("the script has no `$adtSession = @{` block at the start of a line".into());
+    }
+    out
+}
+
 fn find_block(lines: &[String], start: impl Fn(&str) -> bool) -> Option<(usize, usize)> {
     let s = lines.iter().position(|l| start(l))?;
     let e = lines[s..].iter().position(|l| l.trim_end() == "}")? + s;
