@@ -9,7 +9,9 @@
 //! own, under `%LOCALAPPDATA%\adtwrap\verified-toolkits`, never in the cache: whoever can
 //! change the cache could change a record kept beside it. A cached toolkit the packager has
 //! no record of (one a colleague fetched, or one from before records) is fetched and
-//! verified again.
+//! verified again. A new toolkit is built, verified and hashed in the packager's own folder
+//! before a copy goes into the cache, and a build reads every file it takes from the cache
+//! once, checked against the record as it reads it ([`Toolkit::read_verified`]).
 //!
 //! Every toolkit is checked before it is cached: every script and binary in the module
 //! folder and the launcher must carry a valid Authenticode signature, the toolkit's own
@@ -86,7 +88,8 @@ pub struct Toolkit {
     pub sha256: Option<String>,
     pub acquired: String,
     /// SHA-256 of every file, by path relative to the toolkit folder (`/` separated),
-    /// recorded when the toolkit was verified.
+    /// recorded when the toolkit was verified. From [`acquire`], the packager's own record,
+    /// never the cache's marker.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub files: BTreeMap<String, String>,
 }
@@ -95,6 +98,37 @@ impl Toolkit {
     pub fn script_template(&self) -> PathBuf {
         self.dir.join("Invoke-AppDeployToolkit.ps1")
     }
+
+    /// The bytes of the toolkit file `rel` (relative to `dir`), read once and checked
+    /// against [`Toolkit::files`]: a file not listed there, or that reads differently now,
+    /// is refused. Use these bytes, never the file read again: the cache may be shared, and
+    /// whoever can write to it could change the file between the check and a second read.
+    pub fn read_verified(&self, rel: &Path) -> Result<Vec<u8>> {
+        let path = self.dir.join(rel);
+        let Some(expected) = self.files.get(&file_key(rel)) else {
+            return Err(Error::Verify(format!(
+                "{} is not one of the files of the verified PSAppDeployToolkit {}",
+                path.display(),
+                self.version
+            )));
+        };
+        let bytes = std::fs::read(&path).map_err(io(path.display()))?;
+        if hex(&Sha256::digest(&bytes)) != *expected {
+            return Err(Error::Verify(format!(
+                "{} changed after PSAppDeployToolkit {} was verified; remove {} so the toolkit is fetched and verified again",
+                path.display(),
+                self.version,
+                self.dir.display()
+            )));
+        }
+        Ok(bytes)
+    }
+}
+
+/// The key of a file in [`Toolkit::files`]: its path relative to the toolkit folder, `/`
+/// separated.
+fn file_key(rel: &Path) -> String {
+    rel.to_string_lossy().replace('\\', "/")
 }
 
 /// `%LOCALAPPDATA%\adtwrap-cache`.
@@ -110,7 +144,7 @@ fn version_dir(cache: &Path, version: &str) -> PathBuf {
 }
 
 /// Where the packager's records of verified toolkits are kept: per user, whatever cache
-/// folder the settings name.
+/// folder the settings name. A new toolkit is built and verified here too.
 pub fn records_dir() -> PathBuf {
     std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
@@ -229,7 +263,12 @@ fn checked_cache(cache: &Path, records: &Path, version: &str) -> Result<Option<T
     changed.sort_unstable();
     changed.dedup();
     if changed.is_empty() {
-        return Ok(Some(t));
+        // The folder may change after this check: what the build copies is checked again,
+        // file by file, against the record (`Toolkit::read_verified`), not the marker.
+        return Ok(Some(Toolkit {
+            files: recorded,
+            ..t
+        }));
     }
     let more = changed.len().saturating_sub(5);
     let mut list = changed
@@ -247,6 +286,25 @@ fn checked_cache(cache: &Path, records: &Path, version: &str) -> Result<Option<T
     )))
 }
 
+/// The bytes of the file `rel` of the cached toolkit for `version`, for copying out of the
+/// cache: the toolkit is checked as a build checks it, and the bytes returned are checked
+/// against the packager's record of that file ([`Toolkit::read_verified`]). `None` when the
+/// toolkit is not cached or the packager has no record of it.
+pub fn verified_file(cache: &Path, version: &str, rel: &str) -> Result<Option<Vec<u8>>> {
+    verified_file_with(cache, &records_dir(), version, rel)
+}
+
+fn verified_file_with(
+    cache: &Path,
+    records: &Path,
+    version: &str,
+    rel: &str,
+) -> Result<Option<Vec<u8>>> {
+    checked_cache(cache, records, version)?
+        .map(|t| t.read_verified(Path::new(rel)))
+        .transpose()
+}
+
 /// SHA-256 of every file under `dir` but the marker, by `/`-separated relative path.
 fn hash_tree(dir: &Path) -> Result<BTreeMap<String, String>> {
     let mut out = BTreeMap::new();
@@ -260,11 +318,7 @@ fn hash_tree(dir: &Path) -> Result<BTreeMap<String, String>> {
                 stack.push(path);
                 continue;
             }
-            let rel = path
-                .strip_prefix(dir)
-                .unwrap_or(&path)
-                .to_string_lossy()
-                .replace('\\', "/");
+            let rel = file_key(path.strip_prefix(dir).unwrap_or(&path));
             if rel == MARKER {
                 continue;
             }
@@ -359,8 +413,12 @@ fn find_local_module(version: &str) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
-/// Builds the toolkit in a scratch folder next to the cache, verifies it, then moves it
-/// into place, so a half-written toolkit is never mistaken for a cached one.
+/// Builds the toolkit in a scratch folder of the packager's own, beside the records, and
+/// verifies and hashes it there: the cache may be shared, and a file changed there between
+/// the signature check and the hashes would be recorded as verified. The verified folder is
+/// then copied to a scratch folder next to the cache and moved into place, so a half-written
+/// toolkit is never mistaken for a cached one. The record holds the hashes of the packager's
+/// copy, so a file changed in the cache on the way is refused when it is read.
 fn install(
     cache: &Path,
     records: &Path,
@@ -371,14 +429,15 @@ fn install(
     fill: impl FnOnce(&Path) -> Result<()>,
 ) -> Result<Toolkit> {
     let target = version_dir(cache, version);
-    let tmp = cache
-        .join("psadt")
-        .join(format!(".{version}.{}.tmp", std::process::id()));
+    let scratch = format!(".{version}.{}.tmp", std::process::id());
+    let own = records.join(&scratch);
+    let tmp = cache.join("psadt").join(&scratch);
+    let _ = std::fs::remove_dir_all(&own);
     let _ = std::fs::remove_dir_all(&tmp);
-    std::fs::create_dir_all(&tmp).map_err(io(tmp.display()))?;
+    std::fs::create_dir_all(&own).map_err(io(own.display()))?;
     let result = (|| {
-        fill(&tmp)?;
-        let signer = verify_toolkit(&tmp)?;
+        fill(&own)?;
+        let signer = verify_toolkit(&own)?;
         let toolkit = Toolkit {
             version: version.into(),
             dir: target.clone(),
@@ -386,8 +445,9 @@ fn install(
             signer,
             sha256,
             acquired: now.into(),
-            files: hash_tree(&tmp)?,
+            files: hash_tree(&own)?,
         };
+        copy_dir(&own, &tmp)?;
         let marker = serde_json::to_string_pretty(&toolkit).expect("serialises");
         std::fs::write(tmp.join(MARKER), marker).map_err(io("toolkit marker"))?;
         let _ = std::fs::remove_dir_all(&target);
@@ -395,10 +455,27 @@ fn install(
         write_record(records, &target, &toolkit.files)?;
         Ok(toolkit)
     })();
+    let _ = std::fs::remove_dir_all(&own);
     if result.is_err() {
         let _ = std::fs::remove_dir_all(&tmp);
     }
     result
+}
+
+/// Copies the folder `from` to `to`, files and folders.
+fn copy_dir(from: &Path, to: &Path) -> Result<()> {
+    std::fs::create_dir_all(to).map_err(io(to.display()))?;
+    for entry in std::fs::read_dir(from).map_err(io(from.display()))? {
+        let entry = entry.map_err(io(from.display()))?;
+        let path = entry.path();
+        let dest = to.join(entry.file_name());
+        if entry.file_type().map_err(io(path.display()))?.is_dir() {
+            copy_dir(&path, &dest)?;
+        } else {
+            std::fs::copy(&path, &dest).map_err(io(path.display()))?;
+        }
+    }
+    Ok(())
 }
 
 /// Every script and binary in the module folder and the launcher must be validly signed;
@@ -767,11 +844,109 @@ mod tests {
                 .unwrap()
                 .is_some()
         );
+        // What it hands over to check files against is the record, whatever the marker says.
+        let mut lying = t.clone();
+        lying
+            .files
+            .insert("Invoke-AppDeployToolkit.ps1".into(), "0".repeat(64));
+        std::fs::write(dir.join(MARKER), serde_json::to_string(&lying).unwrap()).unwrap();
+        let checked = checked_cache(cache.path(), records.path(), "9.9.9")
+            .unwrap()
+            .unwrap();
+        assert_eq!(checked.files, t.files);
         std::fs::write(dir.join("Invoke-AppDeployToolkit.ps1"), "changed").unwrap();
         assert!(matches!(
             checked_cache(cache.path(), records.path(), "9.9.9"),
             Err(Error::Verify(_))
         ));
+    }
+
+    #[test]
+    fn a_file_is_copied_out_of_the_cache_only_as_recorded() {
+        let cache = tempfile::tempdir().unwrap();
+        let records = tempfile::tempdir().unwrap();
+        let dir = version_dir(cache.path(), "9.9.9");
+        std::fs::create_dir_all(dir.join(MODULE)).unwrap();
+        std::fs::write(dir.join("Invoke-AppDeployToolkit.ps1"), "x").unwrap();
+        std::fs::write(dir.join(MODULE).join(format!("{MODULE}.psd1")), "@{}").unwrap();
+        let t: Toolkit = serde_json::from_str(
+            r#"{"version":"9.9.9","source":"local module","signer":null,"sha256":null,"acquired":"2026-10-01"}"#,
+        )
+        .unwrap();
+        std::fs::write(dir.join(MARKER), serde_json::to_string(&t).unwrap()).unwrap();
+        let file = |rel| verified_file_with(cache.path(), records.path(), "9.9.9", rel);
+
+        // Without the packager's record nothing is handed out.
+        assert!(file("Invoke-AppDeployToolkit.ps1").unwrap().is_none());
+
+        // With it, the recorded bytes are; a path the record does not list is refused.
+        write_record(records.path(), &dir, &hash_tree(&dir).unwrap()).unwrap();
+        assert_eq!(
+            file("Invoke-AppDeployToolkit.ps1").unwrap().as_deref(),
+            Some(&b"x"[..])
+        );
+        assert!(matches!(
+            file("../Invoke-AppDeployToolkit.ps1"),
+            Err(Error::Verify(_))
+        ));
+
+        // Changed after it was recorded: refused.
+        std::fs::write(dir.join("Invoke-AppDeployToolkit.ps1"), "changed").unwrap();
+        assert!(matches!(
+            file("Invoke-AppDeployToolkit.ps1"),
+            Err(Error::Verify(_))
+        ));
+    }
+
+    /// A file changed after the check is refused when read; what is returned is what was
+    /// checked.
+    #[test]
+    fn only_verified_bytes_are_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let rel = Path::new(MODULE).join(format!("{MODULE}.psm1"));
+        std::fs::create_dir_all(dir.path().join(MODULE)).unwrap();
+        std::fs::write(dir.path().join(&rel), "verified").unwrap();
+        let mut t: Toolkit = serde_json::from_str(
+            r#"{"version":"9.9.9","source":"local module","signer":null,"sha256":null,"acquired":"2026-10-01"}"#,
+        )
+        .unwrap();
+        t.dir = dir.path().to_path_buf();
+        t.files = hash_tree(dir.path()).unwrap();
+        assert_eq!(t.read_verified(&rel).unwrap(), b"verified");
+        std::fs::write(dir.path().join(&rel), "swapped").unwrap();
+        assert!(matches!(t.read_verified(&rel), Err(Error::Verify(_))));
+        std::fs::write(dir.path().join("added.ps1"), "x").unwrap();
+        assert!(matches!(
+            t.read_verified(Path::new("added.ps1")),
+            Err(Error::Verify(_))
+        ));
+    }
+
+    /// A new toolkit is filled, verified and hashed in the packager's own folder, never in
+    /// the cache someone else may write to; the scratch folder goes when it is done.
+    #[test]
+    fn a_new_toolkit_is_verified_outside_the_cache() {
+        let cache = tempfile::tempdir().unwrap();
+        let records = tempfile::tempdir().unwrap();
+        let mut filled = None;
+        let e = install(
+            cache.path(),
+            records.path(),
+            "9.9.9",
+            "2026-10-25",
+            "local module",
+            None,
+            |dir| {
+                filled = Some(dir.to_path_buf());
+                Err(Error::Template("stopped".into()))
+            },
+        )
+        .unwrap_err();
+        assert!(matches!(e, Error::Template(_)), "{e}");
+        let filled = filled.unwrap();
+        assert!(filled.starts_with(records.path()), "{}", filled.display());
+        assert!(!filled.starts_with(cache.path()), "{}", filled.display());
+        assert!(!filled.exists());
     }
 
     /// Network test: `ADTWRAP_TEST_DOWNLOAD=1 cargo test -p adtwrap-psadt download`.

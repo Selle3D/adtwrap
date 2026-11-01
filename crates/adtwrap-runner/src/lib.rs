@@ -19,6 +19,15 @@ use serde::{Deserialize, Serialize};
 use adtwrap_process::hidden;
 
 pub mod footprint;
+#[cfg(windows)]
+#[allow(unsafe_code)]
+mod no_follow;
+#[cfg(not(windows))]
+mod no_follow {
+    pub fn open(_: &std::path::Path, _: &str) -> Option<std::fs::File> {
+        None
+    }
+}
 
 pub const LAUNCHER: &str = "Invoke-AppDeployToolkit.exe";
 
@@ -993,6 +1002,17 @@ pub fn step_difference(out: &Path, number: u32, since_start: bool) -> Option<(Pa
     let path = out.join("snap").join(format!("{number}-{which}.tsv"));
     let text = std::fs::read_to_string(&path).ok()?;
     Some((path, text.trim_start_matches('\u{feff}').to_string()))
+}
+
+/// Opens the screenshot step `r` reports in its output folder `out`. The sandbox writes the
+/// report and the folder, and may still be running: only the name `run.ps1` gives that step's
+/// screenshot counts, and nothing the sandbox put in its way is followed.
+pub fn open_screenshot(out: &Path, r: &StepResult) -> Option<std::fs::File> {
+    let name = format!("screenshot-{}.png", r.number);
+    if r.screenshot.as_deref() != Some(name.as_str()) {
+        return None;
+    }
+    no_follow::open(out, &name)
 }
 
 pub fn read_results(out: &Path) -> Result<Vec<StepResult>> {

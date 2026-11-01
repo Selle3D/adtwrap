@@ -134,7 +134,7 @@ pub fn build(
     if release.exists() {
         std::fs::remove_dir_all(&release).map_err(io(&release))?;
     }
-    copy_toolkit(&toolkit.dir, &release)?;
+    copy_toolkit(&toolkit, &release)?;
 
     // 3. The company template, overlaid.
     let template_name = project
@@ -391,15 +391,55 @@ pub(crate) fn write_text(path: &Path, text: &str) -> Result<()> {
 }
 
 fn copy_tree(from: &Path, to: &Path) -> Result<()> {
-    copy_filtered(from, to, |_| false)
+    copy_filtered(
+        from,
+        to,
+        |_| false,
+        |_, from, dest| std::fs::copy(from, dest).map(drop).map_err(io(from)),
+    )
 }
 
 /// Copies the verified toolkit into `Release\PSADT`, leaving out what no client uses: the
 /// ADMX template (for Group Policy admins), the `New-ADTTemplate` frontends, debug symbols
 /// and the PowerShellGet bookkeeping. `COPYING.Lesser`, the certificate and the culture
 /// folders under `lib` stay.
-fn copy_toolkit(from: &Path, to: &Path) -> Result<()> {
-    copy_filtered(from, to, is_client_unused)
+///
+/// The cache may be shared, so each file is read once, checked against the hashes recorded
+/// when the toolkit was verified, and those bytes are written: a file changed, added or
+/// removed there after `acquire` checked the folder stops the build.
+fn copy_toolkit(toolkit: &Toolkit, to: &Path) -> Result<()> {
+    let mut copied = std::collections::BTreeSet::new();
+    copy_filtered(&toolkit.dir, to, is_client_unused, |rel, _, dest| {
+        let bytes = toolkit.read_verified(rel)?;
+        std::fs::write(dest, bytes).map_err(io(dest))?;
+        copied.insert(rel.to_path_buf());
+        Ok(())
+    })?;
+    let gone: Vec<&str> = toolkit
+        .files
+        .keys()
+        .map(String::as_str)
+        .filter(|k| {
+            let rel = Path::new(k);
+            let name = rel.file_name().unwrap_or_default().to_string_lossy();
+            !copied.contains(rel)
+                && !rel
+                    .ancestors()
+                    .any(|a| !a.as_os_str().is_empty() && is_client_unused(a))
+                && !BOOKKEEPING.contains(&name.as_ref())
+                && !is_housekeeping(rel)
+        })
+        .collect();
+    if !gone.is_empty() {
+        return Err(adtwrap_psadt::Error::Verify(format!(
+            "files of PSAppDeployToolkit {} went missing from {} after it was verified ({}); remove that folder so the toolkit is fetched and verified again",
+            toolkit.version,
+            toolkit.dir.display(),
+            gone.join(", ")
+        ))
+        .into());
+    }
+    Ok(())
 }
 
 /// Whether `rel` (relative to the toolkit folder) is left out of `Release\PSADT`.
@@ -424,7 +464,14 @@ pub(crate) fn is_client_unused(rel: &Path) -> bool {
     }
 }
 
-fn copy_filtered(from: &Path, to: &Path, skip: impl Fn(&Path) -> bool) -> Result<()> {
+/// Copies `from` to `to`, leaving out what `skip` names and bookkeeping; `copy` writes each
+/// file, given its path relative to `from`, its source and its destination.
+fn copy_filtered(
+    from: &Path,
+    to: &Path,
+    skip: impl Fn(&Path) -> bool,
+    mut copy: impl FnMut(&Path, &Path, &Path) -> Result<()>,
+) -> Result<()> {
     let walk = walkdir::WalkDir::new(from).into_iter().filter_entry(|e| {
         e.path()
             .strip_prefix(from)
@@ -442,7 +489,7 @@ fn copy_filtered(from: &Path, to: &Path, skip: impl Fn(&Path) -> bool) -> Result
         if entry.file_type().is_dir() {
             std::fs::create_dir_all(&dest).map_err(io(&dest))?;
         } else if !BOOKKEEPING.contains(&name.as_ref()) && !is_housekeeping(entry.path()) {
-            std::fs::copy(entry.path(), &dest).map_err(io(entry.path()))?;
+            copy(rel, entry.path(), &dest)?;
         }
     }
     Ok(())
@@ -1051,7 +1098,7 @@ mod tests {
             write(&kit.join(rel), "x");
         }
         let release = tmp.path().join("release");
-        copy_toolkit(&kit, &release).unwrap();
+        copy_toolkit(&verified(&kit), &release).unwrap();
         for rel in dropped {
             assert!(!release.join(rel).exists(), "{rel} was copied");
         }
@@ -1061,6 +1108,68 @@ mod tests {
         for dir in [r"PSAppDeployToolkit\ADMX", r"PSAppDeployToolkit\Frontend"] {
             assert!(!release.join(dir).exists(), "{dir} was created");
         }
+    }
+
+    /// `kit` as `acquire` hands it over: with the record of every file's SHA-256.
+    fn verified(kit: &Path) -> Toolkit {
+        let files = walkdir::WalkDir::new(kit)
+            .into_iter()
+            .map(std::result::Result::unwrap)
+            .filter(|e| e.file_type().is_file())
+            .map(|e| {
+                let rel = e.path().strip_prefix(kit).unwrap();
+                (
+                    rel.to_string_lossy().replace('\\', "/"),
+                    adtwrap_inspect::sha256_file(e.path()).unwrap(),
+                )
+            })
+            .collect();
+        Toolkit {
+            version: "4.1.8".into(),
+            dir: kit.to_path_buf(),
+            source: "local module".into(),
+            signer: None,
+            sha256: None,
+            acquired: "2026-10-18".into(),
+            files,
+        }
+    }
+
+    /// A toolkit file changed, added or removed in the cache after it was checked never
+    /// reaches the release.
+    #[test]
+    fn toolkit_files_changed_after_the_check_are_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let kit = tmp.path().join("toolkit");
+        let module = r"PSAppDeployToolkit\PSAppDeployToolkit.psm1";
+        write(&kit.join("Invoke-AppDeployToolkit.ps1"), "skeleton");
+        write(&kit.join(module), "module");
+        write(&kit.join(r"Config\config.psd1"), "config");
+        write(
+            &kit.join(r"PSAppDeployToolkit\ADMX\PSAppDeployToolkit.admx"),
+            "x",
+        );
+        let toolkit = verified(&kit);
+        let copy = |n: &str| copy_toolkit(&toolkit, &tmp.path().join(n));
+
+        // Left out: the ADMX template can go without anything missing.
+        std::fs::remove_dir_all(kit.join(r"PSAppDeployToolkit\ADMX")).unwrap();
+        copy("as-verified").unwrap();
+
+        write(&kit.join(module), "swapped");
+        let e = copy("changed").unwrap_err().to_string();
+        assert!(e.contains("changed after"), "{e}");
+        assert!(!tmp.path().join("changed").join(module).exists());
+        write(&kit.join(module), "module");
+
+        write(&kit.join(r"PSAppDeployToolkit\Extra.ps1"), "added");
+        let e = copy("added").unwrap_err().to_string();
+        assert!(e.contains("is not one of the files"), "{e}");
+        std::fs::remove_file(kit.join(r"PSAppDeployToolkit\Extra.ps1")).unwrap();
+
+        std::fs::remove_file(kit.join(r"Config\config.psd1")).unwrap();
+        let e = copy("removed").unwrap_err().to_string();
+        assert!(e.contains("Config/config.psd1"), "{e}");
     }
 
     #[test]

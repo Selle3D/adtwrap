@@ -186,7 +186,8 @@ pub fn session_step(
     let ignore = footprint_ignore(company, &t.pd.project);
     let r = session.sandbox.run_step(&step.step(mode), log)?;
     save(settings, &session)?;
-    let out = session.sandbox.out(r.number);
+    // The step just run, by the host's count: `r.number` is what the sandbox wrote.
+    let out = session.sandbox.out(session.sandbox.steps);
     let docs = t.package.documentation();
     let rec = Recording {
         earlier: session.previous.as_deref(),

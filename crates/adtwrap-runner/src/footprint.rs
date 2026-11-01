@@ -400,7 +400,11 @@ pub fn suggest_detection(entries: &[Entry]) -> Vec<DetectionSuggestion> {
                 ("%ProgramFiles%", r)
             } else {
                 // A per-user install: C:\Users\<user>\AppData\Local\Programs\...
-                let at = lower.find(r"\appdata\local\programs")?;
+                // Searched in the folder, not the whole item, so the slice below stays inside
+                // it (a file named Programs* in AppData\Local must not reach past its end).
+                let at = folder
+                    .to_ascii_lowercase()
+                    .find(r"\appdata\local\programs")?;
                 if !lower.starts_with(r"c:\users\") {
                     return None;
                 }
@@ -674,6 +678,27 @@ mod tests {
                 file: "7zFM.exe".into(),
                 check: FileCheck::Version(VersionOp::GreaterThanOrEqual),
                 value: Some("25.1.0.0".into()),
+                wow6432: false,
+            }
+        );
+    }
+
+    /// A file named Programs* right in AppData\Local is no per-user program, and its name
+    /// never takes the folder slice past its end.
+    #[test]
+    fn a_programs_file_in_local_app_data_is_no_program() {
+        let text = "+\tF\tC:\\Users\\WDAGUtilityAccount\\AppData\\Local\\Programs.tmp\t500|1\n\
++\tF\tC:\\Users\\WDAGUtilityAccount\\AppData\\Local\\Programs.exe\t500|1|1.0.0.0\n\
++\tF\tC:\\Users\\WDAGUtilityAccount\\AppData\\Local\\Programs\\App\\app.exe\t100|1|2.0.0.0\n";
+        let s = suggest_detection(&parse(text));
+        assert_eq!(s.len(), 1, "{s:#?}");
+        assert_eq!(
+            s[0].rule,
+            DetectionRule::File {
+                path: r"%LOCALAPPDATA%\Programs\App".into(),
+                file: "app.exe".into(),
+                check: FileCheck::Version(VersionOp::GreaterThanOrEqual),
+                value: Some("2.0.0.0".into()),
                 wow6432: false,
             }
         );
