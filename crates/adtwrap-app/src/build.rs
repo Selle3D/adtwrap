@@ -27,6 +27,13 @@ const BOOKKEEPING: &[&str] = &[
     "Add Supporting Files Here.txt",
 ];
 
+/// Whether `path` is bookkeeping or housekeeping, left out of every copy by its name.
+fn is_bookkeeping(path: &Path) -> bool {
+    path.file_name()
+        .is_some_and(|n| BOOKKEEPING.contains(&n.to_string_lossy().as_ref()))
+        || is_housekeeping(path)
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct BuildOptions {
     /// PSADT version; defaults to the setting.
@@ -395,7 +402,10 @@ fn copy_tree(from: &Path, to: &Path) -> Result<()> {
         from,
         to,
         |_| false,
-        |_, from, dest| std::fs::copy(from, dest).map(drop).map_err(io(from)),
+        |rel, dest| {
+            let src = from.join(rel);
+            std::fs::copy(&src, dest).map(drop).map_err(io(&src))
+        },
     )
 }
 
@@ -409,7 +419,7 @@ fn copy_tree(from: &Path, to: &Path) -> Result<()> {
 /// removed there after `acquire` checked the folder stops the build.
 fn copy_toolkit(toolkit: &Toolkit, to: &Path) -> Result<()> {
     let mut copied = std::collections::BTreeSet::new();
-    copy_filtered(&toolkit.dir, to, is_client_unused, |rel, _, dest| {
+    copy_filtered(&toolkit.dir, to, is_client_unused, |rel, dest| {
         let bytes = toolkit.read_verified(rel)?;
         std::fs::write(dest, bytes).map_err(io(dest))?;
         copied.insert(rel.to_path_buf());
@@ -421,13 +431,7 @@ fn copy_toolkit(toolkit: &Toolkit, to: &Path) -> Result<()> {
         .map(String::as_str)
         .filter(|k| {
             let rel = Path::new(k);
-            let name = rel.file_name().unwrap_or_default().to_string_lossy();
-            !copied.contains(rel)
-                && !rel
-                    .ancestors()
-                    .any(|a| !a.as_os_str().is_empty() && is_client_unused(a))
-                && !BOOKKEEPING.contains(&name.as_ref())
-                && !is_housekeeping(rel)
+            !copied.contains(rel) && !is_client_unused(rel) && !is_bookkeeping(rel)
         })
         .collect();
     if !gone.is_empty() {
@@ -465,12 +469,12 @@ pub(crate) fn is_client_unused(rel: &Path) -> bool {
 }
 
 /// Copies `from` to `to`, leaving out what `skip` names and bookkeeping; `copy` writes each
-/// file, given its path relative to `from`, its source and its destination.
+/// file, given its path relative to `from` and its destination.
 fn copy_filtered(
     from: &Path,
     to: &Path,
     skip: impl Fn(&Path) -> bool,
-    mut copy: impl FnMut(&Path, &Path, &Path) -> Result<()>,
+    mut copy: impl FnMut(&Path, &Path) -> Result<()>,
 ) -> Result<()> {
     let walk = walkdir::WalkDir::new(from).into_iter().filter_entry(|e| {
         e.path()
@@ -484,12 +488,11 @@ fn copy_filtered(
             .strip_prefix(from)
             .expect("under the walk root");
         let dest = to.join(rel);
-        let name = entry.file_name().to_string_lossy();
         refuse_link(&entry)?;
         if entry.file_type().is_dir() {
             std::fs::create_dir_all(&dest).map_err(io(&dest))?;
-        } else if !BOOKKEEPING.contains(&name.as_ref()) && !is_housekeeping(entry.path()) {
-            copy(rel, entry.path(), &dest)?;
+        } else if !is_bookkeeping(rel) {
+            copy(rel, &dest)?;
         }
     }
     Ok(())
@@ -558,13 +561,9 @@ fn overlay_template(name: &str, dir: &Path, toolkit: &Toolkit, release: &Path) -
     for entry in &files {
         let rel = entry.path().strip_prefix(dir).expect("under the walk root");
         let dest = release.join(rel);
-        let name = entry.file_name().to_string_lossy();
         if entry.file_type().is_dir() {
             std::fs::create_dir_all(&dest).map_err(io(&dest))?;
-        } else if !is_verified_toolkit_file(rel)
-            && !BOOKKEEPING.contains(&name.as_ref())
-            && !is_housekeeping(entry.path())
-        {
+        } else if !is_verified_toolkit_file(rel) && !is_bookkeeping(rel) {
             std::fs::copy(entry.path(), &dest).map_err(io(entry.path()))?;
         }
     }

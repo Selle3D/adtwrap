@@ -984,6 +984,25 @@ fn refresh_report(pd: &ProjectDir, package: &PackagePath) -> Result<()> {
 mod tests {
     use super::*;
 
+    /// A silent step `number` that ran without a check, screenshot or footprint.
+    fn step(kind: &str, number: u32) -> StepResult {
+        StepResult {
+            kind: kind.into(),
+            mode: "Silent".into(),
+            exit_code: 0,
+            detection: "installed".into(),
+            previous: false,
+            previous_detection: None,
+            number,
+            seconds: None,
+            footprint: false,
+            check: None,
+            check_passed: None,
+            check_detail: None,
+            screenshot: None,
+        }
+    }
+
     #[test]
     fn the_company_ignore_list_is_edited_as_a_list() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1299,19 +1318,10 @@ mod tests {
     #[test]
     fn checks_are_judged() {
         let result = |check: &str, exit_code: i64| StepResult {
-            kind: "Uninstall".into(),
-            mode: "Silent".into(),
             exit_code,
             detection: "not installed".into(),
-            previous: false,
-            previous_detection: None,
-            number: 1,
-            seconds: None,
-            footprint: false,
             check: Some(check.into()),
-            check_passed: None,
-            check_detail: None,
-            screenshot: None,
+            ..step("Uninstall", 1)
         };
         assert!(
             judge_check(&result("uninstall_missing", 1605), None)
@@ -1369,19 +1379,8 @@ mod tests {
         };
         let kept = |screenshot: &str| {
             let r = StepResult {
-                kind: "Launch".into(),
-                mode: "Silent".into(),
-                exit_code: 0,
-                detection: "installed".into(),
-                previous: false,
-                previous_detection: None,
-                number: 2,
-                seconds: None,
-                footprint: false,
-                check: None,
-                check_passed: None,
-                check_detail: None,
                 screenshot: Some(screenshot.into()),
+                ..step("Launch", 2)
             };
             to_run(r, &rec, &mut |_| {}).screenshot
         };

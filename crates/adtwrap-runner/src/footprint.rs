@@ -402,12 +402,12 @@ pub fn suggest_detection(entries: &[Entry]) -> Vec<DetectionSuggestion> {
                 // A per-user install: C:\Users\<user>\AppData\Local\Programs\...
                 // Searched in the folder, not the whole item, so the slice below stays inside
                 // it (a file named Programs* in AppData\Local must not reach past its end).
-                let at = folder
-                    .to_ascii_lowercase()
-                    .find(r"\appdata\local\programs")?;
+                // `folder` is a prefix of the item, so `lower` cut to its length is `folder`
+                // lowercased.
                 if !lower.starts_with(r"c:\users\") {
                     return None;
                 }
+                let at = lower[..folder.len()].find(r"\appdata\local\programs")?;
                 (
                     "%LOCALAPPDATA%\\Programs",
                     &folder[at + r"\appdata\local\programs".len()..],

@@ -726,6 +726,14 @@ pub fn unzip(bytes: &[u8], dest: &Path) -> Result<()> {
 mod tests {
     use super::*;
 
+    /// A toolkit 9.9.9 as a marker describes it, with no files listed.
+    fn test_toolkit() -> Toolkit {
+        serde_json::from_str(
+            r#"{"version":"9.9.9","source":"local module","signer":null,"sha256":null,"acquired":"2026-10-01"}"#,
+        )
+        .unwrap()
+    }
+
     #[test]
     fn base64_matches_reference() {
         assert_eq!(base64(b""), "");
@@ -823,10 +831,7 @@ mod tests {
         std::fs::create_dir_all(dir.join(MODULE)).unwrap();
         std::fs::write(dir.join("Invoke-AppDeployToolkit.ps1"), "x").unwrap();
         std::fs::write(dir.join(MODULE).join(format!("{MODULE}.psd1")), "@{}").unwrap();
-        let mut t: Toolkit = serde_json::from_str(
-            r#"{"version":"9.9.9","source":"local module","signer":null,"sha256":null,"acquired":"2026-10-01"}"#,
-        )
-        .unwrap();
+        let mut t: Toolkit = test_toolkit();
         // A marker that lists the files as they are, as anyone who changed them could write.
         t.files = hash_tree(&dir).unwrap();
         std::fs::write(dir.join(MARKER), serde_json::to_string(&t).unwrap()).unwrap();
@@ -869,10 +874,7 @@ mod tests {
         std::fs::create_dir_all(dir.join(MODULE)).unwrap();
         std::fs::write(dir.join("Invoke-AppDeployToolkit.ps1"), "x").unwrap();
         std::fs::write(dir.join(MODULE).join(format!("{MODULE}.psd1")), "@{}").unwrap();
-        let t: Toolkit = serde_json::from_str(
-            r#"{"version":"9.9.9","source":"local module","signer":null,"sha256":null,"acquired":"2026-10-01"}"#,
-        )
-        .unwrap();
+        let t: Toolkit = test_toolkit();
         std::fs::write(dir.join(MARKER), serde_json::to_string(&t).unwrap()).unwrap();
         let file = |rel| verified_file_with(cache.path(), records.path(), "9.9.9", rel);
 
@@ -906,10 +908,7 @@ mod tests {
         let rel = Path::new(MODULE).join(format!("{MODULE}.psm1"));
         std::fs::create_dir_all(dir.path().join(MODULE)).unwrap();
         std::fs::write(dir.path().join(&rel), "verified").unwrap();
-        let mut t: Toolkit = serde_json::from_str(
-            r#"{"version":"9.9.9","source":"local module","signer":null,"sha256":null,"acquired":"2026-10-01"}"#,
-        )
-        .unwrap();
+        let mut t: Toolkit = test_toolkit();
         t.dir = dir.path().to_path_buf();
         t.files = hash_tree(dir.path()).unwrap();
         assert_eq!(t.read_verified(&rel).unwrap(), b"verified");
