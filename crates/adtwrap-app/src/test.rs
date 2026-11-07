@@ -370,10 +370,10 @@ pub(crate) fn to_run(r: StepResult, rec: &Recording<'_>, log: Log<'_>) -> TestRu
             c.detail
         ));
     }
-    let screenshot = match (rec.out, &r.screenshot) {
-        (Some(out), Some(name)) => keep_screenshot(&out.join(name), rec, r.number),
-        _ => None,
-    };
+    let screenshot = rec
+        .out
+        .and_then(|out| adtwrap_runner::open_screenshot(out, &r))
+        .and_then(|from| keep_screenshot(from, rec, r.number));
     let earlier = rec.earlier.unwrap_or("earlier version");
     let kind = if r.previous {
         format!("{} {earlier} (earlier version)", r.kind)
@@ -404,13 +404,15 @@ pub(crate) fn to_run(r: StepResult, rec: &Recording<'_>, log: Log<'_>) -> TestRu
 }
 
 /// Copies a screenshot from the sandbox output into `Documentation\screenshots`, named by
-/// the run's time and the step; the path returned is relative to `Documentation`.
-fn keep_screenshot(from: &Path, rec: &Recording<'_>, number: u32) -> Option<String> {
+/// the run's time and the step; the path returned is relative to `Documentation`. It is read
+/// from the file already opened: a path into the sandbox output could lead elsewhere by now.
+fn keep_screenshot(mut from: std::fs::File, rec: &Recording<'_>, number: u32) -> Option<String> {
     let stamp: String = rec.when.chars().filter(char::is_ascii_digit).collect();
     let name = format!("test-{stamp}-{number}.png");
     let dir = rec.docs.join("screenshots");
     std::fs::create_dir_all(&dir).ok()?;
-    std::fs::copy(from, dir.join(&name)).ok()?;
+    let mut to = std::fs::File::create(dir.join(&name)).ok()?;
+    std::io::copy(&mut from, &mut to).ok()?;
     Some(format!("screenshots/{name}"))
 }
 
@@ -982,6 +984,25 @@ fn refresh_report(pd: &ProjectDir, package: &PackagePath) -> Result<()> {
 mod tests {
     use super::*;
 
+    /// A silent step `number` that ran without a check, screenshot or footprint.
+    fn step(kind: &str, number: u32) -> StepResult {
+        StepResult {
+            kind: kind.into(),
+            mode: "Silent".into(),
+            exit_code: 0,
+            detection: "installed".into(),
+            previous: false,
+            previous_detection: None,
+            number,
+            seconds: None,
+            footprint: false,
+            check: None,
+            check_passed: None,
+            check_detail: None,
+            screenshot: None,
+        }
+    }
+
     #[test]
     fn the_company_ignore_list_is_edited_as_a_list() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1297,19 +1318,10 @@ mod tests {
     #[test]
     fn checks_are_judged() {
         let result = |check: &str, exit_code: i64| StepResult {
-            kind: "Uninstall".into(),
-            mode: "Silent".into(),
             exit_code,
             detection: "not installed".into(),
-            previous: false,
-            previous_detection: None,
-            number: 1,
-            seconds: None,
-            footprint: false,
             check: Some(check.into()),
-            check_passed: None,
-            check_detail: None,
-            screenshot: None,
+            ..step("Uninstall", 1)
         };
         assert!(
             judge_check(&result("uninstall_missing", 1605), None)
@@ -1344,6 +1356,49 @@ mod tests {
             )
             .is_none()
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn only_a_steps_own_screenshot_reaches_the_documentation() {
+        let tmp = tempfile::tempdir().unwrap();
+        let out = tmp.path().join("out");
+        std::fs::create_dir(&out).unwrap();
+        std::fs::write(out.join("screenshot-2.png"), "shot").unwrap();
+        let secret = tmp.path().join("secret.txt");
+        std::fs::write(&secret, "secret").unwrap();
+        let docs = tmp.path().join("Documentation");
+        let ignore = Ignore::default();
+        let rec = Recording {
+            earlier: None,
+            when: "2026-10-17 10:00",
+            place: "Windows Sandbox",
+            out: Some(&out),
+            ignore: &ignore,
+            docs: &docs,
+        };
+        let kept = |screenshot: &str| {
+            let r = StepResult {
+                screenshot: Some(screenshot.into()),
+                ..step("Launch", 2)
+            };
+            to_run(r, &rec, &mut |_| {}).screenshot
+        };
+        for bad in [
+            secret.to_str().unwrap(),
+            r"\\server\share\secret.txt",
+            r"..\secret.txt",
+            r".\screenshot-2.png",
+            "secret.txt",
+            "screenshot-3.png",
+            "screenshot-2.png:hidden",
+        ] {
+            assert_eq!(kept(bad), None, "{bad}");
+        }
+        assert!(!docs.exists());
+        let path = kept("screenshot-2.png").unwrap();
+        assert_eq!(path, "screenshots/test-202610171000-2.png");
+        assert_eq!(std::fs::read_to_string(docs.join(path)).unwrap(), "shot");
     }
 
     #[test]

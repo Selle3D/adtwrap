@@ -547,13 +547,17 @@ pub fn template_script_get(
         }
         let settings = state.settings();
         let version = &settings.psadt.default_version;
-        let toolkit = adtwrap_psadt::cached(&adtwrap_app::cache_dir(&settings), version)
-            .ok_or_else(|| {
-                format!(
-                    "PSAppDeployToolkit {version} is not downloaded yet; build a package or fetch it in Settings > Toolkit first"
-                )
-            })?;
-        std::fs::copy(toolkit.dir.join(SCRIPT), &path).map_err(e)?;
+        // Checked against the packager's record of the verified toolkit, and the very bytes
+        // checked are written: the cache may be shared.
+        let script =
+            adtwrap_psadt::verified_file(&adtwrap_app::cache_dir(&settings), version, SCRIPT)
+                .map_err(e)?
+                .ok_or_else(|| {
+                    format!(
+                        "PSAppDeployToolkit {version} is not downloaded and verified yet; build a package or fetch it in Settings > Toolkit first"
+                    )
+                })?;
+        std::fs::write(&path, script).map_err(e)?;
     }
     std::fs::read_to_string(&path).map(Some).map_err(e)
 }

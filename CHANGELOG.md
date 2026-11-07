@@ -93,6 +93,23 @@ All notable changes to adtwrap are listed here. The format follows
   content of the one in production.
 - The Publish step checks the Workspace ONE detection script against the project and warns
   when it differs.
+- A new PSAppDeployToolkit is fetched, signature-checked and hashed in the packager's own
+  `%LOCALAPPDATA%\adtwrap\verified-toolkits`, and only then copied into the cache, so
+  someone who can write to a shared cache cannot change files between the check and the
+  record. A build reads each toolkit file once, checks it against the packager's record
+  (not the cache's own list) and writes those bytes to `Release\PSADT`; a file changed,
+  added or removed since the check stops the build.
+- "Customise the script…" for a template copies the toolkit's script only when it matches
+  the packager's record, the same check a build makes. A cached toolkit with no such record
+  is refused until it is fetched again.
+- A Windows Sandbox test takes a screenshot only under the name `run.ps1` gives it, opened
+  without following links, so an installer under test can no longer make the host copy
+  another file into Documentation or open a network path. A session step finds its folder
+  by its own step number.
+- A file named `Programs…` directly in a user's `AppData\Local` no longer stops a test
+  run before its results and footprint are saved.
+- pulldown-cmark updated to 0.13.6 for RUSTSEC-2026-0414 and -0433; adtwrap does not turn
+  on wikilinks, which both need.
 
 **Upgrading:** build packages again before publishing them to Configuration Manager; a
 manifest from an earlier build is refused.
