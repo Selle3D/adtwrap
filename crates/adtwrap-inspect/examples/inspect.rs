@@ -17,9 +17,9 @@ fn main() {
                     info.product_code,
                     info.signature.as_ref().map(|s| (s.valid, s.signer.clone())),
                     info.icon_png.as_ref().map_or(0, Vec::len),
-                    p.project.app.vendor,
-                    p.project.app.name,
-                    p.project.app.version,
+                    printable(&p.project.app.vendor),
+                    printable(&p.project.app.name),
+                    printable(&p.project.app.version),
                     p.project.install.first().map(|a| &a.params),
                     info.notes
                 );
@@ -27,4 +27,17 @@ fn main() {
             Err(e) => println!("{arg}: {e}\n"),
         }
     }
+}
+
+/// Escapes control characters in installer metadata so they cannot drive the terminal.
+fn printable(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        if c.is_control() {
+            out.extend(c.escape_unicode());
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
