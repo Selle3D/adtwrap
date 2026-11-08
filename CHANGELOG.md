@@ -110,6 +110,11 @@ All notable changes to adtwrap are listed here. The format follows
   run before its results and footprint are saved.
 - pulldown-cmark updated to 0.13.6 for RUSTSEC-2026-0414 and -0433; adtwrap does not turn
   on wikilinks, which both need.
+- An installer whose Authenticode check fails no longer has the name on its certificate
+  saved as its signer, so the Source step and PACKAGING-REPORT.md no longer show an
+  unverified publisher.
+- The `inspect` example shows control characters in an installer's vendor, name and
+  version as escapes instead of passing them to the terminal.
 
 **Upgrading:** build packages again before publishing them to Configuration Manager; a
 manifest from an earlier build is refused.

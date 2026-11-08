@@ -129,7 +129,13 @@ pub fn suggest(info: &InstallerInfo) -> Proposal {
         product_code: info.product_code.clone(),
         upgrade_code: info.upgrade_code.clone(),
         product_version: info.product_version.clone(),
-        signer: info.signature.as_ref().and_then(|s| s.signer.clone()),
+        // A name read from a signature that failed verification is whatever the
+        // certificate claims; only a valid signature vouches for the publisher.
+        signer: info
+            .signature
+            .as_ref()
+            .filter(|s| s.valid)
+            .and_then(|s| s.signer.clone()),
     });
 
     if is_msi {
@@ -409,5 +415,25 @@ mod tests {
     #[test]
     fn helpers_are_not_processes_to_close() {
         assert!(is_helper("Uninstall") && is_helper("unins000") && !is_helper("7zFM"));
+    }
+
+    #[test]
+    fn signer_is_recorded_only_for_a_valid_signature() {
+        let signer = |valid: bool| {
+            let mut info = InstallerInfo::new(
+                InstallerKind::Exe,
+                std::path::Path::new("setup.exe"),
+                0,
+                String::new(),
+            );
+            info.signature = Some(crate::Signature {
+                valid,
+                signer: Some("Google LLC".into()),
+                status: String::new(),
+            });
+            suggest(&info).project.source.and_then(|s| s.signer)
+        };
+        assert_eq!(signer(true).as_deref(), Some("Google LLC"));
+        assert_eq!(signer(false), None);
     }
 }
