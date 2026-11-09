@@ -12,6 +12,35 @@ use adtwrap_workspace::{Company, Settings};
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand, ValueEnum};
 
+// What this prints holds text from installers, file names, sandbox runs and records written
+// by earlier runs. These shadow the std macros for the whole file, so none of it can reach
+// the terminal with an escape sequence in it.
+macro_rules! println {
+    ($($t:tt)*) => { ::std::println!("{}", terminal_safe(&format!($($t)*))) };
+}
+macro_rules! eprintln {
+    ($($t:tt)*) => { ::std::eprintln!("{}", terminal_safe(&format!($($t)*))) };
+}
+
+/// `s` with control characters (C0 but newline and tab, DEL, C1) shown as `\u{…}` escapes,
+/// so a terminal shows them instead of acting on them.
+fn terminal_safe(s: &str) -> std::borrow::Cow<'_, str> {
+    let unsafe_char = |c: char| c.is_control() && c != '\n' && c != '\t';
+    if !s.chars().any(unsafe_char) {
+        return s.into();
+    }
+    s.chars()
+        .map(|c| {
+            if unsafe_char(c) {
+                c.escape_unicode().to_string()
+            } else {
+                c.to_string()
+            }
+        })
+        .collect::<String>()
+        .into()
+}
+
 #[derive(Parser)]
 #[command(
     name = "adtwrap",
@@ -868,4 +897,19 @@ fn print_check(c: &adtwrap_app::CheckResult) {
         c.name,
         c.detail
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::terminal_safe;
+
+    #[test]
+    fn control_characters_are_shown_not_sent() {
+        assert_eq!(terminal_safe("7-Zip 24.09\tx64\n"), "7-Zip 24.09\tx64\n");
+        assert_eq!(terminal_safe("Contoso — Ünïcode"), "Contoso — Ünïcode");
+        assert_eq!(
+            terminal_safe("a\u{1b}]8;;http://x\u{7}b\r\u{7f}\u{9b}c"),
+            r"a\u{1b}]8;;http://x\u{7}b\u{d}\u{7f}\u{9b}c"
+        );
+    }
 }
