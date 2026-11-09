@@ -119,6 +119,9 @@ All notable changes to adtwrap are listed here. The format follows
   `.adtwrap` folder or on a drive. A network (`\\host\…`) or device (`\\?\…`) path stops
   the build, so whoever can write the shared `company.toml` can no longer make a build sign
   in to a host they chose.
+- A new version stops at a link (symbolic link or junction) in the previous version's
+  project, documentation or version folder instead of copying what it points at into the
+  new version, and leaves no half-made version behind. A build already refused such links.
 
 **Upgrading:** build packages again before publishing them to Configuration Manager; a
 manifest from an earlier build is refused.

@@ -147,11 +147,26 @@ fn is_installer_media(path: &Path) -> bool {
     )
 }
 
+/// Refuses a link (symbolic link or junction) where a new version copies from: copying
+/// would follow it and turn whatever it points at into a real file of the new version. A
+/// build refuses links in a package's files the same way.
+fn refuse_link(path: &Path) -> Result<()> {
+    match std::fs::symlink_metadata(path) {
+        Ok(m) if m.file_type().is_symlink() => Err(Error::Invalid(format!(
+            "{} is a link; a new version copies only files and folders that are really there. Replace it with the file itself.",
+            path.display()
+        ))),
+        _ => Ok(()),
+    }
+}
+
 fn copy_tree(from: &Path, to: &Path, skip: &dyn Fn(&Path) -> bool) -> Result<()> {
-    for entry in walkdir::WalkDir::new(from)
-        .into_iter()
-        .filter_map(std::result::Result::ok)
-    {
+    for entry in walkdir::WalkDir::new(from) {
+        let entry =
+            entry.map_err(|e| Error::Invalid(format!("cannot read {}: {e}", from.display())))?;
+        if entry.path_is_symlink() {
+            refuse_link(entry.path())?;
+        }
         let rel = entry
             .path()
             .strip_prefix(from)
@@ -182,6 +197,18 @@ pub fn new_version_from(previous: &PackagePath, version: &str) -> Result<Package
             previous.dir().display()
         )));
     }
+    for dir in [previous.dir(), previous.project(), previous.documentation()] {
+        refuse_link(&dir)?;
+    }
+    let made = copy_version(previous, &next, version);
+    if made.is_err() {
+        // Nothing of a half-made version stays behind to block the next try.
+        let _ = std::fs::remove_dir_all(next.dir());
+    }
+    made.map(|()| next)
+}
+
+fn copy_version(previous: &PackagePath, next: &PackagePath, version: &str) -> Result<()> {
     std::fs::create_dir_all(next.documentation()).map_err(io(next.documentation()))?;
     std::fs::create_dir_all(next.release()).map_err(io(next.release()))?;
 
@@ -195,6 +222,7 @@ pub fn new_version_from(previous: &PackagePath, version: &str) -> Result<Package
     }
     for doc in [NOTES, CHANGELOG] {
         let src = previous.documentation().join(doc);
+        refuse_link(&src)?;
         if src.is_file() {
             std::fs::copy(&src, next.documentation().join(doc)).map_err(io(&src))?;
         }
@@ -219,7 +247,7 @@ pub fn new_version_from(previous: &PackagePath, version: &str) -> Result<Package
     ed.set::<String>(&["app", "revision"], None)?;
     ed.set::<String>(&["source"], None)?;
     ed.save()?;
-    Ok(next)
+    Ok(())
 }
 
 #[cfg(test)]
@@ -302,5 +330,43 @@ mod tests {
             PackagePath::from_project_dir(dir.path(), &next.project()),
             Some(next)
         );
+    }
+
+    fn junction(link: &Path, target: &Path) {
+        let made = std::process::Command::new("cmd.exe")
+            .arg("/c")
+            .arg("mklink")
+            .arg("/J")
+            .arg(link)
+            .arg(target)
+            .output()
+            .unwrap();
+        assert!(made.status.success());
+    }
+
+    /// A link in the previous version is refused, not followed into the new one, and no
+    /// half-made version is left behind.
+    #[test]
+    fn links_are_not_copied_into_a_new_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = dir.path().join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("secret.txt"), "x").unwrap();
+        let p = PackagePath::new(dir.path(), "Igor Pavlov", "7-Zip", "24.09").unwrap();
+        p.create(Project::new(App::new("Igor Pavlov", "7-Zip", "24.09")), "")
+            .unwrap();
+
+        junction(&p.project().join("SupportFiles/linked"), &outside);
+        let e = new_version_from(&p, "25.01").unwrap_err();
+        assert!(e.to_string().contains("is a link"), "{e}");
+        let next = PackagePath::new(dir.path(), "Igor Pavlov", "7-Zip", "25.01").unwrap();
+        assert!(!next.dir().exists(), "a half-made version stays behind");
+
+        std::fs::remove_dir(p.project().join("SupportFiles/linked")).unwrap();
+        std::fs::remove_dir_all(p.documentation()).unwrap();
+        junction(&p.documentation(), &outside);
+        let e = new_version_from(&p, "25.01").unwrap_err();
+        assert!(e.to_string().contains("is a link"), "{e}");
+        assert!(!next.dir().exists());
     }
 }
