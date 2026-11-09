@@ -122,6 +122,9 @@ All notable changes to adtwrap are listed here. The format follows
 - A new version stops at a link (symbolic link or junction) in the previous version's
   project, documentation or version folder instead of copying what it points at into the
   new version, and leaves no half-made version behind. A build already refused such links.
+- The command line shows control characters as `\u{…}` escapes in everything it prints,
+  so text from an installer, a file name, a sandbox run or an earlier test record cannot
+  send escape sequences to the terminal.
 
 **Upgrading:** build packages again before publishing them to Configuration Manager; a
 manifest from an earlier build is refused.
