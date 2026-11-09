@@ -5,6 +5,8 @@ All notable changes to adtwrap are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-11-09
+
 ### Added
 
 - Templates: a company's packaging standards, made in Settings → Templates and chosen in a
@@ -17,15 +19,6 @@ All notable changes to adtwrap are listed here. The format follows
   template is what new packages start with. Settings live in
   `.adtwrap\templates\<name>\template.toml`; a folder without one still works as before.
 - The `config.psd1` tables offer the toolkit's own keys with their defaults and comments.
-
-### Changed
-
-- The Toolkit config step is gone: a package's `config.psd1` values are under General → More
-  options, and the template sets them. The rail has eleven steps.
-- The Package defaults tab is replaced by Templates. CompanyName, branding, the Active Setup
-  prefix and the default template moved from the Company tab into templates. Defaults in an
-  existing `company.toml` keep working, and Templates offers to move them into a template.
-
 - Settings and installers for each user of a package that installs as SYSTEM, through
   Active Setup. A new Per user step (`[per_user]` in `adtwrap.toml`) takes HKCU values,
   files for the profile folders and an installer that only installs per user. A script
@@ -72,6 +65,11 @@ All notable changes to adtwrap are listed here. The format follows
 
 ### Changed
 
+- The Toolkit config step is gone: a package's `config.psd1` values are under General → More
+  options, and the template sets them. The rail has eleven steps.
+- The Package defaults tab is replaced by Templates. CompanyName, branding, the Active Setup
+  prefix and the default template moved from the Company tab into templates. Defaults in an
+  existing `company.toml` keep working, and Templates offers to move them into a template.
 - Network access in the sandbox is set in Settings → Test and sandbox, no longer on the
   Test step.
 
