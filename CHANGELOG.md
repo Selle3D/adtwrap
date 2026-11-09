@@ -115,6 +115,10 @@ All notable changes to adtwrap are listed here. The format follows
   unverified publisher.
 - The `inspect` example shows control characters in an installer's vendor, name and
   version as escapes instead of passing them to the terminal.
+- A company's PFX file (`signing.pfx_path` in `company.toml`) must be a path in its
+  `.adtwrap` folder or on a drive. A network (`\\host\…`) or device (`\\?\…`) path stops
+  the build, so whoever can write the shared `company.toml` can no longer make a build sign
+  in to a host they chose.
 
 **Upgrading:** build packages again before publishing them to Configuration Manager; a
 manifest from an earlier build is refused.

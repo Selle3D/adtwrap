@@ -152,7 +152,7 @@ pub fn sign(company: &Company, files: &[PathBuf], log: Log<'_>) -> Result<()> {
                 .as_deref()
                 .filter(|p| !p.trim().is_empty())
                 .ok_or_else(|| Error::Other("signing: the company has no PFX file".into()))?;
-            let pfx = company_path(company, pfx);
+            let pfx = company_path(company, pfx)?;
             let pw = adtwrap_workspace::secret::get(&pfx_secret(&company.name))?.ok_or_else(|| {
                 Error::Other(format!(
                     "signing: no PFX password for {} in Credential Manager; set it under the company's code signing",
@@ -191,14 +191,24 @@ pub fn sign(company: &Company, files: &[PathBuf], log: Log<'_>) -> Result<()> {
     Ok(())
 }
 
-/// A path in company settings: absolute, or relative to `<root>\.adtwrap`.
-fn company_path(company: &Company, p: &str) -> PathBuf {
+/// A path in company settings: on a drive (`C:\…`), or relative to `<root>\.adtwrap`.
+/// `company.toml` is on a share others can write to, so a network (`\\host\…`) or device
+/// (`\\?\…`, `\\.\…`) path is refused: opening it would make this machine sign in to a
+/// host whoever wrote the file chose.
+fn company_path(company: &Company, p: &str) -> Result<PathBuf> {
+    let mut lead = p.chars().take(2);
+    if lead.all(|c| c == '\\' || c == '/') {
+        return Err(Error::Other(format!(
+            "signing: the PFX file {p} is a network or device path; put it in the company's \
+             .adtwrap folder (a relative path) or on a local drive"
+        )));
+    }
     let path = Path::new(p);
-    if path.is_absolute() {
+    Ok(if path.is_absolute() {
         path.into()
     } else {
         company.meta_dir().join(p)
-    }
+    })
 }
 
 #[cfg(test)]
@@ -266,6 +276,35 @@ mod tests {
         assert!(e.to_string().contains("thumbprint"));
         let e = sign(&company(SigningMethod::TrustedSigning), &[], &mut |_| {}).unwrap_err();
         assert!(e.to_string().contains("Trusted Signing"));
+    }
+
+    /// A PFX path from the shared company settings never names a network or device path.
+    #[test]
+    fn a_pfx_on_the_network_is_refused() {
+        let c = company(SigningMethod::Pfx);
+        for bad in [
+            r"\\attacker\share\code.pfx",
+            "//attacker/share/code.pfx",
+            r"\\?\UNC\attacker\share\code.pfx",
+            r"\\?\C:\certs\code.pfx",
+            r"\\.\pipe\code",
+        ] {
+            assert!(company_path(&c, bad).is_err(), "{bad} passed");
+            let mut s = company(SigningMethod::Pfx);
+            s.config.signing.pfx_path = Some(bad.into());
+            let e = sign(&s, &[], &mut |_| {}).unwrap_err();
+            assert!(e.to_string().contains("network or device path"), "{e}");
+        }
+        assert_eq!(
+            company_path(&c, r"C:\certs\code.pfx").unwrap(),
+            PathBuf::from(r"C:\certs\code.pfx")
+        );
+        assert_eq!(
+            company_path(&c, r"certs\code.pfx").unwrap(),
+            c.meta_dir().join(r"certs\code.pfx")
+        );
+        // Rooted without a drive: it stays on the company folder's own drive or share.
+        assert!(company_path(&c, r"\certs\code.pfx").is_ok());
     }
 
     /// An unknown thumbprint reaches PowerShell and comes back as a readable error.
