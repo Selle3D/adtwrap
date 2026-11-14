@@ -5,6 +5,7 @@
 //! nothing here starts a process except Explorer with a checked path.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use adtwrap_app::{BuildOptions, BuildReport, Env, NewPackage, NewRequest, Preview};
@@ -1597,25 +1598,13 @@ pub async fn publish_sccm(
     }
     if out.status.success() {
         if !what_if {
-            // Recorded for the package tree; failing to note it does not fail the publish.
-            let env = Env::current();
-            let when = env
-                .datetime
-                .get(..16)
-                .unwrap_or(&env.date)
-                .replace('T', " ");
-            let entry = index::Published {
-                to: "Configuration Manager".into(),
-                when,
-                by: env.user.clone(),
-            };
-            if index::record_published(&p, entry).is_ok() {
-                let mut idx = Index::load(&company.root).unwrap_or_default();
-                if !idx.entries.is_empty() {
-                    idx.upsert(index::entry_for(&p));
-                    let _ = idx.save(&company.root);
-                }
-            }
+            adtwrap_app::publish::record(
+                &company,
+                &p,
+                "Configuration Manager",
+                None,
+                &Env::current(),
+            );
         }
         Ok(())
     } else {
@@ -1624,6 +1613,160 @@ pub async fn publish_sccm(
             out.status.code().unwrap_or(-1)
         ))
     }
+}
+
+/// Set to stop an Intune sign-in; cleared when one starts.
+static SIGN_IN_CANCEL: AtomicBool = AtomicBool::new(false);
+/// Set to stop an Intune publish (and the sign-in it starts); cleared when one starts.
+static PUBLISH_CANCEL: AtomicBool = AtomicBool::new(false);
+
+/// Runs blocking Intune work off the async runtime's threads.
+async fn blocking<T: Send + 'static>(f: impl FnOnce() -> R<T> + Send + 'static) -> R<T> {
+    tauri::async_runtime::spawn_blocking(f).await.map_err(e)?
+}
+
+/// Intune for the package's company: whether it can be used, and who is signed in.
+#[derive(Serialize)]
+pub struct IntuneStatus {
+    /// Why Intune cannot be published to yet (tenant or app registration missing).
+    problem: Option<String>,
+    account: Option<String>,
+    /// The earlier version this one would supersede.
+    previous: Option<adtwrap_app::intune::Previous>,
+    /// The Intune app this version was published as, if it was.
+    published: Option<String>,
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn intune_status(state: tauri::State<'_, State>, project_dir: String) -> R<IntuneStatus> {
+    let (company, dir) = state.guard(&project_dir)?;
+    let p = PackagePath::from_project_dir(&company.root, &dir)
+        .ok_or("this is not a Project folder of a package")?;
+    let problem = adtwrap_app::intune::client(&company).err().map(e);
+    Ok(IntuneStatus {
+        account: problem
+            .is_none()
+            .then(|| adtwrap_app::intune::account(&company))
+            .flatten(),
+        problem,
+        previous: adtwrap_app::intune::previous(&p),
+        published: index::published(&p)
+            .into_iter()
+            .rev()
+            .find(|x| x.to == adtwrap_app::intune::INTUNE)
+            .and_then(|x| x.id),
+    })
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn intune_sign_in(
+    state: tauri::State<'_, State>,
+    project_dir: String,
+) -> R<Option<String>> {
+    let (company, _) = state.guard(&project_dir)?;
+    SIGN_IN_CANCEL.store(false, Ordering::Relaxed);
+    blocking(move || adtwrap_app::intune::sign_in(&company, &SIGN_IN_CANCEL).map_err(e)).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn intune_sign_out(state: tauri::State<'_, State>, project_dir: String) -> R<()> {
+    let (company, _) = state.guard(&project_dir)?;
+    adtwrap_app::intune::sign_out(&company).map_err(e)
+}
+
+/// Opens an Intune app in the admin center in the default browser.
+#[tauri::command(rename_all = "snake_case")]
+pub fn open_intune_app(app_id: String) -> R<()> {
+    if app_id.is_empty() || !app_id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-') {
+        return Err("not an Intune app id".into());
+    }
+    adtwrap_intune::auth::open_browser(&adtwrap_intune::graph::admin_center_url(&app_id)).map_err(e)
+}
+
+/// Stops the Intune sign-in (`what` = `sign_in`) or publish (`publish`) under way.
+#[tauri::command]
+pub fn intune_cancel(what: String) {
+    match what.as_str() {
+        "sign_in" => SIGN_IN_CANCEL.store(true, Ordering::Relaxed),
+        _ => PUBLISH_CANCEL.store(true, Ordering::Relaxed),
+    }
+}
+
+#[derive(Serialize)]
+pub struct IntuneOutcome {
+    app_id: String,
+    url: String,
+    superseded: Option<adtwrap_app::intune::Previous>,
+    warnings: Vec<String>,
+}
+
+#[derive(Clone, Serialize)]
+struct UploadProgress {
+    done: u64,
+    total: u64,
+}
+
+/// Publishes the package to Intune, signing in first when there is no sign-in that works.
+/// Lines go to `publish-log`, upload progress to `intune-progress`.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn publish_intune(
+    app: AppHandle,
+    state: tauri::State<'_, State>,
+    project_dir: String,
+    supersede: String,
+) -> R<IntuneOutcome> {
+    use adtwrap_app::intune::{self, Supersede};
+    use adtwrap_intune::graph::Progress;
+    let (company, dir) = writable(&state, &project_dir)?;
+    let settings = state.settings();
+    PUBLISH_CANCEL.store(false, Ordering::Relaxed);
+    let supersede = match supersede.as_str() {
+        "replace" => Supersede::Replace,
+        "none" => Supersede::Off,
+        _ => Supersede::Update,
+    };
+    let out = blocking(move || {
+        let log = |line: String| {
+            let _ = app.emit("publish-log", line);
+        };
+        // Signed in before the long check and pack; the token is fetched after them.
+        if intune::account(&company).is_none() {
+            log("Sign in to Intune in the browser that opened".into());
+            intune::sign_in(&company, &PUBLISH_CANCEL).map_err(e)?;
+        }
+        let mut token = || {
+            intune::access_token(&company)?.ok_or_else(|| {
+                adtwrap_app::Error::Other(
+                    "the Intune sign-in no longer works; sign in again".into(),
+                )
+            })
+        };
+        let mut progress = |p: Progress| match p {
+            Progress::Step(s) => log(s),
+            Progress::Warning(w) => log(format!("Warning: {w}")),
+            Progress::Uploaded { done, total } => {
+                let _ = app.emit("intune-progress", UploadProgress { done, total });
+            }
+        };
+        intune::publish(
+            &settings,
+            &company,
+            &dir,
+            &Env::current(),
+            &mut token,
+            supersede,
+            &PUBLISH_CANCEL,
+            &mut progress,
+        )
+        .map_err(e)
+    })
+    .await?;
+    Ok(IntuneOutcome {
+        app_id: out.app_id,
+        url: out.url,
+        superseded: out.superseded,
+        warnings: out.warnings,
+    })
 }
 
 // ---------------------------------------------------------------- snippets and script builder

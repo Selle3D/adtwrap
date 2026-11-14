@@ -383,6 +383,10 @@ pub struct Ctx {
     /// Published to Configuration Manager in this session.
     pub published: RwSignal<bool>,
     pub publish_log: RwSignal<Vec<String>>,
+    /// Which tool the publish log is for: `sccm` or `intune`.
+    pub publish_target: RwSignal<&'static str>,
+    /// Bytes of the Intune upload sent so far, and in all.
+    pub intune_upload: RwSignal<Option<(u64, u64)>>,
     /// "saved", "saving…" or "not saved" for NOTES.md.
     pub notes_state: RwSignal<&'static str>,
     pub menu: RwSignal<Option<crate::menu::Menu>>,
@@ -461,6 +465,8 @@ impl Ctx {
             publish_timer: Timer::new(),
             published: RwSignal::new(false),
             publish_log: RwSignal::new(Vec::new()),
+            publish_target: RwSignal::new("sccm"),
+            intune_upload: RwSignal::new(None),
             notes_state: RwSignal::new("saved"),
             menu: RwSignal::new(None),
             settings_tab: RwSignal::new(crate::settings::Tab::App),

@@ -190,6 +190,9 @@ enum Command {
         #[arg(long)]
         builtin: bool,
     },
+    /// Publish a built package.
+    #[command(subcommand)]
+    Publish(PublishCmd),
     /// PSAppDeployToolkit versions available locally.
     Psadt,
     /// Turn deployment tools on or off.
@@ -201,6 +204,31 @@ enum Command {
         #[arg(long, value_enum)]
         workspaceone: Option<OnOff>,
     },
+}
+
+#[derive(Subcommand)]
+enum PublishCmd {
+    /// Add the package to Intune as a Windows app (Win32) through Microsoft Graph, signed in
+    /// with the company's app registration. Opens the browser to sign in when needed.
+    Intune {
+        #[arg(default_value = ".")]
+        project: PathBuf,
+        /// How the new app supersedes the closest earlier version published from adtwrap:
+        /// update installs over it, replace has Intune uninstall it first.
+        #[arg(long, value_enum, default_value = "update")]
+        supersede: SupersedeArg,
+    },
+    /// Sign in to Intune for the company and remember it.
+    SignIn,
+    /// Forget the company's Intune sign-in on this machine.
+    SignOut,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum SupersedeArg {
+    Update,
+    Replace,
+    None,
 }
 
 #[derive(Subcommand)]
@@ -343,6 +371,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
     match cli.command {
         Command::Company(cmd) => company_cmd(cmd, &mut settings, &settings_dir)?,
         Command::Sandbox(cmd) => return sandbox_cmd(cmd, &settings, cli.company.as_deref(), &env),
+        Command::Publish(cmd) => publish_cmd(cmd, &settings, cli.company.as_deref(), &env)?,
         Command::New {
             from,
             vendor,
@@ -795,6 +824,92 @@ fn print_footprint(fp: &Footprint) {
     if more > 0 {
         println!("    … and {more} more (all of it: {})", fp.file);
     }
+}
+
+fn publish_cmd(
+    cmd: PublishCmd,
+    settings: &Settings,
+    company: Option<&str>,
+    env: &Env,
+) -> Result<()> {
+    use adtwrap_app::intune::{self, Supersede};
+    use adtwrap_intune::graph::Progress;
+    // Ctrl+C ends the process; nothing else cancels here.
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let sign_in = |company: &Company| -> Result<()> {
+        println!(
+            "Sign in to Intune for {} in the browser that opens…",
+            company.name
+        );
+        let account = intune::sign_in(company, &cancel)?;
+        println!(
+            "signed in as {}",
+            account.as_deref().unwrap_or("(unknown account)")
+        );
+        if !company.config.intune.remembers_sign_in() {
+            println!(
+                "{} does not remember Intune sign-ins: this one lasts until this command ends",
+                company.name
+            );
+        }
+        Ok(())
+    };
+    match cmd {
+        PublishCmd::SignIn => sign_in(&pick_company(settings, company, None)?)?,
+        PublishCmd::SignOut => {
+            let company = pick_company(settings, company, None)?;
+            intune::sign_out(&company)?;
+            println!("signed out of Intune for {}", company.name);
+        }
+        PublishCmd::Intune { project, supersede } => {
+            let company = pick_company(settings, company, Some(&project))?;
+            // Signed in before the long check and pack, so nothing waits on the browser
+            // later; the token itself is fetched once the package is packed.
+            if intune::account(&company).is_none() {
+                sign_in(&company)?;
+            }
+            let mut token = || -> adtwrap_app::Result<String> {
+                intune::access_token(&company)?.ok_or_else(|| {
+                    adtwrap_app::Error::Other(
+                        "the Intune sign-in no longer works; run `adtwrap publish sign-in`".into(),
+                    )
+                })
+            };
+            let supersede = match supersede {
+                SupersedeArg::Update => Supersede::Update,
+                SupersedeArg::Replace => Supersede::Replace,
+                SupersedeArg::None => Supersede::Off,
+            };
+            let mut last = 0u64;
+            let mut progress = |p: Progress| match p {
+                Progress::Step(s) => println!("  {s}"),
+                Progress::Warning(w) => println!("  warning: {w}"),
+                Progress::Uploaded { done, total } => {
+                    let pct = done * 100 / total.max(1);
+                    if pct >= last + 10 || done == total {
+                        last = pct;
+                        println!("  uploaded {pct}% ({} of {} MB)", done >> 20, total >> 20);
+                    }
+                }
+            };
+            let out = intune::publish(
+                settings,
+                &company,
+                &project,
+                env,
+                &mut token,
+                supersede,
+                &cancel,
+                &mut progress,
+            )?;
+            if let Some(p) = &out.superseded {
+                println!("supersedes version {} (app {})", p.version, p.app_id);
+            }
+            println!("published to Intune: app {}", out.app_id);
+            println!("{}", out.url);
+        }
+    }
+    Ok(())
 }
 
 fn sandbox_cmd(

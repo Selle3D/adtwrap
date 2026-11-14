@@ -19,6 +19,7 @@ adtwrap-gen = { path = "../../../crates/adtwrap-gen" }
 adtwrap-psadt = { path = "../../../crates/adtwrap-psadt" }
 adtwrap-workspace = { path = "../../../crates/adtwrap-workspace" }
 adtwrap-app = { path = "../../../crates/adtwrap-app" }
+adtwrap-intune = { path = "../../../crates/adtwrap-intune" }
 adtwrap-runner = { path = "../../../crates/adtwrap-runner" }
 adtwrap-process = { path = "../../../crates/adtwrap-process" }
 base64 = "0.22"

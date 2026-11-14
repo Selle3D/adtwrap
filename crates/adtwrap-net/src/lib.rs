@@ -1,6 +1,6 @@
-//! The HTTP client for downloads: the Windows certificate store and the system proxy.
+//! The HTTP client: the Windows certificate store and the system proxy.
 //!
-//! Company networks put a proxy between adtwrap and GitHub, usually configured by a PAC
+//! Company networks put a proxy between adtwrap and GitHub or Microsoft Graph, usually configured by a PAC
 //! file or WPAD, and often a TLS-inspecting gateway whose root certificate is only in the
 //! Windows store. So certificates are verified the way Windows verifies them
 //! (`rustls-platform-verifier`: the machine's and user's trusted roots, enterprise roots
@@ -13,10 +13,24 @@ use std::time::Duration;
 use ureq::tls::{RootCerts, TlsConfig};
 
 /// An agent for requests to `url`.
-pub(crate) fn agent(url: &str) -> ureq::Agent {
+pub fn agent(url: &str) -> ureq::Agent {
+    build(url, Duration::from_secs(120), false)
+}
+
+/// An agent for API calls to `url`, where an error status is an answer to read: it comes
+/// back as a response, not as an error. Each request may take up to `timeout`. Redirects
+/// are not followed: the caller checks the host it sends to, and a redirect would take the
+/// request somewhere unchecked.
+pub fn api_agent(url: &str, timeout: Duration) -> ureq::Agent {
+    build(url, timeout, true)
+}
+
+fn build(url: &str, timeout: Duration, api: bool) -> ureq::Agent {
     let proxy = ureq::Proxy::try_from_env().or_else(|| system_proxy(url));
-    ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(120)))
+    let b = ureq::Agent::config_builder();
+    let b = if api { b.max_redirects(0) } else { b };
+    b.timeout_global(Some(timeout))
+        .http_status_as_error(!api)
         .tls_config(
             TlsConfig::builder()
                 .root_certs(RootCerts::PlatformVerifier)

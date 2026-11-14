@@ -29,6 +29,9 @@ pub fn App() -> impl IntoView {
     api::listen::<String>("publish-log", move |line| {
         c.publish_log.update(|l| l.push(line))
     });
+    api::listen::<crate::dto::UploadProgress>("intune-progress", move |p| {
+        c.intune_upload.set(Some((p.done, p.total)))
+    });
     // Someone took the open package over: this window turns read-only.
     api::listen::<LockLost>("lock-lost", move |l| c.lock_lost(l.project_dir, l.held_by));
     // Closing the window: what is still waiting is saved first, then the window closes.

@@ -92,6 +92,9 @@ pub struct Published {
     pub when: String,
     #[serde(default)]
     pub by: String,
+    /// The tool's own id for what was published: the Intune app's id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
 }
 
 /// Judges the last test among `runs`, oldest first. A step counts by its check when it has
@@ -351,6 +354,7 @@ mod tests {
                 to: "Configuration Manager".into(),
                 when: "2026-10-24 12:00".into(),
                 by: "A. Selle".into(),
+                id: None,
             },
         )
         .unwrap();

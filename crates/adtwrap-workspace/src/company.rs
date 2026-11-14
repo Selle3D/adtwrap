@@ -60,6 +60,16 @@ pub struct Intune {
     pub tenant_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub client_id: Option<String>,
+    /// Whether the Intune sign-in is kept in Credential Manager between runs (the default).
+    /// `false` keeps it in memory only, so each start of adtwrap signs in again.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remember_sign_in: Option<bool>,
+}
+
+impl Intune {
+    pub fn remembers_sign_in(&self) -> bool {
+        self.remember_sign_in.unwrap_or(true)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]

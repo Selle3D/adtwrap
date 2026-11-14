@@ -801,8 +801,18 @@ fn publishing_tab(co: Co) -> impl IntoView {
                     on:change=move |ev| c.patch_settings(json!({ "paths": { "intune_win_app_util": text_or_null(&event_target_value(&ev)) } })) />
                 <span class="inherit">"On this computer; kept in your settings."</span></div>
             <Show when=move || co.loaded()>
-                {company_text(co, "intune.tenant_id", "Tenant ID", true, "")}
-                {company_text(co, "intune.client_id", "App registration (client ID)", true, "")}
+                {company_text(co, "intune.tenant_id", "Tenant ID", true, "The directory ID, or a domain of the tenant.")}
+                {company_text(co, "intune.client_id", "App registration (client ID)", true, "For Publish to Intune: an app registration in Entra ID with the platform Mobile and desktop applications, redirect URI http://localhost, and the delegated Microsoft Graph permission DeviceManagementApps.ReadWrite.All with admin consent.")}
+                <div class="field">
+                    <label class="toggle"><input type="checkbox" aria-label="Remember the Intune sign-in"
+                        prop:checked=move || co.value("intune.remember_sign_in").and_then(|v| v.as_bool()).unwrap_or(true)
+                        on:change=move |ev| {
+                            // On is the default and is not written; off is.
+                            let on = event_target_checked(&ev);
+                            co.save(patch_at("intune.remember_sign_in", if on { Value::Null } else { Value::Bool(false) }));
+                        } />
+                        <span>"Remember the Intune sign-in"<small>"Kept in Windows Credential Manager for each packager on this computer. Off keeps it in memory only: everyone signs in again each time adtwrap starts, and a sign-in remembered earlier is removed."</small></span></label>
+                </div>
             </Show>
         </div></section>
         <Show when=move || co.loaded() fallback=move || no_company(co)>

@@ -21,6 +21,7 @@ adtwrap-psadt = { path = "crates/adtwrap-psadt" }
 adtwrap-workspace = { path = "crates/adtwrap-workspace" }
 adtwrap-runner = { path = "crates/adtwrap-runner" }
 adtwrap-intune = { path = "crates/adtwrap-intune" }
+adtwrap-net = { path = "crates/adtwrap-net" }
 adtwrap-process = { path = "crates/adtwrap-process" }
 adtwrap-app = { path = "crates/adtwrap-app" }
 

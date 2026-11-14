@@ -1,0 +1,17 @@
+[package]
+name = "adtwrap-net"
+description = "The HTTP client: Windows certificate store and system proxy."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+ureq.workspace = true
+
+[lints]
+workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows.workspace = true

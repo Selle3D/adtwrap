@@ -8,7 +8,7 @@ use serde_json::json;
 
 use super::{diag_list, head};
 use crate::api;
-use crate::dto::IntuneValue;
+use crate::dto::{IntuneOutcome, IntuneStatus, IntuneValue};
 use crate::menu;
 use crate::state::{Ctx, Step, View, ctx};
 
@@ -388,6 +388,176 @@ fn intune_values(values: Vec<IntuneValue>) -> impl IntoView {
     }
 }
 
+/// The size of `bytes` for people: `12.4 MB`.
+fn megabytes(bytes: u64) -> String {
+    format!("{:.1} MB", bytes as f64 / 1_048_576.0)
+}
+
+/// Publish to Intune: sign-in, supersedence of the previous version, the upload and its log.
+fn intune_card() -> impl IntoView {
+    let c = ctx();
+    let log = c.publish_log;
+    let running = c.publishing;
+    let status = RwSignal::new(None::<IntuneStatus>);
+    let supersede = RwSignal::new("update".to_string());
+    let signing_in = RwSignal::new(false);
+    let load = move || {
+        let Some(dir) = c.project_dir() else { return };
+        spawn_local(async move {
+            match api::call::<IntuneStatus>("intune_status", json!({ "project_dir": dir })).await {
+                Ok(s) => status.set(Some(s)),
+                Err(e) => c.say(e),
+            }
+        });
+    };
+    load();
+    let sign_in = move |_| {
+        let Some(dir) = c.project_dir() else { return };
+        signing_in.set(true);
+        spawn_local(async move {
+            match api::call::<Option<String>>("intune_sign_in", json!({ "project_dir": dir })).await
+            {
+                Ok(a) => c.say(format!(
+                    "Signed in to Intune as {}",
+                    a.unwrap_or_else(|| "(unknown account)".into())
+                )),
+                Err(e) => c.note(format!("Intune sign-in: {e}")),
+            }
+            signing_in.set(false);
+            load();
+        });
+    };
+    let sign_out = move |_| {
+        let Some(dir) = c.project_dir() else { return };
+        spawn_local(async move {
+            if let Err(e) = api::run("intune_sign_out", json!({ "project_dir": dir })).await {
+                c.say(e);
+            }
+            load();
+        });
+    };
+    let cancel = move |what: &'static str| {
+        move |_| {
+            spawn_local(async move {
+                let _ = api::run("intune_cancel", json!({ "what": what })).await;
+            });
+        }
+    };
+    let open_app = move |id: String| {
+        move |_| {
+            let id = id.clone();
+            spawn_local(async move {
+                if let Err(e) = api::run("open_intune_app", json!({ "app_id": id })).await {
+                    c.say(e);
+                }
+            });
+        }
+    };
+    let publish = move |_| {
+        let Some(dir) = c.project_dir() else { return };
+        running.set(true);
+        c.publish_timer.start();
+        log.set(Vec::new());
+        c.publish_target.set("intune");
+        c.intune_upload.set(None);
+        let name = c.package_name();
+        let how = supersede.get_untracked();
+        spawn_local(async move {
+            let r = api::call::<IntuneOutcome>(
+                "publish_intune",
+                json!({ "project_dir": dir, "supersede": how }),
+            )
+            .await;
+            let took = c.publish_timer.stop();
+            log.update(|l| l.push(format!("adtwrap: finished in {took}")));
+            match r {
+                Ok(o) => {
+                    if let Some(p) = &o.superseded {
+                        log.update(|l| {
+                            l.push(format!("Supersedes version {} in Intune", p.version))
+                        });
+                    }
+                    c.published.set(true);
+                    c.note(format!("Published {name} to Intune in {took}"));
+                    c.load_index(true);
+                }
+                Err(e) => c.note(format!("{name}: {e} ({took})")),
+            }
+            running.set(false);
+            load();
+        });
+    };
+    let busy = move || running.get() || signing_in.get();
+    let account = move || {
+        status.get().map(|s| match (s.problem, s.account) {
+            (Some(problem), _) => view! {
+                <p class="warn-text">{problem}</p>
+                <div class="row-actions"><button class="btn" type="button" on:click=move |_| {
+                    c.settings_tab.set(crate::settings::Tab::Publishing);
+                    c.view.set(View::Settings);
+                }>"Open Settings"</button></div>
+            }.into_any(),
+            (None, Some(a)) => view! {
+                <dl class="kv"><dt>"Signed in"</dt><dd>{a}
+                    " " <button class="linkbtn" type="button" prop:disabled=busy on:click=sign_out>"Sign out"</button></dd></dl>
+            }.into_any(),
+            (None, None) => view! {
+                <dl class="kv"><dt>"Signed in"</dt><dd>"No; adtwrap opens the browser to sign in when you publish. "
+                    <button class="linkbtn" type="button" prop:disabled=busy on:click=sign_in>
+                        {move || if signing_in.get() { "Waiting for the browser…" } else { "Sign in now" }}</button>
+                    {move || signing_in.get().then(|| view! { " " <button class="linkbtn" type="button" on:click=cancel("sign_in")>"Cancel"</button> })}
+                </dd></dl>
+            }.into_any(),
+        })
+    };
+    let previous = move || {
+        status.get().map(|s| match s.previous {
+            None => view! { <p class="note">"No earlier version of this app was published to Intune from adtwrap, so this one supersedes nothing."</p> }.into_any(),
+            Some(p) => view! {
+                <div class="field" style="max-width:420px"><label>"Supersedence"</label>
+                    <select aria-label="Supersedence" prop:value=move || supersede.get() prop:disabled=busy
+                        on:change=move |ev| supersede.set(event_target_value(&ev))>
+                        <option value="update">{format!("Update {}: install over it", p.version)}</option>
+                        <option value="replace">{format!("Replace {}: Intune uninstalls it first", p.version)}</option>
+                        <option value="none">"Do not supersede it"</option>
+                    </select>
+                    <span class="inherit">{format!("Intune app {}, as recorded for {} in published.json; adtwrap checks that it is this app in another version before linking them. Update suits a package whose install removes or upgrades the earlier version itself.", p.app_id, p.version)}</span>
+                </div>
+            }.into_any(),
+        })
+    };
+    let published = move || {
+        status.get().and_then(|s| s.published).map(|id| view! {
+            <p class="note">"This version is in Intune. Publishing it again is refused while that app is there; raise the revision for a new upload."</p>
+            <div class="row-actions"><button class="btn" type="button" on:click=open_app(id)>"Open in Intune"</button></div>
+        })
+    };
+    view! {
+        {account}
+        {previous}
+        {published}
+        <div class="row-actions">
+            <button class="btn primary" type="button"
+                prop:disabled=move || busy() || c.read_only() || status.with(|s| s.as_ref().is_none_or(|s| s.problem.is_some()))
+                on:click=publish>"Publish to Intune"</button>
+            {move || (running.get() && c.publish_target.get() == "intune").then(|| view! {
+                <button class="btn" type="button" on:click=cancel("publish")>"Cancel"</button>
+            })}
+            <span class="hint elapsed">{move || (c.publish_target.get() == "intune").then(|| c.running_for(c.publish_timer).map(|t| format!("Publishing for {t}"))).flatten()}</span>
+        </div>
+        {move || (running.get() && c.publish_target.get() == "intune").then(|| c.intune_upload.get()).flatten().map(|(done, total)| view! {
+            <div class="field" style="max-width:420px;margin-top:8px">
+                <progress max=total.to_string() value=done.to_string() style="width:100%"></progress>
+                <span class="inherit">{format!("Uploaded {} of {}", megabytes(done), megabytes(total))}</span>
+            </div>
+        })}
+        <Show when=move || c.publish_target.get() == "intune" && !log.with(Vec::is_empty)>
+            <div class="log" style="margin-top:12px">{move || log.with(|l| l.iter().map(|x| view! { <div>{x.clone()}</div> }).collect_view())}</div>
+        </Show>
+        <p class="note">"adtwrap checks the release against the build's manifest, packs that checked copy and uploads it, so Intune gets exactly what was built. You can also add the app by hand with the file and values below."</p>
+    }
+}
+
 pub fn view() -> impl IntoView {
     let c = ctx();
     c.span.set(None);
@@ -400,6 +570,7 @@ pub fn view() -> impl IntoView {
         running.set(true);
         c.publish_timer.start();
         log.set(Vec::new());
+        c.publish_target.set("sccm");
         let name = c.package_name();
         spawn_local(async move {
             let r = api::run(
@@ -462,11 +633,11 @@ pub fn view() -> impl IntoView {
                         <button class="btn" type="button" prop:disabled=move || running.get() || !i.console on:click=move |_| sccm(true)>"Dry run (WhatIf)"</button>
                         <button class="btn primary" type="button" prop:disabled=move || running.get() || !i.console || c.read_only() on:click=move |_| sccm(false)>"Publish"</button>
                         <button class="btn" type="button" on:click=show(Some(script))>"Show script"</button>
-                        <span class="hint elapsed">{move || c.running_for(c.publish_timer).map(|t| format!("Publishing for {t}"))}</span>
+                        <span class="hint elapsed">{move || (c.publish_target.get() == "sccm").then(|| c.running_for(c.publish_timer).map(|t| format!("Publishing for {t}"))).flatten()}</span>
                     </div>
                 }.into_any(),
             })}
-            <Show when=move || !log.with(Vec::is_empty)>
+            <Show when=move || c.publish_target.get() == "sccm" && !log.with(Vec::is_empty)>
                 <div class="log" style="margin-top:12px">{move || log.with(|l| l.iter().map(|x| view! { <div>{x.clone()}</div> }).collect_view())}</div>
             </Show>
         </section>
@@ -475,8 +646,8 @@ pub fn view() -> impl IntoView {
             {move || info.with(|i| i.as_ref().map(|i| i.intunewin.clone())).map(|f| match f {
                 None => view! { <p class="note">"Build the package to create the .intunewin file."</p> }.into_any(),
                 Some(f) => view! {
+                    {intune_card()}
                     <dl class="kv"><dt>"Package"</dt><dd class="mono">{f.clone()}</dd></dl>
-                    <p class="note">"Upload it in the Intune admin center as a Windows app (Win32) with the values below. Uploading from adtwrap comes later."</p>
                     <div class="row-actions"><button class="btn" type="button" on:click=show(Some(f))>"Show in Explorer"</button></div>
                 }.into_any(),
             })}

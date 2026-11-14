@@ -11,6 +11,10 @@
 //! The keys are random per package and travel in Detection.xml, which Intune reads when the
 //! file is uploaded.
 
+pub mod auth;
+pub mod graph;
+pub mod http;
+
 use std::io::{Cursor, Seek, Write};
 use std::path::{Path, PathBuf};
 
@@ -35,6 +39,8 @@ pub enum Error {
          supports up to {1} GiB. Use IntuneWinAppUtil for larger packages"
     )]
     TooLarge(u64, u64),
+    #[error("{0} is not an .intunewin file adtwrap can read: {1}")]
+    Unreadable(PathBuf, String),
 }
 
 /// The largest source folder [`pack`] takes. The package is built in memory, where the
@@ -228,6 +234,121 @@ pub fn detection_xml(setup_file: &str, unencrypted_size: u64, e: &Encryption) ->
     )
 }
 
+const CONTENT: &str = "IntuneWinPackage/Contents/IntunePackage.intunewin";
+const DETECTION: &str = "IntuneWinPackage/Metadata/Detection.xml";
+
+/// What Intune needs to know about a built `.intunewin` file before its content is uploaded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Metadata {
+    pub setup_file: String,
+    /// Size of the zipped source before encryption: the file's `size` in Graph.
+    pub unencrypted_size: u64,
+    /// Size of the encrypted content: the file's `sizeEncrypted` and what is uploaded.
+    pub encrypted_size: u64,
+    pub encryption: Encryption,
+}
+
+/// Reads the keys and sizes of a built `.intunewin` file from its Detection.xml.
+pub fn read_metadata(path: &Path) -> Result<Metadata> {
+    let bad = |why: &str| Error::Unreadable(path.into(), why.into());
+    let file = std::fs::File::open(path).map_err(io(path))?;
+    let mut z = zip::ZipArchive::new(file)?;
+    let encrypted_size = z.by_name(CONTENT).map_err(|_| bad("no content"))?.size();
+    let mut xml = String::new();
+    std::io::Read::read_to_string(
+        &mut z.by_name(DETECTION).map_err(|_| bad("no Detection.xml"))?,
+        &mut xml,
+    )
+    .map_err(io(path))?;
+    let field = |tag: &str| -> Result<String> {
+        let open = format!("<{tag}>");
+        let start = xml.find(&open).ok_or_else(|| bad(&format!("no {tag}")))? + open.len();
+        let end = xml[start..]
+            .find('<')
+            .ok_or_else(|| bad(&format!("no end of {tag}")))?;
+        Ok(xml[start..start + end].trim().to_string())
+    };
+    fn fixed<const N: usize>(v: Option<Vec<u8>>) -> Option<[u8; N]> {
+        v?.try_into().ok()
+    }
+    let key = |tag: &str| -> Result<Vec<u8>> {
+        decode_base64(&field(tag)?).ok_or_else(|| bad(&format!("{tag} is not base64")))
+    };
+    let encryption = Encryption {
+        key: fixed(Some(key("EncryptionKey")?)).ok_or_else(|| bad("EncryptionKey length"))?,
+        mac_key: fixed(Some(key("MacKey")?)).ok_or_else(|| bad("MacKey length"))?,
+        iv: fixed(Some(key("InitializationVector")?))
+            .ok_or_else(|| bad("InitializationVector length"))?,
+        mac: fixed(Some(key("Mac")?)).ok_or_else(|| bad("Mac length"))?,
+        digest: fixed(Some(key("FileDigest")?)).ok_or_else(|| bad("FileDigest length"))?,
+    };
+    if field("ProfileIdentifier")? != "ProfileVersion1" || field("FileDigestAlgorithm")? != "SHA256"
+    {
+        return Err(bad("unknown encryption profile"));
+    }
+    let unencrypted_size = field("UnencryptedContentSize")?
+        .parse()
+        .map_err(|_| bad("UnencryptedContentSize"))?;
+    Ok(Metadata {
+        setup_file: xml_unescape(&field("SetupFile")?),
+        unencrypted_size,
+        encrypted_size,
+        encryption,
+    })
+}
+
+/// The encrypted content of a built `.intunewin` file as a stream, without unpacking it:
+/// the entry is stored, so its bytes sit as they are in the outer zip.
+pub fn open_content(path: &Path) -> Result<(u64, impl std::io::Read + use<>)> {
+    use std::io::{Read, SeekFrom};
+    let bad = |why: &str| Error::Unreadable(path.into(), why.into());
+    let file = std::fs::File::open(path).map_err(io(path))?;
+    let mut z = zip::ZipArchive::new(file)?;
+    let (start, size) = {
+        let entry = z.by_name(CONTENT).map_err(|_| bad("no content"))?;
+        if entry.compression() != zip::CompressionMethod::Stored {
+            return Err(bad("the content is compressed"));
+        }
+        (
+            entry.data_start().ok_or_else(|| bad("no data offset"))?,
+            entry.size(),
+        )
+    };
+    let mut file = z.into_inner();
+    file.seek(SeekFrom::Start(start)).map_err(io(path))?;
+    Ok((size, file.take(size)))
+}
+
+fn xml_unescape(s: &str) -> String {
+    s.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&amp;", "&")
+}
+
+/// Standard base64 with padding; `None` for anything else.
+pub fn decode_base64(s: &str) -> Option<Vec<u8>> {
+    const T: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    if !s.len().is_multiple_of(4) {
+        return None;
+    }
+    let body = s.trim_end_matches('=');
+    if s.len() - body.len() > 2 {
+        return None;
+    }
+    let mut bits = 0u32;
+    let mut n = 0;
+    let mut out = Vec::with_capacity(s.len() / 4 * 3);
+    for c in body.chars() {
+        bits = (bits << 6) | T.find(c)? as u32;
+        n += 6;
+        if n >= 8 {
+            n -= 8;
+            out.push((bits >> n) as u8);
+        }
+    }
+    Some(out)
+}
+
 pub fn base64(bytes: &[u8]) -> String {
     const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
@@ -329,7 +450,7 @@ mod tests {
                 .split('<')
                 .next()
                 .unwrap();
-            decode64(v)
+            decode_base64(v).unwrap()
         };
         let (key, mac_key, iv) = (
             field("EncryptionKey"),
@@ -357,20 +478,35 @@ mod tests {
         assert_eq!(msi.len(), 100_000);
     }
 
-    fn decode64(s: &str) -> Vec<u8> {
-        const T: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-        let mut bits = 0u32;
-        let mut n = 0;
-        let mut out = Vec::new();
-        for c in s.trim_end_matches('=').chars() {
-            bits = (bits << 6) | T.find(c).unwrap() as u32;
-            n += 6;
-            if n >= 8 {
-                n -= 8;
-                out.push((bits >> n) as u8);
-            }
+    #[test]
+    fn metadata_and_content_read_back() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("PSADT");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(src.join("Invoke-AppDeployToolkit.exe"), b"MZ launcher").unwrap();
+        std::fs::write(src.join("big.bin"), vec![3u8; 300_000]).unwrap();
+        let out = tmp.path().join("App.intunewin");
+        let p = pack(&src, "Invoke-AppDeployToolkit.exe", &out).unwrap();
+        let m = read_metadata(&out).unwrap();
+        assert_eq!(m.setup_file, "Invoke-AppDeployToolkit.exe");
+        assert_eq!(m.unencrypted_size, p.unencrypted_size);
+        let (size, mut r) = open_content(&out).unwrap();
+        assert_eq!(size, m.encrypted_size);
+        let mut content = Vec::new();
+        r.read_to_end(&mut content).unwrap();
+        assert_eq!(content.len() as u64, size);
+        // The streamed bytes are the entry's: MAC and IV match the metadata.
+        assert_eq!(&content[..32], m.encryption.mac.as_slice());
+        assert_eq!(&content[32..48], m.encryption.iv.as_slice());
+    }
+
+    #[test]
+    fn base64_round_trips_and_refuses_junk() {
+        for s in [&b""[..], b"f", b"fo", b"foo", &[0x66, 0xff, 0x00, 0x7f][..]] {
+            assert_eq!(decode_base64(&base64(s)).unwrap(), s);
         }
-        out
+        assert!(decode_base64("Zg=").is_none());
+        assert!(decode_base64("Z!==").is_none());
     }
 
     #[test]

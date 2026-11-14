@@ -507,3 +507,36 @@ pub struct IntuneValue {
     pub label: String,
     pub value: String,
 }
+
+/// `intune_status`: whether the package's company can publish to Intune, and who is
+/// signed in.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct IntuneStatus {
+    pub problem: Option<String>,
+    pub account: Option<String>,
+    pub previous: Option<IntunePrevious>,
+    /// The Intune app this version was published as.
+    pub published: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct IntunePrevious {
+    pub version: String,
+    pub app_id: String,
+}
+
+/// `publish_intune`'s answer.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct IntuneOutcome {
+    pub app_id: String,
+    pub url: String,
+    pub superseded: Option<IntunePrevious>,
+    pub warnings: Vec<String>,
+}
+
+/// The `intune-progress` event.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct UploadProgress {
+    pub done: u64,
+    pub total: u64,
+}

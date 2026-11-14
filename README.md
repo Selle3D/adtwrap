@@ -12,14 +12,15 @@ Version 0.2.0. See [CHANGELOG.md](CHANGELOG.md) for what changed.
 - Test runs in Windows Sandbox or on this machine, with leftover checks, scenario checks and
   detection suggestions.
 - Upgrade rules that remove earlier versions before the install.
-- A native `.intunewin` file for Intune, `Publish-SCCM.ps1` for Configuration Manager, and a
-  zip with a detection script for Omnissa Workspace ONE UEM.
+- A native `.intunewin` file for Intune and publishing it through Microsoft Graph,
+  `Publish-SCCM.ps1` for Configuration Manager, and a zip with a detection script for Omnissa
+  Workspace ONE UEM.
 - Signing of generated scripts with the company certificate.
 - adtwrap itself ships as an MSI and a portable zip.
 
 **What comes later**
 
-- Uploading to Intune through Microsoft Graph (today you upload the `.intunewin` yourself).
+- Assigning Intune apps to groups (assign them in the admin center).
 - Azure Trusted Signing.
 - Code-signed adtwrap binaries.
 
@@ -66,6 +67,8 @@ Project arguments default to the current folder.
 | `footprint <file.tsv> [--judge] [--builtin]` | Show what a sandbox difference file leaves after the ignore lists. |
 | `psadt` | PSAppDeployToolkit versions available locally. |
 | `features [--intune on\|off] [--sccm on\|off] [--workspaceone on\|off]` | Turn the deployment tools on or off. |
+| `publish intune [project] [--supersede update\|replace\|none]` | Add the built package to Intune as a Win32 app (see Publish). Opens the browser to sign in when needed. |
+| `publish sign-in` / `publish sign-out` | Sign in to Intune for the company, or forget the sign-in on this machine. |
 
 ### Upgrade and Publish
 
@@ -82,9 +85,60 @@ The **Publish** step hands a build to the deployment tools. Build first; it uses
   its detection script, and distributes it. The window needs the Configuration Manager console
   on the same computer. adtwrap makes the script again from the project and company settings
   and refuses to run the one in `Release\SCCM` if it differs, so build again after any change.
-- **Intune.** adtwrap builds the `.intunewin` file. You upload it in the Intune admin center as
-  a Windows app (Win32); `README-DEPLOY.md` in the package lists the commands and the detection
-  script. Uploading from adtwrap is not available yet.
+- **Intune.** adtwrap builds the `.intunewin` file. "Publish to Intune" (or
+  `adtwrap publish intune`) adds it as a Windows app (Win32) through Microsoft Graph: name,
+  description, publisher, version, information URL, notes, categories, logo, install and
+  uninstall commands, install behaviour, return codes, architecture, minimum Windows 10 1607 and
+  the detection script, then the content. It supersedes the closest earlier version that was
+  published to Intune from adtwrap (Update installs over it, Replace has Intune uninstall it
+  first). That app's id comes from the earlier version's `Documentation\published.json` on
+  the share, so adtwrap first checks in Intune that it is a Win32 app of the same name in
+  another version, and supersedes nothing (with a warning) when it is not. A version Intune
+  already has is refused. Assign the app in the admin center. The Intune app's id, your user
+  name and the time are kept in `Documentation\published.json`. "Copy values" lists the same
+  values for adding the app by hand.
+
+  The content is not the `.intunewin` on the share: adtwrap copies `Release\PSADT` out of the
+  share file by file against the SHA-256 list in the build's manifest (as for Configuration
+  Manager), refuses a detection script that is not the one it generates, and packs that checked
+  copy again in a folder only you can write. The app's information (name, description,
+  information URL, notes, categories, logo, install behaviour) is read from `adtwrap.toml` when
+  you publish, not from the build, and the manifest lies on the same share as the release.
+
+  **Signing in.** Each company uses its own app registration in Microsoft Entra ID, set in
+  Settings → Publishing (`[intune] tenant_id` and `client_id` in `company.toml`): platform
+  "Mobile and desktop applications" with the redirect URI `http://localhost`, and the delegated
+  Microsoft Graph permission `DeviceManagementApps.ReadWrite.All` with admin consent. You sign in
+  as yourself in your default browser (authorization code with PKCE, answered to a one-off
+  listener on the loopback address); your Intune role decides what you may do. adtwrap asks
+  for `DeviceManagementApps.ReadWrite.All offline_access openid profile`. The refresh token is
+  kept in Windows Credential Manager under `adtwrap:<company>:intune` (split over
+  `…:intune:1`, `…:intune:2` when long), for your Windows account on this computer only; the
+  access token lives only in memory. Entra renews the refresh token with each use. While it
+  is valid, anything running as you can use it to add or change Intune apps, which run as
+  SYSTEM on devices, within your Intune role. Limit that with a scoped Intune role and
+  Conditional Access (sign-in frequency, compliant device); end it with "Sign out" or by
+  revoking your sessions in Entra ID. A company can turn off "Remember the Intune sign-in"
+  (Settings → Publishing, `[intune] remember_sign_in = false` in `company.toml`): the refresh
+  token then stays in adtwrap's memory only, so packagers sign in each time adtwrap starts
+  (on the command line, for each `adtwrap publish intune`), and a sign-in remembered earlier
+  is removed from Credential Manager.
+
+  adtwrap contacts, through the system proxy and the Windows certificate store, and nothing
+  else for publishing:
+  - `login.microsoftonline.com/<tenant>/oauth2/v2.0/token`; the browser opens `…/authorize`
+    and answers to a listener on `127.0.0.1` and `::1` on a random port while you sign in
+  - `graph.microsoft.com/beta/deviceAppManagement` (`mobileApps`, `mobileAppCategories`,
+    content versions and files, commit, `renewUpload`, `updateRelationships`). Win32 apps are
+    managed through the `beta` endpoint, as the admin center does; Microsoft may change it.
+  - the `<account>.blob.core.windows.net` address Intune hands out for the upload, with its
+    signature and without your token. adtwrap refuses any other host and follows no
+    redirects.
+  - `intune.microsoft.com`, only in the browser, for "Open in Intune"
+
+  What leaves the computer: the encrypted content, its keys (to Intune, at the commit), the
+  app's information, logo and detection script. Proxies that want their own Windows sign-in
+  (NTLM or Kerberos, HTTP 407) are not supported.
 - **Workspace ONE.** adtwrap builds `Release\WorkspaceONE\<package>.zip` (the `PSADT` folder,
   with the signed scripts when signing is on) and `Detect-<App>-WS1.ps1`, a detection script
   that exits 0 when the application is installed and 1 when it is not. You upload both in the
@@ -190,7 +244,8 @@ crates\adtwrap-gen        script, config and documentation generation
 crates\adtwrap-psadt      toolkit acquisition (local module or verified download)
 crates\adtwrap-workspace  companies, templates and the Vendor\App\Version folder structure
 crates\adtwrap-runner     local and Windows Sandbox test runs
-crates\adtwrap-intune     native .intunewin packages
+crates\adtwrap-intune     native .intunewin packages, Entra ID sign-in and the Graph upload
+crates\adtwrap-net        HTTP client: Windows certificate store and system proxy
 crates\adtwrap-process    starting helper processes (Windows PowerShell by full path)
 crates\adtwrap-app        application layer
 crates\adtwrap-cli        adtwrap.exe
@@ -201,7 +256,8 @@ design\                   HTML mockup
 ## The window
 
 `apps\adtwrap-gui` is a Tauri 2 backend (`src-tauri`) and a Leptos front end (`ui`) compiled to
-WebAssembly by Trunk. There is no npm and nothing is loaded from the network at run time.
+WebAssembly by Trunk. There is no npm and nothing is loaded from the network at run time; the
+window's network calls (the toolkit download, Intune) are made by the Rust backend.
 The front end can only call adtwrap's own commands, and those accept only paths inside a
 registered company folder. Scripts are edited in Monaco, vendored under `ui\vendor\monaco`
 (version and hash in `VERSION` there), with completion from the PSADT catalog. With PowerShell

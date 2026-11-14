@@ -5,6 +5,34 @@ All notable changes to adtwrap are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Publish to Intune: the Publish step and `adtwrap publish intune` add the package to Intune
+  as a Windows app (Win32) through Microsoft Graph, with its information, logo, categories,
+  commands, install behaviour, return codes, requirements and detection script, then upload
+  and commit the content. The closest earlier version published to Intune from adtwrap is
+  superseded (Update or Replace, or not at all), and a version Intune already has is refused.
+  The Intune app's id is kept in `Documentation\published.json`, and the app it names is
+  checked in Intune to be this app in another version before it is superseded. Uploading the
+  `.intunewin` yourself is no longer needed.
+- Signing in to Intune with the company's own app registration (Settings → Publishing): in the
+  default browser, with PKCE, as the packager. The sign-in is kept in Credential Manager per
+  company; "Sign out" and `adtwrap publish sign-out` forget it. `adtwrap publish sign-in`
+  signs in ahead of a publish. A company can turn off "Remember the Intune sign-in"
+  (`[intune] remember_sign_in = false`) to keep it in memory only, so packagers sign in each
+  time adtwrap starts.
+- The Intune admin center values list the minimum operating system (Windows 10 1607).
+
+### Changed
+
+- Publishing to Intune does not upload the `.intunewin` on the share: `Release\PSADT` is
+  copied out against the build's manifest, as for Configuration Manager, and packed again in a
+  private folder, so Intune gets the content and detection script that were built. The app's
+  information is read from `adtwrap.toml` when publishing.
+- Disabled buttons look disabled.
+- The HTTP client (system proxy, Windows certificate store) is its own crate, `adtwrap-net`,
+  used for the toolkit download and Intune.
+
 ## [0.4.0] - 2026-11-09
 
 ### Added
