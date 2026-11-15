@@ -534,6 +534,21 @@ pub struct IntuneOutcome {
     pub warnings: Vec<String>,
 }
 
+/// `intune_company_status`'s answer: whether the company can sign in, and who is.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct IntuneSignIn {
+    pub problem: Option<String>,
+    pub account: Option<String>,
+}
+
+/// A line of the `build-log`, `test-log` and `publish-log` events, with the package it is
+/// about.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct LogLine {
+    pub project_dir: String,
+    pub line: String,
+}
+
 /// The `intune-progress` event.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct UploadProgress {

@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, HashSet};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use serde_json::json;
+use wasm_bindgen::JsCast;
 
 use crate::api;
 use crate::dto::{Entry, PackageView};
@@ -159,9 +160,25 @@ fn Tree() -> impl IntoView {
         }
     };
 
+    // The row that is in the Tab order (roving focus), by its `data-tree-key`.
+    let tab_key = StoredValue::new(None::<String>);
+    let tree = NodeRef::<leptos::html::Ul>::new();
+    let tabindex = move |key: &str| {
+        if tab_key.with_value(|k| k.as_deref() == Some(key)) {
+            "0"
+        } else {
+            "-1"
+        }
+    };
     let rows = move || {
         let open_all = searching();
         let sel = c.selected.get();
+        // Once the rows are on screen, one of them takes Tab.
+        request_animation_frame(move || {
+            if let Some(Some(ul)) = tree.try_get_untracked() {
+                ensure_tab_stop(&ul);
+            }
+        });
         let mut budget = MAX_ROWS;
         let mut items = Vec::new();
         for (vk, (vendor, apps)) in groups.get() {
@@ -195,15 +212,21 @@ fn Tree() -> impl IntoView {
                     let n = vs.len();
                     let latest = vs.first().map(|e| (e.vendor.clone(), e.app.clone(), e.version.clone()));
                     let key3 = key.clone();
+                    let app_key = format!("a\u{1f}{key}");
                     let leaves = aopen.then(|| {
                         vs.into_iter().map(|e| {
                             let id = (e.vendor.clone(), e.app.clone(), e.version.clone());
                             let is_sel = sel.as_ref() == Some(&id);
                             let id2 = id.clone();
+                            let id3 = id.clone();
+                            let row_key = version_key(&id);
                             let dot = match e.status.as_str() { "built" => "dot ok", "warn" => "dot warn", _ => "dot" };
                             let title = e.built.clone().map(|b| format!("built {b}")).unwrap_or_else(|| "not built".into());
                             view! {
-                                <li><div class:sel=is_sel on:click=move |_| c.selected.set(Some(id.clone()))
+                                <li role="none"><div class:sel=is_sel role="treeitem" attr:aria-level="3" aria-selected=is_sel.to_string()
+                                    tabindex=tabindex(&row_key) data-tree-key=row_key
+                                    on:click=move |_| c.selected.set(Some(id.clone()))
+                                    on:dblclick=move |_| open_version(c, id3.clone())
                                     on:contextmenu=move |ev| {
                                         menu::claim(&ev);
                                         c.selected.set(Some(id2.clone()));
@@ -221,8 +244,10 @@ fn Tree() -> impl IntoView {
                         }).collect_view()
                     });
                     kids.push(view! {
-                        <li>
-                            <div on:click=move |_| expanded.update(|s| { if !s.remove(&key2) { s.insert(key2.clone()); } })
+                        <li role="none">
+                            <div role="treeitem" attr:aria-level="2" aria-expanded=aopen.to_string()
+                                tabindex=tabindex(&app_key) data-tree-key=app_key
+                                on:click=move |_| expanded.update(|s| { if !s.remove(&key2) { s.insert(key2.clone()); } })
                                 on:contextmenu=move |ev| {
                                     menu::claim(&ev);
                                     let pos = menu::at(&ev);
@@ -233,15 +258,18 @@ fn Tree() -> impl IntoView {
                                 }>
                                 <span class="tw">{if aopen { "▾" } else { "▸" }}</span>{app}<span class="n">{n}</span>
                             </div>
-                            {leaves.map(|l| view! { <ul>{l}</ul> })}
+                            {leaves.map(|l| view! { <ul role="group">{l}</ul> })}
                         </li>
                     });
                 }
                 kids.collect_view()
             });
+            let vendor_key = format!("v\u{1f}{vk}");
             items.push(view! {
-                <li>
-                    <div on:click=move |_| expanded.update(|s| { if !s.remove(&vk2) { s.insert(vk2.clone()); } })
+                <li role="none">
+                    <div role="treeitem" attr:aria-level="1" aria-expanded=vopen.to_string()
+                        tabindex=tabindex(&vendor_key) data-tree-key=vendor_key
+                        on:click=move |_| expanded.update(|s| { if !s.remove(&vk2) { s.insert(vk2.clone()); } })
                         on:contextmenu=move |ev| {
                             menu::claim(&ev);
                             let pos = menu::at(&ev);
@@ -253,7 +281,7 @@ fn Tree() -> impl IntoView {
                         }>
                         <span class="tw">{if vopen { "▾" } else { "▸" }}</span><b>{vendor}</b><span class="n">{napps}</span>
                     </div>
-                    {children.map(|ch| view! { <ul>{ch}</ul> })}
+                    {children.map(|ch| view! { <ul role="group">{ch}</ul> })}
                 </li>
             });
         }
@@ -297,8 +325,19 @@ fn Tree() -> impl IntoView {
             <h3>"Packages"</h3>
             <div class="root">{move || c.index.with(|i| i.as_ref().map(|i| i.root.clone()))}</div>
             <div class="tree-tools">
-                <input type="search" placeholder="Search vendor, app or version" aria-label="Search packages" title="Search packages (Ctrl+O)"
-                    prop:value=q on:input=move |ev| q.set(event_target_value(&ev)) />
+                <input type="search" placeholder="Search vendor, app or version" aria-label="Search packages" title="Search packages (Ctrl+O); Down goes to the list"
+                    prop:value=q on:input=move |ev| q.set(event_target_value(&ev))
+                    on:keydown=move |ev| {
+                        if (ev.key() == "ArrowDown" || ev.key() == "Enter")
+                            && let Some(ul) = tree.get_untracked()
+                        {
+                            ev.prevent_default();
+                            ensure_tab_stop(&ul);
+                            if let Some(row) = ul.query_selector("[role=treeitem][tabindex='0']").ok().flatten() {
+                                let _ = row.unchecked_into::<web_sys::HtmlElement>().focus();
+                            }
+                        }
+                    } />
                 <div class="filters" role="group" aria-label="Filters">
                     {chip(Filter::NotBuilt, "Not built")}
                     {chip(Filter::NotTested, "Test not passed")}
@@ -310,8 +349,150 @@ fn Tree() -> impl IntoView {
                     <button type="button" class="btn ghost small" on:click=move |_| c.load_index(true)>"Rescan"</button></div>
                 <div class="tree-index">{index_note}</div>
             </div>
-            <ul>{rows}</ul>
+            <ul role="tree" aria-label="Packages" node_ref=tree
+                on:focusin=move |ev| {
+                    // The row in focus is the one Tab comes back to.
+                    if let Some(el) = ev.target().and_then(|t| t.dyn_into::<web_sys::Element>().ok())
+                        && let Some(key) = el.get_attribute("data-tree-key")
+                    {
+                        if let Some(ul) = tree.get_untracked() {
+                            for other in menu::all_under(&ul, "[role=treeitem][tabindex='0']") {
+                                let _ = other.set_attribute("tabindex", "-1");
+                            }
+                        }
+                        let _ = el.set_attribute("tabindex", "0");
+                        tab_key.set_value(Some(key));
+                    }
+                }
+                on:keydown=move |ev| tree_keys(c, &ev)>{rows}</ul>
         </aside>
+    }
+}
+
+/// The `data-tree-key` of a version row.
+fn version_key((vendor, app, version): &(String, String, String)) -> String {
+    format!("p\u{1f}{vendor}\u{1f}{app}\u{1f}{version}")
+}
+
+/// The version a `data-tree-key` names, for a version row.
+fn version_of(key: &str) -> Option<(String, String, String)> {
+    let mut parts = key.strip_prefix("p\u{1f}")?.split('\u{1f}');
+    Some((
+        parts.next()?.to_string(),
+        parts.next()?.to_string(),
+        parts.next()?.to_string(),
+    ))
+}
+
+/// Opens a version from the tree for editing.
+fn open_version(c: Ctx, id: (String, String, String)) {
+    c.selected.set(Some(id.clone()));
+    spawn_local(async move {
+        if let Some(p) = package(c, id).await {
+            c.open_package(p.project_dir, "normal");
+        }
+    });
+}
+
+/// Gives Tab to the selected version, else the first row, when no row has it (after the
+/// rows were rebuilt, or the one that had it was folded away).
+fn ensure_tab_stop(ul: &web_sys::Element) {
+    if ul
+        .query_selector("[role=treeitem][tabindex='0']")
+        .ok()
+        .flatten()
+        .is_some()
+    {
+        return;
+    }
+    let pick = ul
+        .query_selector("[role=treeitem][aria-selected=true]")
+        .ok()
+        .flatten()
+        .or_else(|| ul.query_selector("[role=treeitem]").ok().flatten());
+    if let Some(el) = pick {
+        let _ = el.set_attribute("tabindex", "0");
+    }
+}
+
+/// The keys of the package tree: Up and Down move between rows, Right opens a vendor or
+/// app (or goes into it), Left closes it (or goes up to it), Enter opens a version or folds
+/// a row, Space selects a version or folds a row.
+fn tree_keys(c: Ctx, ev: &leptos::ev::KeyboardEvent) {
+    let Some(ul) = ev
+        .current_target()
+        .and_then(|t| t.dyn_into::<web_sys::Element>().ok())
+    else {
+        return;
+    };
+    let Some(row) = ev
+        .target()
+        .and_then(|t| t.dyn_into::<web_sys::Element>().ok())
+        .and_then(|el| el.closest("[role=treeitem]").ok().flatten())
+    else {
+        return;
+    };
+    let key = row.get_attribute("data-tree-key").unwrap_or_default();
+    let expanded = row.get_attribute("aria-expanded");
+    let focus = |el: Option<web_sys::Element>| {
+        if let Some(el) = el {
+            let _ = el.unchecked_into::<web_sys::HtmlElement>().focus();
+        }
+    };
+    // A fold or a selection rebuilds the rows: the same row takes focus again after.
+    let press_and_refocus = |row: &web_sys::Element| {
+        row.unchecked_ref::<web_sys::HtmlElement>().click();
+        let (ul, key) = (ul.clone(), key.clone());
+        request_animation_frame(move || {
+            let again = menu::all_under(&ul, "[role=treeitem]")
+                .into_iter()
+                .find(|r| r.get_attribute("data-tree-key").as_deref() == Some(key.as_str()));
+            if let Some(el) = again {
+                let _ = el.unchecked_into::<web_sys::HtmlElement>().focus();
+            }
+        });
+    };
+    let rows = menu::all_under(&ul, "[role=treeitem]");
+    match ev.key().as_str() {
+        k @ ("ArrowDown" | "ArrowUp" | "Home" | "End") => {
+            ev.prevent_default();
+            focus(menu::arrow_target(&rows, &row, k, true, false));
+        }
+        "ArrowRight" => {
+            ev.prevent_default();
+            match expanded.as_deref() {
+                Some("false") => press_and_refocus(&row),
+                Some("true") => focus(menu::arrow_target(&rows, &row, "ArrowDown", true, false)),
+                _ => {}
+            }
+        }
+        "ArrowLeft" => {
+            ev.prevent_default();
+            if expanded.as_deref() == Some("true") {
+                press_and_refocus(&row);
+            } else {
+                // Up to the row this one is inside.
+                let parent = row
+                    .parent_element()
+                    .and_then(|li| li.parent_element())
+                    .filter(|g| g.get_attribute("role").as_deref() == Some("group"))
+                    .and_then(|g| g.parent_element())
+                    .and_then(|li| li.query_selector(":scope > [role=treeitem]").ok().flatten());
+                focus(parent);
+            }
+        }
+        "Enter" => {
+            ev.prevent_default();
+            match version_of(&key) {
+                Some(id) => open_version(c, id),
+                None => press_and_refocus(&row),
+            }
+        }
+        " " => {
+            ev.prevent_default();
+            press_and_refocus(&row);
+        }
+        _ => {}
     }
 }
 

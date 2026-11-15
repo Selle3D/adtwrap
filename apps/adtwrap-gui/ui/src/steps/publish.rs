@@ -11,6 +11,7 @@ use crate::api;
 use crate::dto::{IntuneOutcome, IntuneStatus, IntuneValue};
 use crate::menu;
 use crate::state::{Ctx, Published, Step, View, ctx};
+use crate::widgets::log_view;
 
 /// Where a checklist row stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -393,6 +394,20 @@ fn megabytes(bytes: u64) -> String {
     format!("{:.1} MB", bytes as f64 / 1_048_576.0)
 }
 
+/// Warnings and failures stand out in a publish log, adtwrap's own lines stand back.
+fn publish_line(line: &str) -> &'static str {
+    if line.starts_with("Warning:")
+        || line.starts_with("adtwrap: failed")
+        || line.starts_with("WARNING:")
+    {
+        "warn"
+    } else if line.starts_with("adtwrap:") {
+        "dim"
+    } else {
+        ""
+    }
+}
+
 /// The checklist rows not done yet, for the question before a publish.
 fn open_checks(c: Ctx) -> String {
     let left: Vec<String> = untrack(|| readiness(c))
@@ -659,9 +674,7 @@ fn intune_card() -> impl IntoView {
                 <span class="inherit">{format!("Uploaded {} of {}", megabytes(done), megabytes(total))}</span>
             </div>
         })}
-        <Show when=move || c.publish_target.get() == "intune" && !log.with(Vec::is_empty)>
-            <div class="log" style="margin-top:12px">{move || log.with(|l| l.iter().map(|x| view! { <div>{x.clone()}</div> }).collect_view())}</div>
-        </Show>
+        <Show when=move || c.publish_target.get() == "intune">{log_view(log, publish_line)}</Show>
         {result("intune")}
         <p class="note">"adtwrap checks the release against the build's manifest, packs that checked copy and uploads it, so Intune gets exactly what was built. You can also add the app by hand with the file and values below."</p>
     }
@@ -780,13 +793,15 @@ pub fn view() -> impl IntoView {
                         <button class="btn" type="button" prop:disabled=move || running.get() || !i.console on:click=move |_| sccm(true)>"Dry run (WhatIf)"</button>
                         <button class="btn primary" type="button" prop:disabled=move || running.get() || !i.console || c.read_only() on:click=move |_| sccm_publish()>"Publish"</button>
                         <button class="btn" type="button" on:click=show(Some(script))>"Show script"</button>
+                        {move || (running.get() && c.publish_target.get() == "sccm").then(|| view! {
+                            <button class="btn" type="button" title="Stops Publish-SCCM.ps1; what it did so far stays in Configuration Manager"
+                                on:click=move |_| spawn_local(async move { let _ = api::run("cancel_run", json!({ "what": "sccm" })).await; })>"Cancel"</button>
+                        })}
                         <span class="hint elapsed">{move || (c.publish_target.get() == "sccm").then(|| c.running_for(c.publish_timer).map(|t| format!("Publishing for {t}"))).flatten()}</span>
                     </div>
                 }.into_any(),
             })}
-            <Show when=move || c.publish_target.get() == "sccm" && !log.with(Vec::is_empty)>
-                <div class="log" style="margin-top:12px">{move || log.with(|l| l.iter().map(|x| view! { <div>{x.clone()}</div> }).collect_view())}</div>
-            </Show>
+            <Show when=move || c.publish_target.get() == "sccm">{log_view(log, publish_line)}</Show>
             {result("sccm")}
         </section>
         <section class="group" data-feature="intune">

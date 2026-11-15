@@ -417,12 +417,15 @@ fn keep_screenshot(mut from: std::fs::File, rec: &Recording<'_>, number: u32) ->
 }
 
 /// Runs the steps against `Release\PSADT`, records them and refreshes the report.
+/// Setting `cancel` stops a run in Windows Sandbox; nothing is recorded then. A run on this
+/// machine is never broken off halfway.
 pub fn test(
     settings: &Settings,
     company: &Company,
     project_dir: &Path,
     opts: &TestOptions,
     env: &Env,
+    cancel: &std::sync::atomic::AtomicBool,
     log: Log<'_>,
 ) -> Result<Vec<TestRun>> {
     let t = Target::open(company, project_dir, log)?;
@@ -479,6 +482,9 @@ pub fn test(
                 env,
                 log,
             )?;
+            if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                return Err(Error::Other("cancelled".into()));
+            }
             // Dialogs need the sandbox desktop, and so do starting the app, a package that
             // installs for the user and one with a per-user part (someone has to be signed
             // in for it to reach); a silent run does not.
@@ -496,6 +502,7 @@ pub fn test(
                     show,
                 },
                 SANDBOX_TIMEOUT,
+                cancel,
                 log,
             )?;
             out_dir = Some(plan.out.clone());

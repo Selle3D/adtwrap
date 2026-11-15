@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 use serde::{Deserialize, Serialize};
@@ -354,7 +355,12 @@ fn running_sandboxes() -> Vec<String> {
             })
         })
         .unwrap_or_default();
-    let window = hidden(&mut Command::new("tasklist.exe"))
+    // By its full path, never one found next to adtwrap.
+    let tasklist = std::env::var_os("SystemRoot")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
+        .join(r"System32\tasklist.exe");
+    let window = hidden(&mut Command::new(tasklist))
         .args(["/FI", "IMAGENAME eq WindowsSandboxRemoteSession.exe", "/NH"])
         .output()
         .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("WindowsSandboxRemoteSession"));
@@ -598,10 +604,14 @@ fn wsb(cli: &Path, args: &[&str]) -> Result<serde_json::Value> {
 /// run shows the sandbox window first (its dialogs need a desktop); "keep open" shows it
 /// when the run is done. Without `wsb.exe` the sandbox window runs `run.ps1` at logon and
 /// shuts itself down.
+///
+/// Setting `cancel` stops following the run: with `wsb.exe` the sandbox is stopped (even
+/// with "keep open"); without it, the sandbox window finishes the run and closes itself.
 pub fn run_sandbox(
     plan: &SandboxPlan,
     opts: SandboxOptions,
     timeout: Duration,
+    cancel: &AtomicBool,
     log: Log<'_>,
 ) -> Result<Vec<StepResult>> {
     let exe = sandbox_exe().ok_or(Error::NoSandbox)?;
@@ -618,7 +628,15 @@ pub fn run_sandbox(
             .arg(&plan.wsb)
             .spawn()
             .map_err(io(&exe))?;
-        return follow_sandbox(&plan.out, timeout, log, &mut || Watch::Running);
+        return follow_sandbox(&plan.out, timeout, log, &mut || {
+            if cancel.load(Ordering::Relaxed) {
+                Watch::Failed(
+                    "cancelled; the sandbox window finishes the run and closes by itself".into(),
+                )
+            } else {
+                Watch::Running
+            }
+        });
     };
 
     log("adtwrap: starting Windows Sandbox");
@@ -628,13 +646,20 @@ pub fn run_sandbox(
     let result = (|| {
         if opts.show {
             connect()?;
-            wait_for_desktop(&cli, &id, log)?;
+            wait_for_desktop(&cli, &id, cancel, log)?;
         }
         log("adtwrap: running the steps as SYSTEM");
-        follow_sandbox(&plan.out, timeout, log, &mut || exec.watch())
+        follow_sandbox(&plan.out, timeout, log, &mut || {
+            if cancel.load(Ordering::Relaxed) {
+                Watch::Failed("cancelled".into())
+            } else {
+                exec.watch()
+            }
+        })
     })();
     exec.kill();
-    if opts.keep_open {
+    let cancelled = cancel.load(Ordering::Relaxed);
+    if opts.keep_open && !cancelled {
         if !opts.show {
             let _ = connect();
         }
@@ -666,8 +691,9 @@ fn connect_wsb(cli: &Path, id: &str) -> Result<()> {
         .map_err(io(cli))
 }
 
-/// Waits until the sandbox user has logged on: dialogs need that desktop.
-fn wait_for_desktop(cli: &Path, id: &str, log: Log<'_>) -> Result<()> {
+/// Waits until the sandbox user has logged on: dialogs need that desktop. Setting `cancel`
+/// stops waiting.
+fn wait_for_desktop(cli: &Path, id: &str, cancel: &AtomicBool, log: Log<'_>) -> Result<()> {
     log("adtwrap: waiting for the sandbox desktop");
     let start = Instant::now();
     let probe = [
@@ -680,6 +706,9 @@ fn wait_for_desktop(cli: &Path, id: &str, log: Log<'_>) -> Result<()> {
         "ExistingLogin",
     ];
     while wsb(cli, &probe).is_err() {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(Error::Other("cancelled".into()));
+        }
         if start.elapsed() > Duration::from_secs(180) {
             return Err(Error::Other(
                 "the sandbox desktop did not come up within 3 minutes".into(),
@@ -885,7 +914,7 @@ impl SandboxSession {
         };
         let begun = (|| {
             connect_wsb(&cli, &session.id)?;
-            wait_for_desktop(&cli, &session.id, log)?;
+            wait_for_desktop(&cli, &session.id, &AtomicBool::new(false), log)?;
             // Step 0 runs no deployment: it takes the machine's picture before anything.
             session.run(&[], log).map(|_| ())
         })();

@@ -22,15 +22,36 @@ pub fn App() -> impl IntoView {
     c.start_clock();
 
     api::listen::<Vec<String>>("file-dropped", move |paths| dropped(c, paths));
-    api::listen::<String>("build-log", move |line| {
-        c.build_log.update(|l| l.push(line))
-    });
-    api::listen::<String>("test-log", move |line| c.test_log.update(|l| l.push(line)));
-    api::listen::<String>("publish-log", move |line| {
-        c.publish_log.update(|l| l.push(line))
-    });
+    // A line about a package that is no longer open (its build went on after another was
+    // opened) is not shown in this one's log.
+    let log_to = move |log: RwSignal<Vec<String>>, l: crate::dto::LogLine| {
+        if c.project_dir()
+            .is_some_and(|d| d.eq_ignore_ascii_case(&l.project_dir))
+        {
+            log.update(|lines| lines.push(l.line));
+        }
+    };
+    api::listen::<crate::dto::LogLine>("build-log", move |l| log_to(c.build_log, l));
+    api::listen::<crate::dto::LogLine>("test-log", move |l| log_to(c.test_log, l));
+    api::listen::<crate::dto::LogLine>("publish-log", move |l| log_to(c.publish_log, l));
     api::listen::<crate::dto::UploadProgress>("intune-progress", move |p| {
         c.intune_upload.set(Some((p.done, p.total)))
+    });
+    // How PowerShell Editor Services stands, from the editor bridge; why it cannot run goes
+    // into the activity list.
+    let _ = window_event_listener_untyped("adt-lsp-status", move |e| {
+        let detail = js_sys::Reflect::get(&e, &"detail".into()).unwrap_or_default();
+        let field = |k: &str| {
+            js_sys::Reflect::get(&detail, &k.into())
+                .ok()
+                .and_then(|v| v.as_string())
+                .unwrap_or_default()
+        };
+        let (state, reason) = (field("state"), field("reason"));
+        if state == "unavailable" && c.lsp.with_untracked(|(_, r)| *r != reason) {
+            c.log(format!("PowerShell Editor Services: {reason}"));
+        }
+        c.lsp.set((state, reason));
     });
     // Someone took the open package over: this window turns read-only.
     api::listen::<LockLost>("lock-lost", move |l| c.lock_lost(l.project_dir, l.held_by));
@@ -300,7 +321,8 @@ fn EditorView() -> impl IntoView {
             fallback=|| view! { <div class="empty-state"><div><p>"No package is open. Pick one under Packages."</p></div></div> }>
             <div class="view editor">
                 <Rail />
-                <div class="panel">
+                <div class="panel" id="step-panel" role="tabpanel"
+                    aria-labelledby=move || format!("step-{}", c.step.get().key())>
                     {move || c.open.with(|o| o.as_ref().filter(|o| o.read_only).map(|o| {
                         let who = o.held_by.as_ref().map(|h| format!("{} on {} since {}", h.user, h.machine, h.since))
                             .unwrap_or_else(|| "nobody holds the lock".into());
@@ -344,6 +366,18 @@ fn StatusBar() -> impl IntoView {
     let template = move || {
         c.preview
             .with(|p| p.as_ref().map(|p| format!("template {}", p.template)))
+    };
+    // PowerShell Editor Services, once a script editor has started it.
+    let lsp = move || {
+        c.lsp.with(|(state, reason)| {
+            let (class, text, title) = match state.as_str() {
+                "starting" => ("", "PSES starting…", "PowerShell Editor Services is starting: completion, hover and problems in the script editors. Until it is ready they complete from the PSADT catalog.".to_string()),
+                "ready" => ("ok", "PSES ready", "PowerShell Editor Services runs: completion, hover and problems in the script editors.".to_string()),
+                "unavailable" => ("w", "PSES unavailable", format!("PowerShell Editor Services: {reason}")),
+                _ => return None,
+            };
+            Some(view! { <span class=class title=title>{text}</span> })
+        })
     };
     let save = move || match c.save.get() {
         Save::Saved => view! { <span class="save-state">"saved"</span> }.into_any(),
@@ -389,6 +423,7 @@ fn StatusBar() -> impl IntoView {
         <footer class="status">
             <span class="path" title=path>{path}</span>
             <span>{psadt}</span>
+            {lsp}
             <span>{template}</span>
             <Show when=move || c.project.with(Option::is_some)>
                 {save}

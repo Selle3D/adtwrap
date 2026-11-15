@@ -473,7 +473,15 @@ fn run(cli: Cli) -> Result<ExitCode> {
                     .collect(),
             };
             let mut log = |line: &str| println!("  {line}");
-            let runs = adtwrap_app::test(&settings, &company, &project, &opts, &env, &mut log)?;
+            let runs = adtwrap_app::test(
+                &settings,
+                &company,
+                &project,
+                &opts,
+                &env,
+                &std::sync::atomic::AtomicBool::new(false),
+                &mut log,
+            )?;
             let mut left_behind = false;
             let mut failed_checks = 0;
             for r in &runs {

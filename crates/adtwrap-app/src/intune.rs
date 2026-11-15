@@ -198,14 +198,24 @@ pub fn account(company: &Company) -> Option<String> {
 
 /// Signs in in the default browser and remembers the sign-in. Returns the account.
 pub fn sign_in(company: &Company, cancel: &AtomicBool) -> Result<Option<String>> {
+    sign_in_noting(company, cancel, &|| {})
+}
+
+/// Like [`sign_in`]; `opened` is told once the browser has been asked to open, so a log
+/// can say so when it is true.
+pub fn sign_in_noting(
+    company: &Company,
+    cancel: &AtomicBool,
+    opened: &dyn Fn(),
+) -> Result<Option<String>> {
     let c = client(company)?;
+    let open = |url: &str| {
+        adtwrap_intune::auth::open_browser(url)?;
+        opened();
+        Ok(())
+    };
     let t = c
-        .sign_in(
-            &System,
-            &adtwrap_intune::auth::open_browser,
-            cancel,
-            SIGN_IN_TIMEOUT,
-        )
+        .sign_in(&System, &open, cancel, SIGN_IN_TIMEOUT)
         .map_err(|e| Error::Other(e.to_string()))?;
     save(company, &c, &t)?;
     Ok(t.account)

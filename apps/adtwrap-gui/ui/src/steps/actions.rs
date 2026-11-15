@@ -106,7 +106,9 @@ pub fn view() -> impl IntoView {
             list.into_iter().map(|(i, a)| {
                 let label = a.command.clone().unwrap_or_else(|| "Inline script".into());
                 view! {
-                    <div class="card" aria-current=move || (sel.get() == Some(i)).to_string() on:click=move |_| sel.set(Some(i))>
+                    <div class="card" role="button" tabindex="0" aria-current=move || (sel.get() == Some(i)).to_string()
+                        on:click=move |_| sel.set(Some(i))
+                        on:keydown=move |ev| if ev.key() == "Enter" || ev.key() == " " { ev.prevent_default(); sel.set(Some(i)) }>
                         <div class="row">
                             <span class="cmd">{label}</span>
                             {(!a.enabled).then(|| view! { <span class="badge">"disabled"</span> })}

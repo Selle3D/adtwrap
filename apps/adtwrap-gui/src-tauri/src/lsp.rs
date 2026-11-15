@@ -46,9 +46,15 @@ impl Lsp {
 /// The bundled PSES folder: next to the executable when installed or unpacked from the
 /// portable zip. Debug builds also look in the source tree; release builds never do, since
 /// that path is baked in at compile time and need not exist (or be safe) on another machine.
+///
+/// The resource folder comes from the executable's canonical path, `\\?\C:\...`; Windows
+/// PowerShell cannot load modules from such a path, so the prefix is taken off.
 fn pses_dir(app: &AppHandle) -> Option<PathBuf> {
     let candidates = [
-        app.path().resource_dir().ok().map(|d| d.join("pses")),
+        app.path()
+            .resource_dir()
+            .ok()
+            .map(|d| PathBuf::from(crate::commands::display(&d)).join("pses")),
         cfg!(debug_assertions).then(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("pses")),
     ];
     candidates
@@ -73,7 +79,7 @@ fn check_signature(script: &std::path::Path) -> Result<(), String> {
             sig.signer.as_deref().unwrap_or("an unknown signer")
         )),
         Some(sig) => Err(format!(
-            "the signature of {} is not valid ({}); PowerShell Editor Services was not started",
+            "The signature of {} is not valid ({}); PowerShell Editor Services was not started",
             script.display(),
             sig.status
         )),
@@ -104,7 +110,7 @@ fn lock_and_verify(dir: &Path, manifest: &[(&str, &str)]) -> Result<Vec<File>, S
         ))
     };
     if manifest.is_empty() {
-        return refuse("this build of adtwrap has no list of the PSES files".into());
+        return refuse("This build of adtwrap has no list of the PSES files".into());
     }
     let expected: std::collections::HashMap<&str, &str> = manifest.iter().copied().collect();
     let mut seen = std::collections::HashSet::new();
@@ -241,8 +247,14 @@ pub async fn lsp_start(app: AppHandle, lsp: tauri::State<'_, Lsp>) -> Result<boo
     Ok(true)
 }
 
-/// Reads `Content-Length` framed messages and hands each to the front end.
+/// Reads `Content-Length` framed messages and hands each to the front end; tells it
+/// (`lsp-stopped`) when the server's output ends, which is when the server has stopped.
 fn read_frames(stdout: std::process::ChildStdout, app: &AppHandle) {
+    read_messages(stdout, app);
+    let _ = app.emit("lsp-stopped", ());
+}
+
+fn read_messages(stdout: std::process::ChildStdout, app: &AppHandle) {
     let mut r = BufReader::new(stdout);
     loop {
         let mut len = None;
@@ -274,7 +286,7 @@ pub fn lsp_send(lsp: tauri::State<'_, Lsp>, message: String) -> Result<(), Strin
     let mut guard = lsp.inner.lock().expect("lsp lock");
     let stdin = &mut guard
         .as_mut()
-        .ok_or("the language server is not running")?
+        .ok_or("The language server is not running")?
         .stdin;
     write!(stdin, "Content-Length: {}\r\n\r\n{message}", message.len())
         .map_err(|e| e.to_string())?;

@@ -10,17 +10,11 @@ use super::head;
 use crate::api;
 use crate::dto::{Cleanup, TestRun};
 use crate::state::{Ctx, TestChoices, ctx};
+use crate::widgets::log_view;
 
 pub fn view() -> impl IntoView {
     let c = ctx();
     c.span.set(None);
-    let build_log = move || {
-        c.build_log.with(|l| {
-            l.iter()
-                .map(|line| view! { <div>{line.clone()}</div> })
-                .collect_view()
-        })
-    };
     view! {
         {head("Test", "Run the built package in Windows Sandbox or on this machine and follow the toolkit's log. Every run is recorded in PACKAGING-REPORT.md.")}
         <Show when=move || c.building.get()>
@@ -28,10 +22,21 @@ pub fn view() -> impl IntoView {
                 <h3>"Building"</h3>
                 <p class="note">"The test starts when the build is done."
                     {move || c.running_for(c.build_timer).map(|t| view! { " "<span class="hint elapsed">{format!("Building for {t}")}</span> })}</p>
-                <div class="log" style="margin-top:12px">{build_log}</div>
+                {log_view(c.build_log, super::build::build_line)}
             </section>
         </Show>
         {test_section()}
+    }
+}
+
+/// adtwrap's own lines stand back from the toolkit's in a test log; a failure stands out.
+fn test_line(line: &str) -> &'static str {
+    if line.starts_with("adtwrap: failed") {
+        "warn"
+    } else if line.starts_with("adtwrap:") {
+        "dim"
+    } else {
+        ""
     }
 }
 
@@ -312,7 +317,7 @@ fn test_section() -> impl IntoView {
         };
         session_call(
             "session_step",
-            json!({ "step": which, "mode": mode.get_untracked() }),
+            json!({ "step": which, "mode": mode.get_untracked(), "project_dir": c.project_dir().unwrap_or_default() }),
             Some(format!("{what} in the sandbox session")),
         );
     };
@@ -380,7 +385,7 @@ fn test_section() -> impl IntoView {
                         title="Records what differs from the start now, e.g. after trying the app">"Show changes since start"</button>
                 </div>
                 <div class="row-actions" style="flex-wrap:wrap">
-                    <button class="btn" type="button" prop:disabled=stop on:click=move |_| session_call("session_update", json!({}), Some("The package update in the sandbox session".into()))
+                    <button class="btn" type="button" prop:disabled=stop on:click=move |_| session_call("session_update", json!({ "project_dir": c.project_dir().unwrap_or_default() }), Some("The package update in the sandbox session".into()))
                         title="After a new build: the sandbox gets it for the next step">"Update package"</button>
                     <button class="btn" type="button" prop:disabled=move || busy.get() on:click=move |_| session_call("session_connect", json!({}), None)>"Show sandbox window"</button>
                     <button class="btn" type="button" prop:disabled=move || busy.get() on:click=move |_| session_call("session_end", json!({}), None)>"End session"</button>
@@ -394,12 +399,18 @@ fn test_section() -> impl IntoView {
         }
         .into_any()
     };
-    let log = move || {
-        c.test_log.with(|l| {
-            l.iter()
-                .map(|line| view! { <div>{line.clone()}</div> })
-                .collect_view()
-        })
+    // A run in Windows Sandbox can be stopped; one on this machine is never broken off.
+    let cancelling = RwSignal::new(false);
+    Effect::new(move || {
+        if !running.get() {
+            cancelling.set(false);
+        }
+    });
+    let cancel = move |_| {
+        cancelling.set(true);
+        spawn_local(async move {
+            let _ = api::run("cancel_run", json!({ "what": "test" })).await;
+        });
     };
     view! {
         <section class="group">
@@ -471,6 +482,11 @@ fn test_section() -> impl IntoView {
                         {move || if running.get() { "Running…" } else { "Run test" }}</button>
                     <button class="btn" type="button" prop:disabled=cannot_run on:click=move |_| c.build_and_test()
                         title="Builds first, then runs the test in Windows Sandbox (Ctrl+Shift+B)">"Build and test"</button>
+                    <Show when=move || running.get() && place.get() == "sandbox">
+                        <button class="btn" type="button" prop:disabled=cancelling on:click=cancel
+                            title="Stops the run and closes the sandbox; nothing is recorded">
+                            {move || if cancelling.get() { "Cancelling…" } else { "Cancel" }}</button>
+                    </Show>
                     <span class="hint elapsed">{move || match c.running_for(c.test_timer) {
                         Some(t) => format!("Running for {t}"),
                         None if unbuilt() => "Build first: there is no release to test yet. Build and test does both.".into(),
@@ -478,9 +494,7 @@ fn test_section() -> impl IntoView {
                     }}</span>
                 </div>
             </Show>
-            <Show when=move || !c.test_log.with(Vec::is_empty)>
-                <div class="log" style="margin-top:12px">{log}</div>
-            </Show>
+            {log_view(c.test_log, test_line)}
             {move || c.test_error.get().map(|e| view! { <p class="err-text" style="margin:10px 0 0">{e}</p> })}
         </section>
         <section class="group">

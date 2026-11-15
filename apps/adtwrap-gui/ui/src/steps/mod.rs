@@ -164,6 +164,8 @@ pub fn Rail() -> impl IntoView {
         };
         view! {
             <button class="step" class:dim=dim role="tab" type="button" data-feature=(s == Step::Publish).then_some("publish")
+                id=format!("step-{}", s.key()) aria-controls="step-panel"
+                tabindex=move || if c.step.get() == s { "0" } else { "-1" }
                 aria-selected=move || (c.step.get() == s).to_string() title=title
                 on:click=move |_| { c.step.set(s); c.span.set(match s { Step::General => Some("session".into()), Step::Behaviour => Some("behaviour".into()), _ => None }); }>
                 <span class="idx">{format!("{:02}", s.number())}</span>
@@ -173,7 +175,8 @@ pub fn Rail() -> impl IntoView {
         }
     };
     view! {
-        <nav class="rail" role="tablist" aria-label="Steps" on:contextmenu=rail_menu>
+        <nav class="rail" role="tablist" aria-label="Steps" aria-orientation="vertical" on:contextmenu=rail_menu
+            on:keydown=move |ev| menu::tab_keys(&ev)>
             {Step::GROUPS.iter().map(|(name, steps)| view! {
                 <h4>{*name}</h4>
                 {steps.iter().map(|s| step_button(*s)).collect_view()}

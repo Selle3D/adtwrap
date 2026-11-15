@@ -8,6 +8,7 @@ use serde_json::json;
 use super::{diag_list, head};
 use crate::api;
 use crate::state::ctx;
+use crate::widgets::log_view;
 
 pub fn view() -> impl IntoView {
     let c = ctx();
@@ -17,20 +18,6 @@ pub fn view() -> impl IntoView {
             p.iter()
                 .flat_map(|p| p.diagnostics.iter().cloned())
                 .collect::<Vec<_>>()
-        })
-    };
-    let log = move || {
-        c.build_log.with(|l| {
-            l.iter()
-                .map(|line| {
-                    let class = if line.starts_with("wrote") || line.starts_with("copied") {
-                        "ok"
-                    } else {
-                        ""
-                    };
-                    view! { <div class=class>{line.clone()}</div> }
-                })
-                .collect_view()
         })
     };
     // Whether the release on disk was built from the project as it is now; known for a
@@ -122,11 +109,18 @@ pub fn view() -> impl IntoView {
                     on:click=move |_| c.build_and_test()>"Build and test"</button>
                 {move || c.running_for(c.build_timer).map(|t| view! { <span class="hint elapsed">{format!("Building for {t}")}</span> })}
             </div>
-            <Show when=move || !c.build_log.with(Vec::is_empty)>
-                <div class="log" style="margin-top:12px">{log}</div>
-            </Show>
+            {log_view(c.build_log, build_line)}
         </section>
         {result}
+    }
+}
+
+/// What the build wrote or copied stands out in its log.
+pub fn build_line(line: &str) -> &'static str {
+    if line.starts_with("wrote") || line.starts_with("copied") {
+        "ok"
+    } else {
+        ""
     }
 }
 

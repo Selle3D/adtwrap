@@ -410,6 +410,9 @@ pub struct Ctx {
     /// "saved", "saving…" or "not saved" for NOTES.md.
     pub notes_state: RwSignal<&'static str>,
     pub menu: RwSignal<Option<crate::menu::Menu>>,
+    /// How PowerShell Editor Services stands for the script editors: `idle` (no editor has
+    /// started it yet), `starting`, `ready` or `unavailable`, and why when unavailable.
+    pub lsp: RwSignal<(String, String)>,
     /// The Settings tab shown; it stays when the view is left.
     pub settings_tab: RwSignal<crate::settings::Tab>,
     /// The mark for the last refresh; read it when `flash_tick` changes.
@@ -492,6 +495,7 @@ impl Ctx {
             intune_upload: RwSignal::new(None),
             notes_state: RwSignal::new("saved"),
             menu: RwSignal::new(None),
+            lsp: RwSignal::new(("idle".to_string(), String::new())),
             settings_tab: RwSignal::new(crate::settings::Tab::App),
             flash: StoredValue::new(Flash::default()),
             flash_tick: RwSignal::new(0),
