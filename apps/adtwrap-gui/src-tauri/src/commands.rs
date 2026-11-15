@@ -1927,6 +1927,20 @@ pub fn open_intune_app(app_id: String) -> R<()> {
     adtwrap_intune::auth::open_browser(&adtwrap_intune::graph::admin_center_url(&app_id)).map_err(e)
 }
 
+/// Opens a link from the script editors (Ctrl+click, or one in the help PowerShell Editor
+/// Services shows) in the default browser. Only https addresses with a host are opened;
+/// anything else is refused, so a link in a script cannot start a program or open a file.
+#[tauri::command]
+pub fn open_link(url: String) -> R<()> {
+    let parsed = tauri::Url::parse(&url).map_err(|_| format!("Not a web address: {url}"))?;
+    if parsed.scheme() != "https" || parsed.host_str().is_none_or(str::is_empty) {
+        return Err(format!(
+            "Only https addresses are opened from the editor, not {url}"
+        ));
+    }
+    adtwrap_intune::auth::open_browser(parsed.as_str()).map_err(e)
+}
+
 /// Stops the Intune sign-in (`what` = `sign_in`) or publish (`publish`) under way.
 #[tauri::command]
 pub fn intune_cancel(what: String) {

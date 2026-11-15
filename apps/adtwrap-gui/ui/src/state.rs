@@ -430,6 +430,8 @@ pub struct Ctx {
     notes_gen: StoredValue<u64>,
     /// NOTES.md text waiting to be saved, with the package it belongs to.
     notes_pending: StoredValue<Option<(String, String)>>,
+    /// A template script typed in Settings and not saved yet: company, template, text.
+    pub template_pending: StoredValue<Option<(String, String, String)>>,
     toast_gen: StoredValue<u64>,
     /// The step each package was left on, by project folder (lower case), for this
     /// session.
@@ -505,6 +507,7 @@ impl Ctx {
             saving: StoredValue::new(false),
             notes_gen: StoredValue::new(0),
             notes_pending: StoredValue::new(None),
+            template_pending: StoredValue::new(None),
             toast_gen: StoredValue::new(0),
             last_steps: StoredValue::new(Vec::new()),
         }
@@ -896,11 +899,48 @@ impl Ctx {
         if let Some((dir, text)) = self.take_notes() {
             self.save_notes(dir, text).await;
         }
+        let mut script = None;
+        self.template_pending.update_value(|p| script = p.take());
+        if let Some((company, name, text)) = script
+            && let Err(e) = api::call::<Vec<String>>(
+                "template_script_save",
+                json!({ "company": company, "name": name, "text": text }),
+            )
+            .await
+        {
+            self.fail(format!("The template script was not saved: {e}"));
+        }
         if self.save.get_untracked() == Save::Pending {
             // The debounce timer finds a newer generation and does nothing.
             self.generation.update_value(|n| *n += 1);
             self.save_now().await;
         }
+    }
+
+    /// Saves now what is waiting (Ctrl+S): the project, NOTES.md and a template script;
+    /// a field being typed in is left first, so Settings saves it too.
+    pub fn save_all(self) {
+        if let Some(el) = web_sys::window()
+            .and_then(|w| w.document())
+            .and_then(|d| d.active_element())
+            .and_then(|e| wasm_bindgen::JsCast::dyn_into::<web_sys::HtmlElement>(e).ok())
+        {
+            // A change event is fired when a field loses focus; focus comes back after.
+            let _ = el.blur();
+            let _ = el.focus();
+        }
+        spawn_local(async move {
+            if self.project_dir().is_some() && !self.read_only() {
+                // A save of an unchanged project still writes it: Ctrl+S always saves.
+                self.generation.update_value(|n| *n += 1);
+                self.save_now().await;
+            }
+            self.flush().await;
+            match self.save.get_untracked() {
+                Save::Failed(e) => self.fail(format!("Not saved: {e}")),
+                _ => self.say("Saved"),
+            }
+        });
     }
 
     /// NOTES.md changed; it is saved shortly after, for the package open now.
@@ -1935,6 +1975,9 @@ pub fn apply_theme(theme: &str) {
             }
         }
     }
+    // The script editors are drawn by Monaco, which takes its colours from a theme of its
+    // own, made from the stylesheet as it is now.
+    crate::editor::refresh_theme();
 }
 
 /// Today minus `days`, as `yyyy-MM-dd`.

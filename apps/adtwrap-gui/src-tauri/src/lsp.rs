@@ -213,13 +213,16 @@ pub async fn lsp_start(app: AppHandle, lsp: tauri::State<'_, Lsp>) -> Result<boo
     let entry = entry_script(&dir);
     check_signature(&entry)?;
     let logs = std::env::temp_dir().join("adtwrap-pses");
-    std::fs::create_dir_all(&logs).map_err(|e| e.to_string())?;
+    // PSES takes -LogPath as a folder and writes StartEditorServices-<pid>.log and its
+    // own logs into it.
+    let log_dir = logs.join("logs");
+    std::fs::create_dir_all(&log_dir).map_err(|e| e.to_string())?;
     let script = format!(
         "& {} -HostName 'adtwrap' -HostProfileId 'adtwrap' -HostVersion '{}' -BundledModulesPath {} -LogPath {} -SessionDetailsPath {} -FeatureFlags @() -AdditionalModules @() -Stdio -LogLevel Warning",
         quote(&entry),
         env!("CARGO_PKG_VERSION"),
         quote(&dir),
-        quote(&logs.join("pses.log")),
+        quote(&log_dir),
         quote(&logs.join("session.json")),
     );
     let mut cmd = adtwrap_process::powershell_command();

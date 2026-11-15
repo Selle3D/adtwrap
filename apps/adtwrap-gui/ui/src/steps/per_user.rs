@@ -760,12 +760,12 @@ pub fn view() -> impl IntoView {
                 <dt>"Version"</dt><dd class="mono">{version}</dd>
                 <dt>"Script"</dt><dd class="mono">{stub}</dd>
             </dl>
-            <div class="grid" style="margin-top:12px">
+            <div class="grid mt-12">
                 {line("per_user.key".into(), "Key (empty: vendor and name)", true, "", key,
                     move || read(c, |p| p.per_user.key.clone()),
                     move |t| c.edit_at("per_user.key", |p| p.per_user.key = t))}
             </div>
-            <div class="toggles" style="margin-top:12px">
+            <div class="toggles mt-12">
                 <label class="toggle"><input type="checkbox"
                     prop:checked=move || read(c, |p| p.per_user.cleanup_on_uninstall)
                     prop:disabled=move || c.read_only()

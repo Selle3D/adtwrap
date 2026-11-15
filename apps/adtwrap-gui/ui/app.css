@@ -1,6 +1,5 @@
 /* Additions to the mockup's stylesheet for states the mockup only hinted at. */
 body { margin: 0; overflow: hidden; }
-.app.busy { cursor: progress; }
 .panel .note { color: var(--muted); font-size: 12.5px; }
 .err-text { color: var(--danger); white-space: pre-wrap; }
 .warn-text { color: var(--warn); }
@@ -15,7 +14,7 @@ body { margin: 0; overflow: hidden; }
 .code-area { width: 100%; min-height: 140px; font: 12.5px/1.6 var(--font-mono); background: var(--ps-bg); color: var(--ps-fg); border: 1px solid var(--line); border-radius: var(--r); padding: 8px 10px; resize: vertical; }
 .save-state { font-size: 12px; color: var(--faint); }
 .save-state.err { color: var(--danger); }
-.readonly-banner { margin: 0 0 14px; border: 1px solid var(--warn); border-radius: var(--r); padding: 8px 12px; background: var(--surface); display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.readonly-banner { margin: 0 0 14px; border: 1px solid var(--warn-mark); border-radius: var(--r); padding: 8px 12px; background: var(--surface); display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
 .empty-state { display: grid; place-items: center; height: 100%; padding: 24px; text-align: center; color: var(--muted); }
 .empty-state > div { max-width: 52ch; display: grid; gap: 12px; justify-items: center; }
 .welcome h2 { margin: 0; color: var(--fg); }
@@ -67,7 +66,7 @@ details.more > summary .inherit { font-weight: 400; }
 .ready li.done .mark { color: var(--ok); }
 .ready li.open .mark { color: var(--faint); }
 .ready li.open .text { color: var(--muted); }
-.ready li.problem { background: color-mix(in srgb, var(--warn) 9%, transparent); }
+.ready li.problem { background: color-mix(in srgb, var(--warn-mark) 9%, transparent); }
 .ready li.problem .mark { color: var(--warn); }
 .ready .linkbtn { font-size: 12.5px; white-space: nowrap; }
 .ready-warnings { grid-column: 2 / -1; margin: 2px 0 4px; }
@@ -110,3 +109,28 @@ table.list tr.off td { opacity: .55; }
 .setup-list { margin: 4px 0 0; padding-left: 20px; font-size: 13px; display: grid; gap: 4px; }
 .setup-list code { font-family: var(--font-mono); font-size: 12.5px; }
 .tree [role=treeitem]:focus-visible, .card:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+/* The pointer to what is left before publishing, at the end of Build, Test and Documentation. */
+.next-line { margin: 4px 2px 0; font-size: 13px; color: var(--muted); }
+.next-line b { color: var(--fg); font-weight: 600; }
+
+/* Spacing used across the steps and dialogs. They win over a component's own margin, as
+   the inline styles they replace did. */
+.mt-10 { margin-top: 10px !important; }
+.mt-12 { margin-top: 12px !important; }
+.gap-above { margin: 10px 0 0 !important; }
+.gap-below { margin: 0 0 8px !important; }
+.gap-below-12 { margin: 0 0 12px !important; }
+.narrow { max-width: 420px; }
+.inline-row { display: flex; gap: 8px; }
+/* The title bar stays one row down to the window's narrowest (960 px, at any scaling): the
+   package chip gives way first, then the words that have a shorter form. */
+.titlebar > * { flex: none; }
+.titlebar > .spacer { flex: 1; }
+.titlebar .chip { flex: 0 1 auto; min-width: 60px; overflow: hidden; }
+.titlebar .chip b { overflow: hidden; text-overflow: ellipsis; }
+@media (max-width: 1200px) {
+  .titlebar { gap: 6px; }
+  .titlebar .company label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .titlebar .chip-sub, .titlebar .tb-label { display: none; }
+  .titlebar .btn { padding-inline: 9px; }
+}

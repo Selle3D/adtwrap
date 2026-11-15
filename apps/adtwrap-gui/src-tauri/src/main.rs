@@ -26,9 +26,31 @@ fn close_wait() {
     CLOSING.store(false, Ordering::SeqCst);
 }
 
+/// Whether the window may load `url`: only the app itself. A link that would take the
+/// window elsewhere is refused; links from the editors go to the default browser through
+/// `open_link` instead. (A request for a new window is refused already: the window sets no
+/// handler for it.)
+fn stays_in_app(url: &tauri::Url) -> bool {
+    match url.scheme() {
+        "tauri" | "about" | "data" | "blob" => true,
+        "http" | "https" => {
+            url.host_str() == Some("tauri.localhost")
+                || (cfg!(debug_assertions)
+                    && url.host_str() == Some("127.0.0.1")
+                    && url.port() == Some(1420))
+        }
+        _ => false,
+    }
+}
+
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(
+            tauri::plugin::Builder::<tauri::Wry>::new("navigation-guard")
+                .on_navigation(|_, url| stays_in_app(url))
+                .build(),
+        )
         .manage(commands::State::load())
         .manage(lsp::Lsp::default())
         .setup(|app| {
@@ -102,6 +124,7 @@ fn main() {
             commands::intune_company_sign_in,
             commands::intune_company_sign_out,
             commands::cancel_run,
+            commands::open_link,
             commands::publish_intune,
             commands::open_intune_app,
             commands::snippets,

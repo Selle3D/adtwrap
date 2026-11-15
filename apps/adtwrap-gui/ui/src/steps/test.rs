@@ -26,6 +26,7 @@ pub fn view() -> impl IntoView {
             </section>
         </Show>
         {test_section()}
+        {super::publish::next_line(crate::state::Step::Test)}
     }
 }
 
@@ -331,7 +332,7 @@ fn test_section() -> impl IntoView {
     let session_card = move || {
         let Some(s) = session.get() else {
             return view! {
-                <p class="note" style="margin:10px 0 0">"A session opens one Windows Sandbox and keeps it open: run Install, try the app in the sandbox window, then Uninstall, all in the same sandbox. Each step is recorded like a test run."</p>
+                <p class="note gap-above">"A session opens one Windows Sandbox and keeps it open: run Install, try the app in the sandbox window, then Uninstall, all in the same sandbox. Each step is recorded like a test run."</p>
                 <div class="row-actions">
                     <button class="btn primary" type="button" prop:disabled=move || busy.get() || c.read_only() || !sandbox() on:click=start_session>
                         {move || if busy.get() { "Starting…" } else { "Start session" }}</button>
@@ -345,7 +346,7 @@ fn test_section() -> impl IntoView {
         };
         if !s.alive {
             return view! {
-                <p class="warn-text" style="margin:10px 0 0">{format!("The sandbox of the session for {} is no longer running.", s.package)}</p>
+                <p class="warn-text gap-above">{format!("The sandbox of the session for {} is no longer running.", s.package)}</p>
                 <div class="row-actions">
                     <button class="btn" type="button" prop:disabled=move || busy.get() on:click=move |_| session_call("session_end", json!({}), None)>"End session"</button>
                 </div>
@@ -354,7 +355,7 @@ fn test_section() -> impl IntoView {
         }
         if !ours() {
             return view! {
-                <p class="note" style="margin:10px 0 0">{format!("A session for {} is running. Open that package to continue it, or end it.", s.package)}</p>
+                <p class="note gap-above">{format!("A session for {} is running. Open that package to continue it, or end it.", s.package)}</p>
                 <div class="row-actions">
                     <button class="btn" type="button" prop:disabled=move || busy.get() on:click=move |_| session_call("session_end", json!({}), None)>"End session"</button>
                 </div>
@@ -416,7 +417,7 @@ fn test_section() -> impl IntoView {
         <section class="group">
             <h3>"Run"</h3>
             <Show when=move || place.get() == "sandbox">
-                <div class="field" style="max-width:420px;margin-bottom:10px"><label>"How"</label>
+                <div class="field narrow" style="margin-bottom:10px"><label>"How"</label>
                     <select aria-label="How" on:change=move |ev| how.set(event_target_value(&ev))>
                         <option value="sequence" selected=move || how.get() == "sequence">"Run the steps in a fresh sandbox"</option>
                         <option value="session" selected=move || how.get() == "session">"Step by step in one sandbox (session)"</option>
@@ -442,13 +443,13 @@ fn test_section() -> impl IntoView {
             </div>
             <Show when=move || place.get() == "sandbox">
                 <Show when=move || !session_mode()>
-                    <label class="toggle" style="margin-top:10px"><input type="checkbox" prop:checked=keep_open on:change=move |ev| keep_open.set(event_target_checked(&ev)) />
+                    <label class="toggle mt-10"><input type="checkbox" prop:checked=keep_open on:change=move |ev| keep_open.set(event_target_checked(&ev)) />
                         <span>"Keep the sandbox open"<small>"Look around after the run. Windows runs one sandbox at a time, so close it before the next test."</small></span></label>
                 </Show>
                 <label class="toggle" style="margin-top:6px"><input type="checkbox" prop:checked=footprint on:change=move |ev| footprint.set(event_target_checked(&ev)) />
                     <span>"Check for leftovers"<small>"Records what every step changes (about 15 seconds per step). An uninstall that leaves files, registry entries, services or tasks behind fails."</small></span></label>
                 <Show when=move || !session_mode()>
-                    <div class="field" style="margin-top:10px">
+                    <div class="field mt-10">
                         <label>"Also check"</label>
                         <div class="checks">{CHECKS.iter().map(|(v, l, help)| view! {
                             <label class="toggle" hidden=move || *v == PER_USER_CHECK && !per_user()><input type="checkbox"
@@ -461,7 +462,7 @@ fn test_section() -> impl IntoView {
                         }).collect_view()}</div>
                     </div>
                 </Show>
-                <div class="field" style="margin-top:10px;max-width:420px">
+                <div class="field narrow mt-10">
                     <label>"Install an earlier version first"</label>
                     <select aria-label="Install an earlier version first" on:change=move |ev| previous.set(event_target_value(&ev))>
                         <option value="" selected=move || previous.get().is_empty()>"No, start from a clean sandbox"</option>
@@ -474,11 +475,11 @@ fn test_section() -> impl IntoView {
                 </div>
             </Show>
             <Show when=move || place.get() == "local">
-                <p class="warn-text" style="margin:10px 0 0">"This installs on this computer, with administrator rights. Prefer Windows Sandbox or a test machine."</p>
+                <p class="warn-text gap-above">"This installs on this computer, with administrator rights. Prefer Windows Sandbox or a test machine."</p>
             </Show>
             <Show when=move || !session_mode() fallback=session_card>
                 <div class="row-actions">
-                    <button class="btn primary" type="button" title="Run the test (Ctrl+T)" prop:disabled=move || cannot_run() || unbuilt() on:click=move |_| c.test(false)>
+                    <button class="btn primary" type="button" title="Run test (Ctrl+T)" prop:disabled=move || cannot_run() || unbuilt() on:click=move |_| c.test(false)>
                         {move || if running.get() { "Running…" } else { "Run test" }}</button>
                     <button class="btn" type="button" prop:disabled=cannot_run on:click=move |_| c.build_and_test()
                         title="Builds first, then runs the test in Windows Sandbox (Ctrl+Shift+B)">"Build and test"</button>
@@ -495,7 +496,7 @@ fn test_section() -> impl IntoView {
                 </div>
             </Show>
             {log_view(c.test_log, test_line)}
-            {move || c.test_error.get().map(|e| view! { <p class="err-text" style="margin:10px 0 0">{e}</p> })}
+            {move || c.test_error.get().map(|e| view! { <p class="err-text gap-above">{e}</p> })}
         </section>
         <section class="group">
             <h3>"Runs"</h3>

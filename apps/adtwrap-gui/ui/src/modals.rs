@@ -35,7 +35,7 @@ fn confirm(title: String, text: String, ok: String, undoable: bool) -> impl Into
     let c = ctx();
     let body = view! {
         <p style="margin:0;white-space:pre-wrap">{text}</p>
-        {undoable.then(|| view! { <p class="hint" style="margin:10px 0 0">"You can take it back with Undo (Ctrl+Z)."</p> })}
+        {undoable.then(|| view! { <p class="hint gap-above">"You can take it back with Undo (Ctrl+Z)."</p> })}
     };
     // What Undo takes back starts on the button that goes ahead; what it does not, on
     // Cancel, so a quick Enter does not publish or install.
@@ -616,7 +616,7 @@ fn new_package(initial: Option<String>, start_vendor: Option<String>) -> impl In
             let from = existing.get_untracked().map(|e| format!("{} {} {}", e.vendor, e.app, e.version)).unwrap_or_default();
             view! {
                 <p class="hint" style="margin:14px 0 0">{format!("Copies the project of {from} with its notes and changelog; the steps stay and point at this installer.")}</p>
-                <div class="grid" style="margin-top:12px">
+                <div class="grid mt-12">
                     {input("New version", version, Some(prov("app.version")))}
                 </div>
             }.into_any()
@@ -712,7 +712,7 @@ fn new_version(project_dir: String, from: String) -> impl IntoView {
         });
     };
     let body = view! {
-        <p class="hint" style="margin:0 0 12px">{format!("Copies the project of {from} with its notes and changelog. The steps stay; installer media are not copied.")}</p>
+        <p class="hint gap-below-12">{format!("Copies the project of {from} with its notes and changelog. The steps stay; installer media are not copied.")}</p>
         <div class="grid">
             {input("New version", version, None)}
             <div class="field"><label>"New installer (optional)"</label>
@@ -763,11 +763,11 @@ fn add_company() -> impl IntoView {
         });
     };
     let body = view! {
-        <p class="hint" style="margin:0 0 12px">"A company is a folder. adtwrap keeps its settings in "<span class="mono">".adtwrap\\company.toml"</span>" inside it, so they travel with the folder, and creates the folder if it does not exist."</p>
+        <p class="hint gap-below-12">"A company is a folder. adtwrap keeps its settings in "<span class="mono">".adtwrap\\company.toml"</span>" inside it, so they travel with the folder, and creates the folder if it does not exist."</p>
         <div class="grid">
             {input("Name", n, None)}
             <div class="field wide"><label>"Root folder"</label>
-                <div style="display:flex;gap:8px">
+                <div class="inline-row">
                     <input type="text" class="mono" aria-label="Root folder" style="flex:1" placeholder="\\\\server\\Packaging\\Contoso"
                         prop:value=root on:input=move |ev| root.set(event_target_value(&ev)) />
                     <button class="btn" type="button" on:click=browse>"Browse…"</button>

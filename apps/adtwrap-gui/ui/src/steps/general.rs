@@ -163,7 +163,7 @@ pub fn view() -> impl IntoView {
                 }>
                 <summary>"More options"<span class="inherit">"Author, script version, install name and title, session switches, exit codes, config.psd1"</span>
                     {move || match folded_problems() { 0 => None, n => Some(view! { <span class="badge warn">{format!("{n} problem{}", if n == 1 { "" } else { "s" })}</span> }) }}</summary>
-                <div class="grid" style="margin-top:12px">
+                <div class="grid mt-12">
                     {text_opt("Author", "app.author", |p| p.app.author.clone(), |p, v| p.app.author = v)}
                     {text("Script version", "app.script_version", |p| p.app.script_version.clone(), |p, v| p.app.script_version = v)}
                     {text_opt("Install name", "deployment.install_name", |p| p.deployment.install_name.clone(), |p, v| p.deployment.install_name = v)}
@@ -171,14 +171,14 @@ pub fn view() -> impl IntoView {
                     {ints("Success exit codes", "deployment.success_exit_codes", |p| p.deployment.success_exit_codes.clone(), |p, v| p.deployment.success_exit_codes = v)}
                     {ints("Restart exit codes", "deployment.reboot_exit_codes", |p| p.deployment.reboot_exit_codes.clone(), |p, v| p.deployment.reboot_exit_codes = v)}
                 </div>
-                <div class="toggles" style="margin-top:12px">
+                <div class="toggles mt-12">
                     {toggle("OOBE detection", "deployment.oobe_detection", "Switch to Silent while Windows setup runs.", |p| p.deployment.oobe_detection, |p, v| p.deployment.oobe_detection = v)}
                     {toggle("Session detection", "deployment.session_detection", "In Auto mode, decide whether a UI can be shown.", |p| p.deployment.session_detection, |p, v| p.deployment.session_detection = v)}
                     {toggle("Terminal Server mode", "deployment.terminal_server_mode", "Put RDS hosts in install mode for the run.", |p| p.deployment.terminal_server_mode, |p, v| p.deployment.terminal_server_mode = v)}
                     {toggle("Mount WIM", "deployment.mount_wim", "Mount the first WIM in Files.", |p| p.deployment.mount_wim, |p, v| p.deployment.mount_wim = v)}
                 </div>
                 <h4 style="margin:16px 0 6px">"Toolkit config (config.psd1)"</h4>
-                <p class="note" style="margin:0 0 8px">"Values written into Config\\config.psd1 for this package. A template puts its values here when it is chosen; the template's branding is added at build."</p>
+                <p class="note gap-below">"Values written into Config\\config.psd1 for this package. A template puts its values here when it is chosen; the template's branding is added at build."</p>
                 {config_table(config, set_config, Signal::derive(move || c.read_only()), Some("config"), "No values: the package uses the toolkit's own.")}
             </details>
         </section>

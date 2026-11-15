@@ -426,7 +426,7 @@ fn companies() -> impl IntoView {
                 <thead><tr><th>"Name"</th><th>"Root folder"</th><th></th></tr></thead>
                 <tbody>{rows}</tbody>
             </table></div>
-            <div class="row-actions"><button class="btn" type="button" on:click=move |_| c.modal.set(Modal::AddCompany)>"+ Add company…"</button></div>
+            <div class="row-actions"><button class="btn" type="button" on:click=move |_| c.modal.set(Modal::AddCompany)>"+ Company…"</button></div>
         </section>
     }
 }
@@ -538,7 +538,7 @@ fn company_tab(co: Co) -> impl IntoView {
     view! {
         {companies()}
         <Show when=move || co.loaded() fallback=move || no_company(co)>
-            <p class="hint" style="margin:0 0 12px">"The active company's settings, saved in "<span class="mono">{saved_in}</span>
+            <p class="hint gap-below-12">"The active company's settings, saved in "<span class="mono">{saved_in}</span>
                 " as each field is left. Passwords and tokens are never stored there. CompanyName, branding, the Active Setup prefix and what new packages start with are part of a template: see Templates."</p>
             {ignore_list(co)}
         </Show>
@@ -574,7 +574,7 @@ fn ignore_list(co: Co) -> impl IntoView {
     };
     view! {
         <section class="group"><h3>"Footprint ignore list"</h3>
-            <p class="note" style="margin:0 0 8px">"Entries a test's footprint leaves out for every package of this company: what Windows changes on its own, shared runtimes. "
+            <p class="note gap-below">"Entries a test's footprint leaves out for every package of this company: what Windows changes on its own, shared runtimes. "
                 <span class="mono">"file:"</span>", "<span class="mono">"registry:"</span>", "<span class="mono">"service:"</span>" and the like in front limit a pattern to one kind; "
                 <span class="mono">"*"</span>" is any run of characters. Kept in "<span class="mono">".adtwrap\\footprint-ignore.txt"</span>"."</p>
             <div class="tablewrap"><table class="list">
@@ -732,11 +732,11 @@ fn test_tab() -> impl IntoView {
                         {["Silent", "Interactive", "NonInteractive"].into_iter().map(|m| view! { <option value=m selected=move || t().mode == m>{m}</option> }).collect_view()}
                     </select></div>
             </div>
-            <div class="toggles" style="margin-top:12px">
+            <div class="toggles mt-12">
                 {flag("footprint", "Check for leftovers", "Records what every step changes; an uninstall that leaves something behind fails.")}
                 {flag("keep_open", "Keep the sandbox open", "Look around after the run.")}
             </div>
-            <div class="field" style="margin-top:12px">
+            <div class="field mt-12">
                 <label>"Also check"</label>
                 <div class="checks">{TEST_CHECKS.iter().map(|(v, l, help)| view! {
                     <label class="toggle"><input type="checkbox"
@@ -757,7 +757,7 @@ fn test_tab() -> impl IntoView {
             <h3>"Windows Sandbox"</h3>
             <div class="grid">
                 <div class="field wide"><label>"Work folder"</label>
-                    <div style="display:flex;gap:8px">
+                    <div class="inline-row">
                         <input type="text" class="mono" aria-label="Windows Sandbox work folder" style="flex:1"
                             placeholder=move || info(|i| i.sandbox_default.clone())
                             prop:value=move || s().paths.sandbox.unwrap_or_default()
@@ -943,7 +943,7 @@ fn publishing_tab(co: Co) -> impl IntoView {
                 {feature("sccm", "Configuration Manager (SCCM)", "Off hides site settings, content share, DP groups and publishing.")}
                 {feature("workspaceone", "Workspace ONE", "Off hides the zip and detection script for the UEM console.")}
             </div>
-            <p class="hint" style="margin:10px 0 0">"The PSADT package and the detection script are built either way. Workspace ONE adds a zip and a detection script to upload in the UEM console; adtwrap does not connect to Workspace ONE. With all three off, the Publish step is hidden."</p>
+            <p class="hint gap-above">"The PSADT package and the detection script are built either way. Workspace ONE adds a zip and a detection script to upload in the UEM console; adtwrap does not connect to Workspace ONE. With all three off, the Publish step is hidden."</p>
         </section>
         <section class="group" data-feature="intune"><h3>"Intune"</h3><div class="grid">
             {intune_util(c)}
@@ -1042,7 +1042,7 @@ fn intune_util(c: Ctx) -> impl IntoView {
     };
     view! {
         <div class="field wide"><label for="intune-util">"IntuneWinAppUtil.exe"</label>
-            <div style="display:flex;gap:8px">
+            <div class="inline-row">
                 <input type="text" id="intune-util" class="mono" style="flex:1" class:invalid=move || error.with(Option::is_some)
                     placeholder="Not set, e.g. C:\\Tools\\IntuneWinAppUtil.exe"
                     prop:value=move || settings(c).paths.intune_win_app_util.unwrap_or_default()
@@ -1152,7 +1152,7 @@ fn intune_sign_in(co: Co) -> impl IntoView {
         });
     };
     view! {
-        <div class="field" style="margin-top:12px">
+        <div class="field mt-12">
             <span class="field-label">"Sign-in"</span>
             {move || match status.get() {
                 None => view! { <span class="hint">"Reading…"</span> }.into_any(),
@@ -1218,7 +1218,7 @@ fn pfx_password(company: String, co: Co) -> impl IntoView {
     };
     view! {
         <section class="group"><h3>"PFX password"</h3>
-            <p class="hint" style="margin:0 0 8px">{move || if set() {
+            <p class="hint gap-below">{move || if set() {
                 "A password is stored in Windows Credential Manager for this company."
             } else {
                 "No password is stored yet. It is kept in Windows Credential Manager, never in company.toml."

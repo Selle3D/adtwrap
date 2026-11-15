@@ -58,7 +58,7 @@ fn Welcome() -> impl IntoView {
                 {move || c.error.get().map(|e| view! { <p class="err-text">{e}</p> })}
                 <h2>"Welcome to adtwrap"</h2>
                 <p>"Packages live in a company folder: Vendor\\App\\Version\\{Documentation, Project, Release}. Add the first company to start."</p>
-                <button class="btn primary" type="button" on:click=move |_| c.modal.set(Modal::AddCompany)>"+ Add company…"</button>
+                <button class="btn primary" type="button" on:click=move |_| c.modal.set(Modal::AddCompany)>"+ Company…"</button>
             </div>
         </div>
     }
@@ -172,7 +172,6 @@ fn Tree() -> impl IntoView {
     };
     let rows = move || {
         let open_all = searching();
-        let sel = c.selected.get();
         // Once the rows are on screen, one of them takes Tab.
         request_animation_frame(move || {
             if let Some(Some(ul)) = tree.try_get_untracked() {
@@ -216,14 +215,23 @@ fn Tree() -> impl IntoView {
                     let leaves = aopen.then(|| {
                         vs.into_iter().map(|e| {
                             let id = (e.vendor.clone(), e.app.clone(), e.version.clone());
-                            let is_sel = sel.as_ref() == Some(&id);
+                            // The selection marks the row in place: picking another version does not
+                            // rebuild the tree.
+                            let is_sel = {
+                                let id = StoredValue::new(id.clone());
+                                move || c.selected.with(|s| id.with_value(|id| s.as_ref() == Some(id)))
+                            };
                             let id2 = id.clone();
                             let id3 = id.clone();
                             let row_key = version_key(&id);
                             let dot = match e.status.as_str() { "built" => "dot ok", "warn" => "dot warn", _ => "dot" };
+                            let built = match e.status.as_str() {
+                                "warn" => format!("Built with warnings {}", e.built.clone().unwrap_or_default()),
+                                _ => e.built.clone().map(|b| format!("Built {b}")).unwrap_or_else(|| "Not built".into()),
+                            };
                             let title = e.built.clone().map(|b| format!("built {b}")).unwrap_or_else(|| "not built".into());
                             view! {
-                                <li role="none"><div class:sel=is_sel role="treeitem" attr:aria-level="3" aria-selected=is_sel.to_string()
+                                <li role="none"><div class:sel=is_sel role="treeitem" prop:ariaLevel="3" aria-selected=move || is_sel().to_string()
                                     tabindex=tabindex(&row_key) data-tree-key=row_key
                                     on:click=move |_| c.selected.set(Some(id.clone()))
                                     on:dblclick=move |_| open_version(c, id3.clone())
@@ -238,14 +246,14 @@ fn Tree() -> impl IntoView {
                                     }>
                                     <span class="tw"></span><span class="ver">{e.version.clone()}</span>
                                     {marks(&e)}
-                                    <span class="vs" title=title><span class=dot></span></span>
+                                    <span class="vs" title=title>{crate::widgets::state_mark(dot, built)}</span>
                                 </div></li>
                             }
                         }).collect_view()
                     });
                     kids.push(view! {
                         <li role="none">
-                            <div role="treeitem" attr:aria-level="2" aria-expanded=aopen.to_string()
+                            <div role="treeitem" prop:ariaLevel="2" aria-expanded=aopen.to_string()
                                 tabindex=tabindex(&app_key) data-tree-key=app_key
                                 on:click=move |_| expanded.update(|s| { if !s.remove(&key2) { s.insert(key2.clone()); } })
                                 on:contextmenu=move |ev| {
@@ -267,7 +275,7 @@ fn Tree() -> impl IntoView {
             let vendor_key = format!("v\u{1f}{vk}");
             items.push(view! {
                 <li role="none">
-                    <div role="treeitem" attr:aria-level="1" aria-expanded=vopen.to_string()
+                    <div role="treeitem" prop:ariaLevel="1" aria-expanded=vopen.to_string()
                         tabindex=tabindex(&vendor_key) data-tree-key=vendor_key
                         on:click=move |_| expanded.update(|s| { if !s.remove(&vk2) { s.insert(vk2.clone()); } })
                         on:contextmenu=move |ev| {
@@ -579,7 +587,7 @@ fn version_menu(c: Ctx, p: PackageView) -> Vec<Item> {
             move || c.open_package_then(d.clone(), "normal", Some(Step::Build), |c| c.build())
         }),
         // Tests the release there is; a package never built is built first.
-        Item::when(!locked, "Test in Windows Sandbox", {
+        Item::when(!locked, "Run test in Windows Sandbox", {
             let d = pd.clone();
             let built = !p.release.is_empty();
             move || {

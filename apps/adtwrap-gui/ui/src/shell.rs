@@ -249,7 +249,7 @@ fn TitleBar() -> impl IntoView {
                         on:click=move |_| c.view.set(View::Editor)
                         on:contextmenu=move |ev| crate::menu::show(&ev, crate::steps::package_menu(c))>
                         {app_icon(icon, p.app.name.clone(), "sm")}
-                        <b>{title}</b><span>{sub}</span>
+                        <b>{title}</b><span class="chip-sub">{sub}</span>
                     </button>
                 }
             })
@@ -294,7 +294,7 @@ fn TitleBar() -> impl IntoView {
                     on:click=move |_| { c.view.set(View::Editor); c.build_and_test() }>
                     {move || match c.running_for(c.test_timer) { Some(t) => format!("Testing… {t}"), None => "Build and test".into() }}</button>
             </Show>
-            <button class="btn ghost" type="button" aria-label="Settings" on:click=move |_| c.view.set(View::Settings)>"⚙ Settings"</button>
+            <button class="btn ghost" type="button" aria-label="Settings" title="Settings" on:click=move |_| c.view.set(View::Settings)>"⚙"<span class="tb-label">" Settings"</span></button>
         </header>
     }
 }
@@ -342,6 +342,15 @@ fn EditorView() -> impl IntoView {
             </div>
         </Show>
     }
+}
+
+/// Copies `path` (written only, never read back) and says so.
+fn copy_path(c: Ctx, path: String) {
+    if path.is_empty() {
+        return;
+    }
+    crate::menu::copy(path.clone());
+    c.say(format!("Copied {path}"));
 }
 
 #[component]
@@ -421,7 +430,13 @@ fn StatusBar() -> impl IntoView {
     let tested_class = Memo::new(move |_| tested().map(|t| t.0));
     view! {
         <footer class="status">
-            <span class="path" title=path>{path}</span>
+            // Cut short to fit; a click copies the whole path, as does the right-click menu.
+            <button class="path" type="button" title=move || format!("{} (click to copy)", path())
+                on:click=move |_| copy_path(c, path())
+                on:contextmenu=move |ev| {
+                    let p = path();
+                    crate::menu::show(&ev, vec![crate::menu::Item::new("Copy path", move || copy_path(c, p.clone()))]);
+                }>{path}</button>
             <span>{psadt}</span>
             {lsp}
             <span>{template}</span>

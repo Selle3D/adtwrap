@@ -18,6 +18,17 @@
         // vs/index is the full editor (suggest, hover, find ...); vs/editor alone is only the API.
         require(['vs/index'], (m) => {
           const monaco = m;
+          // A link in the text (Ctrl+click) or in the help shown goes to the default browser,
+          // and only an https one; the window itself never follows it.
+          monaco.editor.registerLinkOpener({
+            open(resource) {
+              const url = String(resource);
+              if (/^https:\/\//i.test(url)) {
+                window.__TAURI__.core.invoke('open_link', { url }).catch(() => {});
+              }
+              return true;
+            },
+          });
           // One provider for both sources: Monaco shows the suggestions of every provider, so
           // two of them would list a command both know twice. The catalog's own come first.
           monaco.languages.registerCompletionItemProvider('powershell', {
@@ -68,6 +79,60 @@
       range: rangeFor(model, position, c.insert, range),
     }));
   }
+
+  // ------------------------------------------------------------------ Theme
+  // The editors look like the live preview: the PowerShell console navy and the `--ps-*`
+  // colours of the stylesheet, which the light and the dark theme each set. The theme is
+  // made again from them whenever the window's theme changes (`setTheme`, called when the
+  // theme is applied) or, with the theme System, when Windows switches between light and
+  // dark.
+  const THEME = 'adtwrap';
+
+  function cssColour(name) {
+    const v = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+    // Monaco takes #rrggbb (or #rrggbbaa); the stylesheet writes them so.
+    return /^#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$/.test(v) ? v : null;
+  }
+
+  function defineTheme(monaco) {
+    const c = (name, fallback) => cssColour(name) || fallback;
+    const bare = (hex) => hex.replace('#', '');
+    const bg = c('--ps-bg', '#0f1f45');
+    const fg = c('--ps-fg', '#dbe4f5');
+    const dim = c('--ps-dim', '#7d8db3');
+    monaco.editor.defineTheme(THEME, {
+      base: 'vs-dark',
+      inherit: true,
+      rules: [
+        { token: '', foreground: bare(fg), background: bare(bg) },
+        { token: 'comment', foreground: bare(c('--ps-cmt', '#6f80a8')), fontStyle: 'italic' },
+        { token: 'string', foreground: bare(c('--ps-str', '#ffd38a')) },
+        { token: 'variable', foreground: bare(c('--ps-var', '#7fe0c8')) },
+        { token: 'keyword', foreground: bare(c('--ps-kw', '#8fb8ff')) },
+      ],
+      colors: {
+        'editor.background': bg,
+        'editor.foreground': fg,
+        'editorLineNumber.foreground': dim,
+        'editorLineNumber.activeForeground': fg,
+        'editorGutter.background': bg,
+        'editor.lineHighlightBackground': '#ffffff0d',
+        'editorCursor.foreground': fg,
+      },
+    });
+  }
+
+  // Applies the theme again from the stylesheet as it is now.
+  function refreshTheme() {
+    if (!ready) return;
+    ready.then((monaco) => {
+      defineTheme(monaco);
+      monaco.editor.setTheme(THEME);
+    }).catch(() => {});
+  }
+
+  // With the theme System, the stylesheet follows Windows; the editors follow with it.
+  matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => refreshTheme());
 
   // The catalog's insert text replaces the whole word under the cursor, split the same
   // way the catalog splits it, which for `-Param` or `$adtSession.X` starts before
@@ -258,18 +323,19 @@
 
   window.adtEditor = {
     setFiles(list) { files = Array.from(list || []); },
+    // The window's theme was applied: the editors take its colours.
+    setTheme() { refreshTheme(); },
     // How PSES stands now, for a window that starts listening late.
     lspStatus() { return { ...status }; },
     async create(el, value, readOnly, onChange) {
       const monaco = await load();
-      const dark = document.documentElement.dataset.theme === 'dark' ||
-        (!document.documentElement.dataset.theme && matchMedia('(prefers-color-scheme: dark)').matches);
+      defineTheme(monaco);
       const id = next++;
       const uri = monaco.Uri.parse(`untitled:adtwrap-${id}.ps1`);
       const model = monaco.editor.createModel(value, 'powershell', uri);
       const ed = monaco.editor.create(el, {
         model, readOnly,
-        theme: dark ? 'vs-dark' : 'vs',
+        theme: THEME,
         automaticLayout: true, minimap: { enabled: false }, scrollBeyondLastLine: false,
         fontFamily: 'Cascadia Mono, Consolas, monospace', fontSize: 13, tabSize: 4,
         wordBasedSuggestions: 'off', quickSuggestions: { other: true, strings: true },

@@ -260,6 +260,60 @@ pub fn rail_state(c: Ctx) -> (&'static str, String) {
     )
 }
 
+/// Goes where a checklist row's link points.
+fn follow(c: Ctx, fix: Fix) {
+    match fix {
+        Fix::Jump(at) => c.jump(&at),
+        Fix::Step(s) => {
+            c.view.set(View::Editor);
+            c.step.set(s);
+        }
+    }
+}
+
+/// `text` ending as a sentence, so the link after it stands apart.
+fn sentence(text: &str) -> String {
+    if text.ends_with(['.', '!', '?', ':']) {
+        text.to_string()
+    } else {
+        format!("{text}.")
+    }
+}
+
+/// The "Next: …" line at the end of a step (`here`): the first row of the checklist that is
+/// not done and points to another step, with its link; Publish once every row is done.
+/// Nothing while the only rows left wait for something running. A pointer, never a gate.
+pub fn next_line(here: Step) -> impl IntoView {
+    let c = ctx();
+    let next = Memo::new(move |_| {
+        let checks = readiness(c);
+        if checks.iter().all(|x| x.mark == Mark::Done) {
+            return Some((
+                "every check is done.".to_string(),
+                ("Publish", Fix::Step(Step::Publish)),
+            ));
+        }
+        checks
+            .into_iter()
+            .filter(|x| x.mark != Mark::Done)
+            .find_map(|x| {
+                let fix = x.fix?;
+                (fix.1 != Fix::Step(here)).then_some((x.text, fix))
+            })
+    });
+    move || {
+        next.get().map(|(text, (label, fix))| {
+            let publish = fix == Fix::Step(Step::Publish);
+            view! {
+                <p class="next-line" data-feature=publish.then_some("publish")>
+                    <b>"Next: "</b>{sentence(&text)}" "
+                    <button type="button" class="linkbtn" on:click=move |_| follow(c, fix.clone())>{label}</button>
+                </p>
+            }
+        })
+    }
+}
+
 /// The Ready to publish checklist.
 fn checklist() -> impl IntoView {
     let c = ctx();
@@ -273,13 +327,7 @@ fn checklist() -> impl IntoView {
                 .collect::<Vec<_>>()
         })
     };
-    let follow = move |fix: Fix| match fix {
-        Fix::Jump(at) => c.jump(&at),
-        Fix::Step(s) => {
-            c.view.set(View::Editor);
-            c.step.set(s);
-        }
-    };
+    let follow = move |fix: Fix| follow(c, fix);
     let rows = move || {
         checks
             .get()
@@ -449,7 +497,7 @@ fn result(target: &'static str) -> impl IntoView {
             .flatten()
             .map(|r| match r {
                 Ok(p) => view! {
-                    <p class="note" style="margin:10px 0 0">{p.text}</p>
+                    <p class="note gap-above">{p.text}</p>
                     {p.warnings.into_iter().map(|w| view! { <p class="warn-text" style="margin:4px 0 0">{w}</p> }).collect_view()}
                     {p.intune_app.map(|(id, url)| view! {
                         <div class="row-actions"><button class="btn" type="button" title=url
@@ -457,7 +505,7 @@ fn result(target: &'static str) -> impl IntoView {
                     })}
                 }
                 .into_any(),
-                Err(e) => view! { <p class="err-text" style="margin:10px 0 0">{e}</p> }.into_any(),
+                Err(e) => view! { <p class="err-text gap-above">{e}</p> }.into_any(),
             })
     }
 }
@@ -633,7 +681,7 @@ fn intune_card() -> impl IntoView {
         status.get().map(|s| match s.previous {
             None => view! { <p class="note">"No earlier version of this app was published to Intune from adtwrap, so this one supersedes nothing."</p> }.into_any(),
             Some(p) => view! {
-                <div class="field" style="max-width:420px"><label>"Supersedence"</label>
+                <div class="field narrow"><label>"Supersedence"</label>
                     <select aria-label="Supersedence" prop:value=move || supersede.get() prop:disabled=busy
                         on:change=move |ev| supersede.set(event_target_value(&ev))>
                         <option value="update">{format!("Update {}: install over it", p.version)}</option>
@@ -669,7 +717,7 @@ fn intune_card() -> impl IntoView {
             <span class="hint elapsed">{move || (c.publish_target.get() == "intune").then(|| c.running_for(c.publish_timer).map(|t| format!("Publishing for {t}"))).flatten()}</span>
         </div>
         {move || (running.get() && c.publish_target.get() == "intune").then(|| c.intune_upload.get()).flatten().map(|(done, total)| view! {
-            <div class="field" style="max-width:420px;margin-top:8px">
+            <div class="field narrow" style="margin-top:8px">
                 <progress max=total.to_string() value=done.to_string() style="width:100%"></progress>
                 <span class="inherit">{format!("Uploaded {} of {}", megabytes(done), megabytes(total))}</span>
             </div>
@@ -792,7 +840,7 @@ pub fn view() -> impl IntoView {
                     <div class="row-actions">
                         <button class="btn" type="button" prop:disabled=move || running.get() || !i.console on:click=move |_| sccm(true)>"Dry run (WhatIf)"</button>
                         <button class="btn primary" type="button" prop:disabled=move || running.get() || !i.console || c.read_only() on:click=move |_| sccm_publish()>"Publish"</button>
-                        <button class="btn" type="button" on:click=show(Some(script))>"Show script"</button>
+                        <button class="btn" type="button" title="Shows Publish-SCCM.ps1 in Explorer" on:click=show(Some(script))>"Show in Explorer"</button>
                         {move || (running.get() && c.publish_target.get() == "sccm").then(|| view! {
                             <button class="btn" type="button" title="Stops Publish-SCCM.ps1; what it did so far stays in Configuration Manager"
                                 on:click=move |_| spawn_local(async move { let _ = api::run("cancel_run", json!({ "what": "sccm" })).await; })>"Cancel"</button>

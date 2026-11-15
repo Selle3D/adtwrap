@@ -163,6 +163,15 @@ pub fn ContextMenu() -> impl IntoView {
         if key == "F5" || (ctrl && matches!(key.as_str(), "r" | "R" | "p" | "P")) {
             e.prevent_default();
         }
+        // Ctrl+S saves what is waiting, in a field too; WebView2 would offer to save the
+        // page as a file instead. Not while a dialog is open: its fields are not saved yet.
+        if ctrl && !e.alt_key() && matches!(key.as_str(), "s" | "S") {
+            e.prevent_default();
+            if c.modal.with_untracked(|m| *m == Modal::None) {
+                c.save_all();
+            }
+            return;
+        }
         if key == "Escape" && c.menu.with_untracked(Option::is_some) {
             e.prevent_default();
             c.menu.set(None);

@@ -72,7 +72,7 @@ pub fn behaviour() -> impl IntoView {
                 {toggle("Minimise other windows", "behaviour.minimize_windows", "", |p| p.behaviour.minimize_windows, |p, v| p.behaviour.minimize_windows = v)}
                 {toggle("Block the apps while installing", "behaviour.block_execution", "BlockExecution.", |p| p.behaviour.block_execution, |p, v| p.behaviour.block_execution = v)}
             </div>
-            <div class="grid" style="margin-top:12px">
+            <div class="grid mt-12">
                 {number("Deferrals allowed", "behaviour.defer_times", |p| p.behaviour.defer_times, |p, v| p.behaviour.defer_times = v)}
                 {number_opt("Defer for at most (days)", "behaviour.defer_days", |p| p.behaviour.defer_days, |p, v| p.behaviour.defer_days = v)}
                 {number("Close-apps countdown (s)", "behaviour.close_countdown", |p| p.behaviour.close_countdown, |p, v| p.behaviour.close_countdown = v)}
@@ -98,7 +98,7 @@ pub fn behaviour() -> impl IntoView {
                 {toggle("Show a completion message", "behaviour.show_completion", "", |p| p.behaviour.show_completion, |p, v| p.behaviour.show_completion = v)}
                 {toggle("Prompt for a restart", "behaviour.restart_prompt", "", |p| p.behaviour.restart_prompt, |p, v| p.behaviour.restart_prompt = v)}
             </div>
-            <div class="grid" style="margin-top:12px">
+            <div class="grid mt-12">
                 {text_opt("Completion message", "behaviour.completion_message", |p| p.behaviour.completion_message.clone(), |p, v| p.behaviour.completion_message = v)}
                 {number_opt("Restart countdown (s)", "behaviour.restart_countdown", |p| p.behaviour.restart_countdown, |p, v| p.behaviour.restart_countdown = v)}
             </div>

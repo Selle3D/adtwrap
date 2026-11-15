@@ -242,6 +242,23 @@ pub fn untag<T: serde::de::DeserializeOwned>(s: &str) -> Option<T> {
     serde_json::from_value(serde_json::Value::String(s.into())).ok()
 }
 
+/// A state mark (`dot`, `dot ok`, `dot warn`, `dot err`) as a glyph with its meaning as an
+/// accessible name: ✓, !, ✗ or ○, so the state does not depend on colour alone. An empty
+/// `text` means there is no state to tell, and nothing is shown.
+pub fn state_mark(class: &'static str, text: String) -> impl IntoView {
+    let glyph = match class {
+        "dot ok" => "✓",
+        "dot warn" => "!",
+        "dot err" => "✗",
+        _ => "○",
+    };
+    // The name is the first line ("2 of 6 checks done"); the tooltip has the rest.
+    let name = text.lines().next().unwrap_or_default().to_string();
+    (!text.is_empty()).then(|| {
+        view! { <span class=class role="img" aria-label=name title=text>{glyph}</span> }
+    })
+}
+
 /// The app's icon, or its initials on a coloured tile.
 pub fn app_icon(url: Option<String>, name: String, size: &'static str) -> AnyView {
     match url {
@@ -300,7 +317,7 @@ pub fn log_view(lines: RwSignal<Vec<String>>, classify: fn(&str) -> &'static str
         }
     });
     view! {
-        <div class="log" style="margin-top:12px" node_ref=pane hidden=move || count.get() == 0
+        <div class="log mt-12" node_ref=pane hidden=move || count.get() == 0
             on:scroll=move |ev| {
                 let el = event_target::<web_sys::HtmlElement>(&ev);
                 // Only scrolling up from where the pane put itself stops following.
