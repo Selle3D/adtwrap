@@ -3,12 +3,13 @@
 //! Each one is a thin wrapper over `adtwrap-app` or the crates below it. Paths that come
 //! from the front end are canonicalised and must lie inside a registered company folder.
 //! The processes started here are Explorer with a checked path, Windows PowerShell with
-//! the checked copy of `Publish-SCCM.ps1`, and `taskkill` to stop that script; each by its
-//! full path under the Windows folder.
+//! the checked copy of `Publish-SCCM.ps1` (in a job, which stops it and what it started),
+//! and `taskkill` to stop that script when the job could not be made; each by its full
+//! path under the Windows folder.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use adtwrap_app::{BuildOptions, BuildReport, Env, NewPackage, NewRequest, Preview};
 use adtwrap_core::ProjectDir;
@@ -1319,14 +1320,14 @@ pub async fn run_test(
 ) -> R<Vec<adtwrap_gen::docs::TestRun>> {
     let (company, dir) = writable(&state, &project_dir)?;
     let mut log = |line: &str| emit_line(&app, "test-log", &project_dir, line);
-    TEST_CANCEL.store(false, Ordering::Relaxed);
+    let run = TESTS.start()?;
     adtwrap_app::test(
         &state.settings(),
         &company,
         &dir,
         &opts,
         &Env::current(),
-        &TEST_CANCEL,
+        &run.cancel,
         &mut log,
     )
     .map_err(|err| match e(err) {
@@ -1338,18 +1339,71 @@ pub async fn run_test(
     })
 }
 
-/// Set to stop the test run under way (in Windows Sandbox); cleared when one starts.
-static TEST_CANCEL: AtomicBool = AtomicBool::new(false);
-/// Set to stop `Publish-SCCM.ps1`; cleared when it starts.
-static SCCM_CANCEL: AtomicBool = AtomicBool::new(false);
+/// The long operations of one kind (test runs, publishes, sign-ins), one at a time and each
+/// with a stop flag of its own: a Cancel reaches the run under way and no other, and never
+/// one that starts later.
+struct Runs {
+    /// What a run is, as the start of a sentence.
+    what: &'static str,
+    now: Mutex<Option<Arc<AtomicBool>>>,
+}
+
+impl Runs {
+    const fn new(what: &'static str) -> Self {
+        Self {
+            what,
+            now: Mutex::new(None),
+        }
+    }
+
+    /// Starts a run, which lasts until the [`Run`] is dropped; refused while another of
+    /// the kind is under way.
+    fn start(&'static self) -> R<Run> {
+        let mut now = self.now.lock().expect("runs lock");
+        if now.is_some() {
+            return Err(format!(
+                "{} is already under way; wait for it, or cancel it where it was started",
+                self.what
+            ));
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        *now = Some(cancel.clone());
+        Ok(Run { runs: self, cancel })
+    }
+
+    /// Asks the run under way to stop; nothing when there is none.
+    fn cancel(&self) {
+        if let Some(cancel) = self.now.lock().expect("runs lock").as_ref() {
+            cancel.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
+/// One run of [`Runs`]; dropping it makes room for the next.
+struct Run {
+    runs: &'static Runs,
+    /// Set when the run was asked to stop.
+    cancel: Arc<AtomicBool>,
+}
+
+impl Drop for Run {
+    fn drop(&mut self) {
+        *self.runs.now.lock().expect("runs lock") = None;
+    }
+}
+
+/// Test runs (in Windows Sandbox or on this computer).
+static TESTS: Runs = Runs::new("A test run");
+/// Runs of `Publish-SCCM.ps1`, dry runs included.
+static SCCM_PUBLISHES: Runs = Runs::new("A Configuration Manager publish");
 
 /// Stops the test run (`what` = `test`) or the Configuration Manager publish (`sccm`)
 /// under way.
 #[tauri::command]
 pub fn cancel_run(what: String) {
     match what.as_str() {
-        "test" => TEST_CANCEL.store(true, Ordering::Relaxed),
-        "sccm" => SCCM_CANCEL.store(true, Ordering::Relaxed),
+        "test" => TESTS.cancel(),
+        "sccm" => SCCM_PUBLISHES.cancel(),
         _ => {}
     }
 }
@@ -1609,8 +1663,8 @@ pub async fn publish_sccm(
     project_dir: String,
     what_if: bool,
 ) -> R<()> {
-    // Cleared before the script is prepared: a Cancel pressed meanwhile still counts.
-    SCCM_CANCEL.store(false, Ordering::Relaxed);
+    // Started before the script is prepared: a Cancel pressed meanwhile still counts.
+    let publish = SCCM_PUBLISHES.start()?;
     // A publish records itself in the package; a dry run writes nothing there.
     let (company, dir) = if what_if {
         state.guard(&project_dir)?
@@ -1646,7 +1700,7 @@ pub async fn publish_sccm(
         cmd.arg("-WhatIf");
     }
     let status = blocking(move || {
-        run_streamed(cmd, &app, "publish-log", &project_dir, &SCCM_CANCEL).map_err(|err| {
+        run_streamed(cmd, &app, "publish-log", &project_dir, &publish.cancel).map_err(|err| {
             if err == CANCELLED {
                 "Cancelled. What Publish-SCCM.ps1 did before it was stopped stays in \
                  Configuration Manager; look at the application and its content there"
@@ -1693,6 +1747,9 @@ fn run_streamed(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let mut child = cmd.spawn().map_err(e)?;
+    // In a job of its own: stopping it stops what it started as well, wherever in the
+    // process tree that ended up, and none of it outlives this window.
+    let job = adtwrap_process::Job::around(&child);
     let readers = [
         pipe_lines(child.stdout.take(), app, event, project_dir),
         pipe_lines(child.stderr.take(), app, event, project_dir),
@@ -1702,14 +1759,20 @@ fn run_streamed(
             break s;
         }
         if cancel.load(Ordering::Relaxed) {
-            // The whole tree: a copy the script started would keep going otherwise.
-            let _ = adtwrap_process::hidden(std::process::Command::new(taskkill()).args([
-                "/T",
-                "/F",
-                "/PID",
-                &child.id().to_string(),
-            ]))
-            .output();
+            // Everything the script started: a copy it made would keep going otherwise.
+            match &job {
+                Ok(job) => job.kill(),
+                // Without a job, the process tree as `taskkill` finds it.
+                Err(_) => {
+                    let _ = adtwrap_process::hidden(std::process::Command::new(taskkill()).args([
+                        "/T",
+                        "/F",
+                        "/PID",
+                        &child.id().to_string(),
+                    ]))
+                    .output();
+                }
+            }
             let _ = child.kill();
             let _ = child.wait();
             // The readers are left to end with the pipes; a process that still holds one
@@ -1756,10 +1819,10 @@ fn pipe_lines(
     }))
 }
 
-/// Set to stop an Intune sign-in; cleared when one starts.
-static SIGN_IN_CANCEL: AtomicBool = AtomicBool::new(false);
-/// Set to stop an Intune publish (and the sign-in it starts); cleared when one starts.
-static PUBLISH_CANCEL: AtomicBool = AtomicBool::new(false);
+/// Intune sign-ins, from the Publish step or from Settings.
+static SIGN_INS: Runs = Runs::new("An Intune sign-in");
+/// Intune publishes, each with the sign-in it starts.
+static INTUNE_PUBLISHES: Runs = Runs::new("An Intune publish");
 
 /// Runs blocking Intune work off the async runtime's threads.
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> R<T> + Send + 'static) -> R<T> {
@@ -1805,8 +1868,8 @@ pub async fn intune_sign_in(
     project_dir: String,
 ) -> R<Option<String>> {
     let (company, _) = state.guard(&project_dir)?;
-    SIGN_IN_CANCEL.store(false, Ordering::Relaxed);
-    blocking(move || adtwrap_app::intune::sign_in(&company, &SIGN_IN_CANCEL).map_err(e)).await
+    let run = SIGN_INS.start()?;
+    blocking(move || adtwrap_app::intune::sign_in(&company, &run.cancel).map_err(e)).await
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -1845,8 +1908,8 @@ pub async fn intune_company_sign_in(
     name: String,
 ) -> R<Option<String>> {
     let company = state.named(&name)?;
-    SIGN_IN_CANCEL.store(false, Ordering::Relaxed);
-    blocking(move || adtwrap_app::intune::sign_in(&company, &SIGN_IN_CANCEL).map_err(e)).await
+    let run = SIGN_INS.start()?;
+    blocking(move || adtwrap_app::intune::sign_in(&company, &run.cancel).map_err(e)).await
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -1868,8 +1931,8 @@ pub fn open_intune_app(app_id: String) -> R<()> {
 #[tauri::command]
 pub fn intune_cancel(what: String) {
     match what.as_str() {
-        "sign_in" => SIGN_IN_CANCEL.store(true, Ordering::Relaxed),
-        _ => PUBLISH_CANCEL.store(true, Ordering::Relaxed),
+        "sign_in" => SIGN_INS.cancel(),
+        _ => INTUNE_PUBLISHES.cancel(),
     }
 }
 
@@ -1900,7 +1963,7 @@ pub async fn publish_intune(
     use adtwrap_intune::graph::Progress;
     let (company, dir) = writable(&state, &project_dir)?;
     let settings = state.settings();
-    PUBLISH_CANCEL.store(false, Ordering::Relaxed);
+    let run = INTUNE_PUBLISHES.start()?;
     let supersede = match supersede.as_str() {
         "replace" => Supersede::Replace,
         "none" => Supersede::Off,
@@ -1910,7 +1973,7 @@ pub async fn publish_intune(
         let log = |line: String| emit_line(&app, "publish-log", &project_dir, line);
         // Signed in before the long check and pack; the token is fetched after them.
         if intune::account(&company).is_none() {
-            intune::sign_in_noting(&company, &PUBLISH_CANCEL, &|| {
+            intune::sign_in_noting(&company, &run.cancel, &|| {
                 log("Sign in to Intune in the browser that opened".into())
             })
             .map_err(e)?;
@@ -1936,7 +1999,7 @@ pub async fn publish_intune(
             &Env::current(),
             &mut token,
             supersede,
-            &PUBLISH_CANCEL,
+            &run.cancel,
             &mut progress,
         )
         .map_err(e)
@@ -2070,4 +2133,33 @@ pub async fn open_package_folder(
         .spawn()
         .map(|_| ())
         .map_err(e)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    static RUNS: Runs = Runs::new("A run");
+
+    #[test]
+    fn a_cancel_reaches_the_run_under_way_and_no_other() {
+        // Nothing runs: the cancel is for nobody, and the next run does not inherit it.
+        RUNS.cancel();
+        let first = RUNS.start().expect("nothing else runs");
+        assert!(!first.cancel.load(Ordering::Relaxed));
+
+        // A second one is refused, and leaves the first as it was.
+        let refused = RUNS.start().err().expect("one at a time");
+        assert!(
+            refused.starts_with("A run is already under way"),
+            "{refused}"
+        );
+        RUNS.cancel();
+        assert!(first.cancel.load(Ordering::Relaxed));
+
+        // The run after it starts clean.
+        drop(first);
+        let second = RUNS.start().expect("the first one ended");
+        assert!(!second.cancel.load(Ordering::Relaxed));
+    }
 }

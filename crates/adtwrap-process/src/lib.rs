@@ -2,8 +2,12 @@
 //! (never whatever `powershell.exe` the PATH finds first), and without a console window,
 //! which the window app would otherwise flash for every helper it starts.
 
+mod job;
+
 use std::path::PathBuf;
 use std::process::Command;
+
+pub use job::Job;
 
 /// `%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe`.
 pub fn powershell() -> PathBuf {
