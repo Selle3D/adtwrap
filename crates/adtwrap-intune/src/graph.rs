@@ -45,8 +45,8 @@ pub enum Error {
     #[error(transparent)]
     Package(#[from] crate::Error),
     #[error(
-        "Intune already has this app in this version (app {0}); change the version or \
-         revision, or remove that app first"
+        "Intune already has this app in this version (app {0}); a new revision of the same \
+         version is refused as well: package a new version, or delete that app in Intune first"
     )]
     Duplicate(String),
     /// The app was created but not finished; it stays in Intune for the packager to look at

@@ -169,6 +169,13 @@ pub fn ContextMenu() -> impl IntoView {
         } else if key == "Escape" && c.activity_open.get_untracked() {
             e.prevent_default();
             c.activity_open.set(false);
+        } else if key == "Escape"
+            && !e.default_prevented()
+            && c.modal.with_untracked(|m| *m != Modal::None)
+        {
+            // Focus left the dialog (a click on its backdrop text): it still closes.
+            e.prevent_default();
+            c.modal.set(Modal::None);
         }
         if ctrl && !e.alt_key() && !e.default_prevented() {
             let in_field = e

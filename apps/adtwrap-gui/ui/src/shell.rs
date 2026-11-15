@@ -83,15 +83,25 @@ pub fn App() -> impl IntoView {
         <Modals />
         <ContextMenu />
         <ActivityList />
-        {move || c.toast.get().map(|t| view! {
-            <div class="toast" role="status" aria-live="polite">
-                <span>{t.text}</span>
-                {t.undo.then(|| view! {
-                    <button class="linkbtn" type="button" title="Undo (Ctrl+Z)"
-                        on:click=move |_| { c.toast.set(None); c.undo() }>"Undo"</button>
-                })}
-            </div>
-        })}
+        <div class="toasts">
+            // An error stays until it is closed; messages come and go above it.
+            {move || c.toast.get().map(|t| view! {
+                <div class="toast" role="status" aria-live="polite">
+                    <span>{t.text}</span>
+                    {t.undo.then(|| view! {
+                        <button class="linkbtn" type="button" title="Undo (Ctrl+Z)"
+                            on:click=move |_| { c.toast.set(None); c.undo() }>"Undo"</button>
+                    })}
+                </div>
+            })}
+            {move || c.alert.get().map(|text| view! {
+                <div class="toast err" role="alert">
+                    <span>{text}</span>
+                    <button class="linkbtn" type="button" aria-label="Close the message" title="Close (also kept under Activity)"
+                        on:click=move |_| c.alert.set(None)>"✕"</button>
+                </div>
+            })}
+        </div>
     }
 }
 
@@ -194,10 +204,13 @@ fn TitleBar() -> impl IntoView {
             .with(|i| i.as_ref().and_then(|i| i.settings.active_company.clone()))
             .unwrap_or_default()
     };
-    let switch = move |name: String| {
-        c.view.set(View::Start);
-        c.selected.set(None);
-        c.use_company(name);
+    let switch = move |ev: leptos::ev::Event| {
+        // The list shows the active company until the switch happens: it may be asked
+        // about first, and not happen.
+        let el = event_target::<web_sys::HtmlSelectElement>(&ev);
+        let name = el.value();
+        el.set_value(&active());
+        c.use_company(name, true);
     };
     let chip = move || {
         c.project.with(|p| {
@@ -229,7 +242,7 @@ fn TitleBar() -> impl IntoView {
             <Show when=move || !companies().is_empty()>
                 <div class="company">
                     <label for="company">"Company"</label>
-                    <select id="company" on:change=move |ev| switch(event_target_value(&ev))>
+                    <select id="company" prop:value=active on:change=switch>
                         {move || companies().into_iter().map(|co| {
                             let n = co.name.clone();
                             let sel = n == active();
@@ -265,6 +278,20 @@ fn TitleBar() -> impl IntoView {
     }
 }
 
+/// Opens the package in `dir` for editing, taking the lock from `holder`, after asking.
+pub fn take_over(c: Ctx, dir: String, holder: Option<crate::dto::LockInfo>) {
+    let text = match holder {
+        Some(h) => format!(
+            "{} has this package open on {} since {}. Their window turns read-only, and what they have not saved yet is not written. Better ask them to close it first.",
+            h.user, h.machine, h.since
+        ),
+        None => "Nobody holds the lock now; the package opens for editing here.".into(),
+    };
+    c.confirm_final("Take over the lock", text, "Take over", move || {
+        c.open_package(dir.clone(), "takeover")
+    });
+}
+
 #[component]
 fn EditorView() -> impl IntoView {
     let c = ctx();
@@ -278,11 +305,12 @@ fn EditorView() -> impl IntoView {
                         let who = o.held_by.as_ref().map(|h| format!("{} on {} since {}", h.user, h.machine, h.since))
                             .unwrap_or_else(|| "nobody holds the lock".into());
                         let dir = o.project_dir.clone();
+                        let holder = o.held_by.clone();
                         view! {
                             <div class="readonly-banner">
                                 <span class="badge warn">"Read-only"</span>
                                 <span class="hint">{who}</span>
-                                <button class="btn small" type="button" on:click=move |_| c.open_package(dir.clone(), "takeover")>"Take over lock"</button>
+                                <button class="btn small" type="button" on:click=move |_| take_over(c, dir.clone(), holder.clone())>"Take over lock"</button>
                             </div>
                         }
                     }))}

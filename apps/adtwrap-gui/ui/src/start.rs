@@ -258,7 +258,9 @@ fn Tree() -> impl IntoView {
             });
         }
         if items.is_empty() {
-            let msg = if c
+            let msg = if c.index.with(Option::is_none) && c.index_loading.get() {
+                "Reading packages…"
+            } else if c
                 .index
                 .with(|i| i.as_ref().is_some_and(|i| i.entries.is_empty()))
             {
@@ -343,7 +345,7 @@ async fn package(c: Ctx, (vendor, app, version): (String, String, String)) -> Op
     {
         Ok(p) => Some(p),
         Err(e) => {
-            c.say(e);
+            c.fail(e);
             None
         }
     }
@@ -359,7 +361,7 @@ fn explorer(c: Ctx, path: String) -> impl Fn() + Send + Sync + 'static {
         let p = path.clone();
         spawn_local(async move {
             if let Err(e) = api::run("show_in_explorer", json!({ "path": p })).await {
-                c.say(e)
+                c.fail(e)
             }
         });
     }
@@ -521,18 +523,25 @@ fn Detail() -> impl IntoView {
     let c = ctx();
     let detail = RwSignal::new(None::<PackageView>);
     Effect::new(move |_| {
-        if let Some((vendor, app, version)) = c.selected.get() {
+        if let Some(id) = c.selected.get() {
+            let (vendor, app, version) = id.clone();
             spawn_local(async move {
-                match api::call::<PackageView>(
+                let r = api::call::<PackageView>(
                     "package",
                     json!({ "vendor": vendor, "app": app, "version": version }),
                 )
-                .await
-                {
-                    Ok(p) => detail.set(Some(p)),
+                .await;
+                // Another version was picked meanwhile: its answer is the one to show.
+                if c.selected.try_get_untracked().flatten().as_ref() != Some(&id) {
+                    return;
+                }
+                match r {
+                    Ok(p) => {
+                        detail.try_set(Some(p));
+                    }
                     Err(e) => {
-                        detail.set(None);
-                        c.say(e);
+                        detail.try_set(None);
+                        c.fail(e);
                     }
                 }
             });
@@ -561,12 +570,13 @@ fn Detail() -> impl IntoView {
             let from = p.entry.version.clone();
             let lock = p.lock.clone().filter(|_| !p.lock_is_mine).map(|l| {
                 let (ro, take) = (pd2.clone(), pd3.clone());
+                let holder = Some(l.clone());
                 view! {
                     <div class="locked">
                         <span class="badge warn">"Open elsewhere"</span>
                         <p>{format!("{} has this version open on {} since {}.", l.user, l.machine, l.since)}</p>
                         <button class="btn small" type="button" on:click=move |_| c.open_package(ro.clone(), "readonly")>"Open read-only"</button>
-                        <button class="btn small" type="button" on:click=move |_| c.open_package(take.clone(), "takeover")>"Take over lock"</button>
+                        <button class="btn small" type="button" on:click=move |_| crate::shell::take_over(c, take.clone(), holder.clone())>"Take over lock"</button>
                     </div>
                 }
             });
@@ -612,7 +622,7 @@ fn Detail() -> impl IntoView {
                         <button class="btn" type="button" on:click=move |_| c.modal.set(Modal::NewVersion { project_dir: pd3.clone(), from: from.clone() })>"New version from this…"</button>
                         <button class="btn" type="button" on:click=move |_| {
                             let d = dir.clone();
-                            spawn_local(async move { if let Err(e) = api::run("show_in_explorer", json!({ "path": d })).await { c.say(e) } });
+                            spawn_local(async move { if let Err(e) = api::run("show_in_explorer", json!({ "path": d })).await { c.fail(e) } });
                         }>"Show in Explorer"</button>
                     </div>
                     {lock}

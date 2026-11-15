@@ -10,7 +10,7 @@ use super::{diag_list, head};
 use crate::api;
 use crate::dto::{IntuneOutcome, IntuneStatus, IntuneValue};
 use crate::menu;
-use crate::state::{Ctx, Step, View, ctx};
+use crate::state::{Ctx, Published, Step, View, ctx};
 
 /// Where a checklist row stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -393,6 +393,60 @@ fn megabytes(bytes: u64) -> String {
     format!("{:.1} MB", bytes as f64 / 1_048_576.0)
 }
 
+/// The checklist rows not done yet, for the question before a publish.
+fn open_checks(c: Ctx) -> String {
+    let left: Vec<String> = untrack(|| readiness(c))
+        .into_iter()
+        .filter(|x| x.mark != Mark::Done)
+        .map(|x| {
+            let sign = if x.mark == Mark::Problem {
+                "✗"
+            } else {
+                "○"
+            };
+            format!("{sign} {}", x.text)
+        })
+        .collect();
+    if left.is_empty() {
+        "Ready to publish: every check is done.".into()
+    } else {
+        format!(
+            "Not done yet (a reminder, not a gate):\n{}",
+            left.join("\n")
+        )
+    }
+}
+
+/// How the last publish from the card of `target` (`sccm`, `intune`) ended: what it did, or
+/// why it did not, until the next one starts.
+fn result(target: &'static str) -> impl IntoView {
+    let c = ctx();
+    let open_app = move |id: String| {
+        spawn_local(async move {
+            if let Err(e) = api::run("open_intune_app", json!({ "app_id": id })).await {
+                c.fail(e);
+            }
+        });
+    };
+    move || {
+        (c.publish_target.get() == target)
+            .then(|| c.publish_result.get())
+            .flatten()
+            .map(|r| match r {
+                Ok(p) => view! {
+                    <p class="note" style="margin:10px 0 0">{p.text}</p>
+                    {p.warnings.into_iter().map(|w| view! { <p class="warn-text" style="margin:4px 0 0">{w}</p> }).collect_view()}
+                    {p.intune_app.map(|(id, url)| view! {
+                        <div class="row-actions"><button class="btn" type="button" title=url
+                            on:click=move |_| open_app(id.clone())>"Open in Intune"</button></div>
+                    })}
+                }
+                .into_any(),
+                Err(e) => view! { <p class="err-text" style="margin:10px 0 0">{e}</p> }.into_any(),
+            })
+    }
+}
+
 /// Publish to Intune: sign-in, supersedence of the previous version, the upload and its log.
 fn intune_card() -> impl IntoView {
     let c = ctx();
@@ -404,9 +458,14 @@ fn intune_card() -> impl IntoView {
     let load = move || {
         let Some(dir) = c.project_dir() else { return };
         spawn_local(async move {
-            match api::call::<IntuneStatus>("intune_status", json!({ "project_dir": dir })).await {
-                Ok(s) => status.set(Some(s)),
-                Err(e) => c.say(e),
+            match api::call::<IntuneStatus>("intune_status", json!({ "project_dir": dir.clone() }))
+                .await
+            {
+                Ok(s) if c.project_dir().as_deref() == Some(dir.as_str()) => {
+                    status.try_set(Some(s));
+                }
+                Ok(_) => {}
+                Err(e) => c.fail(e),
             }
         });
     };
@@ -453,39 +512,84 @@ fn intune_card() -> impl IntoView {
             });
         }
     };
-    let publish = move |_| {
+    let publish_now = move || {
         let Some(dir) = c.project_dir() else { return };
         running.set(true);
         c.publish_timer.start();
         log.set(Vec::new());
         c.publish_target.set("intune");
+        c.publish_result.set(None);
         c.intune_upload.set(None);
         let name = c.package_name();
         let how = supersede.get_untracked();
         spawn_local(async move {
             let r = api::call::<IntuneOutcome>(
                 "publish_intune",
-                json!({ "project_dir": dir, "supersede": how }),
+                json!({ "project_dir": dir.clone(), "supersede": how }),
             )
             .await;
             let took = c.publish_timer.stop();
-            log.update(|l| l.push(format!("adtwrap: finished in {took}")));
+            running.set(false);
+            // Another package was opened meanwhile: only the activity list hears of it.
+            let here = c.project_dir().as_deref() == Some(dir.as_str());
             match r {
                 Ok(o) => {
-                    if let Some(p) = &o.superseded {
-                        log.update(|l| {
-                            l.push(format!("Supersedes version {} in Intune", p.version))
-                        });
-                    }
-                    c.published.set(true);
-                    c.note(format!("Published {name} to Intune in {took}"));
+                    let text = match o.warnings.len() {
+                        0 => format!("Published {name} to Intune in {took}"),
+                        n => format!("Published {name} to Intune with {n} warning(s) in {took}"),
+                    };
+                    c.note(text.clone());
                     c.load_index(true);
+                    if here {
+                        log.update(|l| {
+                            if let Some(p) = &o.superseded {
+                                l.push(format!("Supersedes version {} in Intune", p.version));
+                            }
+                            l.push(format!("adtwrap: finished in {took}"));
+                        });
+                        c.published.set(true);
+                        c.publish_result.set(Some(Ok(Published {
+                            text,
+                            warnings: o.warnings,
+                            intune_app: Some((o.app_id, o.url)),
+                        })));
+                    }
                 }
-                Err(e) => c.note(format!("{name}: {e} ({took})")),
+                Err(e) => {
+                    c.note(format!("{name}: {e} ({took})"));
+                    if here {
+                        log.update(|l| {
+                            l.push(format!("adtwrap: failed: {e}"));
+                            l.push(format!("adtwrap: finished in {took}"));
+                        });
+                        c.publish_result.set(Some(Err(e)));
+                    }
+                }
             }
-            running.set(false);
             load();
         });
+    };
+    // Asked first: it goes to the company's tenant, where Undo does not reach.
+    let publish = move |_| {
+        let sup = status.with_untracked(|s| {
+            let previous = s.as_ref().and_then(|s| s.previous.clone());
+            match (previous, supersede.get_untracked().as_str()) {
+                (None, _) => "It supersedes nothing: no earlier version was published to Intune from adtwrap.".to_string(),
+                (Some(p), "replace") => format!("It supersedes {} with Replace: Intune uninstalls {} first.", p.version, p.version),
+                (Some(p), "none") => format!("It does not supersede {}.", p.version),
+                (Some(p), _) => format!("It supersedes {} with Update: it installs over it.", p.version),
+            }
+        });
+        c.confirm_final(
+            "Publish to Intune",
+            format!(
+                "{} is added to the company's Intune tenant as a new Win32 app, and the package is uploaded. {sup}\n\n{}",
+                c.package_name(),
+                open_checks(c)
+            ),
+            "Publish",
+            publish_now,
+        );
     };
     let busy = move || running.get() || signing_in.get();
     let account = move || {
@@ -526,9 +630,12 @@ fn intune_card() -> impl IntoView {
             }.into_any(),
         })
     };
+    // The same name and version once more is refused by Intune; the button says so before
+    // the long check and pack, not after.
+    let in_intune = move || status.with(|s| s.as_ref().is_some_and(|s| s.published.is_some()));
     let published = move || {
         status.get().and_then(|s| s.published).map(|id| view! {
-            <p class="note">"This version is in Intune. Publishing it again is refused while that app is there; raise the revision for a new upload."</p>
+            <p class="note">"This version is in Intune already, so Publish to Intune is off: Intune refuses a second app of the same name and version, whatever the revision. Package a new version, or delete that app in Intune first."</p>
             <div class="row-actions"><button class="btn" type="button" on:click=open_app(id)>"Open in Intune"</button></div>
         })
     };
@@ -538,7 +645,8 @@ fn intune_card() -> impl IntoView {
         {published}
         <div class="row-actions">
             <button class="btn primary" type="button"
-                prop:disabled=move || busy() || c.read_only() || status.with(|s| s.as_ref().is_none_or(|s| s.problem.is_some()))
+                title=move || in_intune().then_some("This version is in Intune already")
+                prop:disabled=move || busy() || c.read_only() || in_intune() || status.with(|s| s.as_ref().is_none_or(|s| s.problem.is_some()))
                 on:click=publish>"Publish to Intune"</button>
             {move || (running.get() && c.publish_target.get() == "intune").then(|| view! {
                 <button class="btn" type="button" on:click=cancel("publish")>"Cancel"</button>
@@ -554,6 +662,7 @@ fn intune_card() -> impl IntoView {
         <Show when=move || c.publish_target.get() == "intune" && !log.with(Vec::is_empty)>
             <div class="log" style="margin-top:12px">{move || log.with(|l| l.iter().map(|x| view! { <div>{x.clone()}</div> }).collect_view())}</div>
         </Show>
+        {result("intune")}
         <p class="note">"adtwrap checks the release against the build's manifest, packs that checked copy and uploads it, so Intune gets exactly what was built. You can also add the app by hand with the file and values below."</p>
     }
 }
@@ -571,34 +680,70 @@ pub fn view() -> impl IntoView {
         c.publish_timer.start();
         log.set(Vec::new());
         c.publish_target.set("sccm");
+        c.publish_result.set(None);
         let name = c.package_name();
         spawn_local(async move {
             let r = api::run(
                 "publish_sccm",
-                json!({ "project_dir": dir, "what_if": what_if }),
+                json!({ "project_dir": dir.clone(), "what_if": what_if }),
             )
             .await;
             let took = c.publish_timer.stop();
-            log.update(|l| l.push(format!("adtwrap: finished in {took}")));
-            match r {
+            running.set(false);
+            // Another package was opened meanwhile: only the activity list hears of it.
+            let here = c.project_dir().as_deref() == Some(dir.as_str());
+            let done = match r {
                 Ok(()) if what_if => {
                     c.say(format!("Dry run finished in {took}"));
                     c.log(format!(
                         "{name}: dry run of the Configuration Manager publish ({took})"
                     ));
+                    Ok(format!(
+                        "Dry run finished in {took}: the log says what the publish would do."
+                    ))
                 }
                 Ok(()) => {
-                    c.published.set(true);
-                    c.note(format!(
-                        "Published {name} to Configuration Manager in {took}"
-                    ));
+                    let text = format!("Published {name} to Configuration Manager in {took}");
+                    c.note(text.clone());
                     // The package tree shows it as published.
                     c.load_index(true);
+                    if here {
+                        c.published.set(true);
+                    }
+                    Ok(text)
                 }
-                Err(e) => c.note(format!("{name}: {e} ({took})")),
+                Err(e) => {
+                    c.note(format!("{name}: {e} ({took})"));
+                    Err(e)
+                }
+            };
+            if here {
+                log.update(|l| {
+                    if let Err(e) = &done {
+                        l.push(format!("adtwrap: failed: {e}"));
+                    }
+                    l.push(format!("adtwrap: finished in {took}"));
+                });
+                c.publish_result.set(Some(done.map(|text| Published {
+                    text,
+                    warnings: Vec::new(),
+                    intune_app: None,
+                })));
             }
-            running.set(false);
         });
+    };
+    // Asked first: it creates the application and distributes it, where Undo does not reach.
+    let sccm_publish = move || {
+        c.confirm_final(
+            "Publish to Configuration Manager",
+            format!(
+                "Publish-SCCM.ps1 copies {} to the company's content share, creates the application with its deployment type and detection script, and distributes it.\n\n{}",
+                c.package_name(),
+                open_checks(c)
+            ),
+            "Publish",
+            move || sccm(false),
+        );
     };
     let show = move |path: Option<String>| {
         move |_| {
@@ -611,6 +756,8 @@ pub fn view() -> impl IntoView {
             }
         }
     };
+    // None while the release is not read yet; Some(None) when it has no .intunewin.
+    let intunewin = Memo::new(move |_| info.with(|i| i.as_ref().map(|i| i.intunewin.clone())));
     // Rebuilt when the values change, not with every reading of the release.
     let values = Memo::new(move |_| {
         info.with(|i| {
@@ -631,7 +778,7 @@ pub fn view() -> impl IntoView {
                     {(!i.console).then(|| view! { <p class="warn-text">"The Configuration Manager console is not installed on this machine; run the script where it is."</p> })}
                     <div class="row-actions">
                         <button class="btn" type="button" prop:disabled=move || running.get() || !i.console on:click=move |_| sccm(true)>"Dry run (WhatIf)"</button>
-                        <button class="btn primary" type="button" prop:disabled=move || running.get() || !i.console || c.read_only() on:click=move |_| sccm(false)>"Publish"</button>
+                        <button class="btn primary" type="button" prop:disabled=move || running.get() || !i.console || c.read_only() on:click=move |_| sccm_publish()>"Publish"</button>
                         <button class="btn" type="button" on:click=show(Some(script))>"Show script"</button>
                         <span class="hint elapsed">{move || (c.publish_target.get() == "sccm").then(|| c.running_for(c.publish_timer).map(|t| format!("Publishing for {t}"))).flatten()}</span>
                     </div>
@@ -640,10 +787,13 @@ pub fn view() -> impl IntoView {
             <Show when=move || c.publish_target.get() == "sccm" && !log.with(Vec::is_empty)>
                 <div class="log" style="margin-top:12px">{move || log.with(|l| l.iter().map(|x| view! { <div>{x.clone()}</div> }).collect_view())}</div>
             </Show>
+            {result("sccm")}
         </section>
         <section class="group" data-feature="intune">
             <h3>"Intune"</h3>
-            {move || info.with(|i| i.as_ref().map(|i| i.intunewin.clone())).map(|f| match f {
+            // Keyed on the file: a new reading of the release must not rebuild the card, which
+            // would ask Intune again and forget the supersedence chosen.
+            {move || intunewin.get().map(|f| match f {
                 None => view! { <p class="note">"Build the package to create the .intunewin file."</p> }.into_any(),
                 Some(f) => view! {
                     {intune_card()}

@@ -121,6 +121,11 @@ fn test_section() -> impl IntoView {
     load();
     let sandbox = move || info.with(|i| i.as_ref().is_some_and(|i| i.sandbox));
     let cannot_run = move || c.building.get() || running.get() || c.read_only();
+    // Release has no build yet (known once it was read): a test has nothing to run.
+    let unbuilt = move || {
+        c.release
+            .with(|r| r.as_ref().is_some_and(|r| r.built_at.is_none()))
+    };
     // "Ignore this": the line's pattern goes into the package's [test] ignore, and the
     // recorded runs are judged again with it.
     let ignore_line = move |pattern: String| {
@@ -144,24 +149,15 @@ fn test_section() -> impl IntoView {
     };
     let ignore_company = move |pattern: String| {
         let Some(dir) = c.project_dir() else { return };
-        spawn_local(async move {
-            match api::call::<Vec<TestRun>>(
-                "ignore_for_company",
-                json!({ "project_dir": dir, "pattern": pattern }),
-            )
-            .await
-            {
-                Ok(runs) => {
-                    c.say("Added to the company's ignore list");
-                    info.update(|i| {
-                        if let Some(i) = i {
-                            i.runs = runs;
-                        }
-                    });
-                }
-                Err(e) => c.say(e),
-            }
-        });
+        let question = format!(
+            "{pattern}\n\nGoes into the company's .adtwrap\\footprint-ignore.txt: no test of any package of the company counts it any more. Meant for what Windows itself changes; for this package alone, use Ignore this. Settings › Company lists it to remove again."
+        );
+        c.confirm_final(
+            "Ignore for every package",
+            question,
+            "Ignore for every package",
+            move || ignore_for_company(c, dir.clone(), pattern.clone()),
+        );
     };
     let runs = move || {
         info.with(|i| {
@@ -255,9 +251,12 @@ fn test_section() -> impl IntoView {
     let session_call =
         move |command: &'static str, args: serde_json::Value, what: Option<String>| {
             busy.set(true);
-            c.test_log.set(Vec::new());
             let timer = c.session_timer;
+            // A long step starts a log of its own; a quick call (the sandbox window, the
+            // end) leaves the last step's log as it is.
             if what.is_some() {
+                c.test_log.set(Vec::new());
+                c.test_error.set(None);
                 timer.start();
             }
             let name = c.package_name();
@@ -268,13 +267,18 @@ fn test_section() -> impl IntoView {
                     (Ok(_), Some(what), Some(took)) => {
                         c.test_log
                             .update(|l| l.push(format!("adtwrap: finished in {took}")));
-                        c.log(format!("{name}: {what} ({took})"));
+                        c.log(format!("{name}: {what} finished ({took})"));
                     }
                     (Ok(_), ..) => {}
                     (Err(e), Some(what), Some(took)) => {
-                        c.note(format!("{name}: {what} failed after {took}: {e}"))
+                        c.note(format!("{name}: {what} failed after {took}: {e}"));
+                        c.test_log.update(|l| {
+                            l.push(format!("adtwrap: failed: {e}"));
+                            l.push(format!("adtwrap: finished in {took}"));
+                        });
+                        c.test_error.set(Some(format!("{what} failed: {e}")));
                     }
-                    (Err(e), ..) => c.say(e),
+                    (Err(e), ..) => c.fail(e),
                 }
                 busy.set(false);
                 load();
@@ -292,7 +296,7 @@ fn test_section() -> impl IntoView {
         session_call(
             "session_start",
             json!({ "project_dir": dir, "opts": opts }),
-            Some("Sandbox session started".into()),
+            Some("The start of the sandbox session".into()),
         );
     };
     let step = move |which: &'static str| {
@@ -309,7 +313,7 @@ fn test_section() -> impl IntoView {
         session_call(
             "session_step",
             json!({ "step": which, "mode": mode.get_untracked() }),
-            Some(format!("{what} in the sandbox session finished")),
+            Some(format!("{what} in the sandbox session")),
         );
     };
     let ours = move || {
@@ -376,7 +380,7 @@ fn test_section() -> impl IntoView {
                         title="Records what differs from the start now, e.g. after trying the app">"Show changes since start"</button>
                 </div>
                 <div class="row-actions" style="flex-wrap:wrap">
-                    <button class="btn" type="button" prop:disabled=stop on:click=move |_| session_call("session_update", json!({}), Some("Package updated in the sandbox session".into()))
+                    <button class="btn" type="button" prop:disabled=stop on:click=move |_| session_call("session_update", json!({}), Some("The package update in the sandbox session".into()))
                         title="After a new build: the sandbox gets it for the next step">"Update package"</button>
                     <button class="btn" type="button" prop:disabled=move || busy.get() on:click=move |_| session_call("session_connect", json!({}), None)>"Show sandbox window"</button>
                     <button class="btn" type="button" prop:disabled=move || busy.get() on:click=move |_| session_call("session_end", json!({}), None)>"End session"</button>
@@ -463,12 +467,13 @@ fn test_section() -> impl IntoView {
             </Show>
             <Show when=move || !session_mode() fallback=session_card>
                 <div class="row-actions">
-                    <button class="btn primary" type="button" title="Run the test (Ctrl+T)" prop:disabled=cannot_run on:click=move |_| c.test(false)>
+                    <button class="btn primary" type="button" title="Run the test (Ctrl+T)" prop:disabled=move || cannot_run() || unbuilt() on:click=move |_| c.test(false)>
                         {move || if running.get() { "Running…" } else { "Run test" }}</button>
                     <button class="btn" type="button" prop:disabled=cannot_run on:click=move |_| c.build_and_test()
                         title="Builds first, then runs the test in Windows Sandbox (Ctrl+Shift+B)">"Build and test"</button>
                     <span class="hint elapsed">{move || match c.running_for(c.test_timer) {
                         Some(t) => format!("Running for {t}"),
+                        None if unbuilt() => "Build first: there is no release to test yet. Build and test does both.".into(),
                         None => "Runs the last build. Results go into PACKAGING-REPORT.md.".into(),
                     }}</span>
                 </div>
@@ -476,6 +481,7 @@ fn test_section() -> impl IntoView {
             <Show when=move || !c.test_log.with(Vec::is_empty)>
                 <div class="log" style="margin-top:12px">{log}</div>
             </Show>
+            {move || c.test_error.get().map(|e| view! { <p class="err-text" style="margin:10px 0 0">{e}</p> })}
         </section>
         <section class="group">
             <h3>"Runs"</h3>
@@ -494,6 +500,31 @@ fn test_section() -> impl IntoView {
             </section>
         </Show>
     }
+}
+
+/// Adds `pattern` to the company's footprint ignore list and judges the recorded runs of
+/// the package in `dir` again.
+fn ignore_for_company(c: Ctx, dir: String, pattern: String) {
+    spawn_local(async move {
+        match api::call::<Vec<TestRun>>(
+            "ignore_for_company",
+            json!({ "project_dir": dir.clone(), "pattern": pattern }),
+        )
+        .await
+        {
+            Ok(runs) => {
+                c.say("Added to the company's ignore list");
+                if c.project_dir().as_deref() == Some(dir.as_str()) {
+                    c.test_info.update(|i| {
+                        if let Some(i) = i {
+                            i.runs = runs;
+                        }
+                    });
+                }
+            }
+            Err(e) => c.fail(e),
+        }
+    });
 }
 
 /// Steps for the uninstall from what the last sandbox uninstall left behind, for the

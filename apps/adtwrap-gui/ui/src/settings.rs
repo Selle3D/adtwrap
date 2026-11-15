@@ -312,23 +312,53 @@ fn app_tab() -> impl IntoView {
 fn companies() -> impl IntoView {
     let c = ctx();
     let s = move || settings(c);
-    let remove = move |name: String| {
+    let remove_now = move |name: String| {
+        let active = c
+            .info
+            .with_untracked(|i| i.as_ref().and_then(|i| i.settings.active_company.clone()));
         spawn_local(async move {
+            // Its package goes first: once the company is forgotten, nothing of it can be
+            // saved.
+            if active.as_deref() == Some(name.as_str()) {
+                c.close_package().await;
+            }
             match api::call::<Settings>("company_remove", json!({ "name": name })).await {
                 Ok(s) => {
                     c.set_settings(s);
                     c.index.set(None);
+                    c.selected.set(None);
                     c.load_index(false);
                 }
-                Err(e) => c.say(e),
+                Err(e) => c.fail(e),
             }
         });
+    };
+    let remove = move |name: String, root: String| {
+        let active = c.info.with_untracked(|i| {
+            i.as_ref()
+                .is_some_and(|i| i.settings.active_company.as_deref() == Some(name.as_str()))
+        });
+        let running = c
+            .busy()
+            .filter(|_| active)
+            .map(|what| {
+                format!(
+                    "\n\n{what} is still running; its result is then only noted under Activity."
+                )
+            })
+            .unwrap_or_default();
+        c.confirm_final(
+            format!("Remove {name}"),
+            format!("adtwrap forgets the company. Its folder {root} and the packages in it are left as they are; Add company with the same folder brings it back.{running}"),
+            "Remove",
+            move || remove_now(name.clone()),
+        );
     };
     let rows = move || {
         let s = s();
         let active = s.active_company.clone();
         s.companies.into_iter().map(|co| {
-            let (n1, n2) = (co.name.clone(), co.name.clone());
+            let (n1, n2, root) = (co.name.clone(), co.name.clone(), co.root.clone());
             let is_active = active.as_deref() == Some(co.name.as_str());
             view! {
                 <tr>
@@ -337,11 +367,11 @@ fn companies() -> impl IntoView {
                     <td style="white-space:nowrap">
                         {(!is_active).then(|| view! {
                             <button class="btn small" type="button" title="Make it the active company; its settings are shown below"
-                                on:click=move |_| c.use_company(n1.clone())>"Use"</button>
+                                on:click=move |_| c.use_company(n1.clone(), false)>"Use"</button>
                             " "
                         })}
                         <button class="btn small ghost" type="button" title="Forget the company; the folder is left alone"
-                            on:click=move |_| remove(n2.clone())>"Remove"</button>
+                            on:click=move |_| remove(n2.clone(), root.clone())>"Remove"</button>
                     </td>
                 </tr>
             }

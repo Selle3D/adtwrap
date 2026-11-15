@@ -436,7 +436,7 @@ pub fn tab(
     };
     let legacy = move || company.with(|v| v.as_ref().is_some_and(|v| v.legacy_defaults));
     let move_defaults = move |_| {
-        c.confirm(
+        c.confirm_final(
             "Move the company's defaults into a template",
             "The package defaults, config.psd1 defaults, CompanyName, branding and Active Setup prefix in company.toml move into the company's default template (or a new template named standard, which becomes the default). Values the template already sets stay. Existing packages are not changed; they pick up the branding from the template when they name it.",
             "Move them",
@@ -574,7 +574,7 @@ fn editor(tp: Tp, name: String) -> impl IntoView {
     };
     let delete = move |_| {
         let n = name_of(tp);
-        c.confirm(
+        c.confirm_final(
             format!("Delete template {n}"),
             format!("The folder .adtwrap\\templates\\{n} is deleted with everything in it: its settings, branding images and files. Packages that took its settings keep them, but a build of a package that names it stops until another template is chosen."),
             "Delete",
@@ -1021,10 +1021,10 @@ fn script(tp: Tp) -> impl IntoView {
             }
         });
     };
-    let save = move |t: String| {
-        let (Some(company), name) = (tp.company_name(), name_of(tp)) else {
-            return;
-        };
+    // "saved", "saving…" or "not saved", as for NOTES.md.
+    let state = RwSignal::new("saved");
+    // Writes `t` as the script of template `name`; the editor may be gone by the answer.
+    let write = move |company: String, name: String, t: String| {
         spawn_local(async move {
             match api::call::<Vec<String>>(
                 "template_script_save",
@@ -1032,31 +1032,59 @@ fn script(tp: Tp) -> impl IntoView {
             )
             .await
             {
-                Ok(p) => problems.set(p),
-                Err(e) => c.say(e),
+                Ok(p) => {
+                    problems.try_set(p);
+                    state.try_set("saved");
+                }
+                Err(e) => {
+                    state.try_set("not saved");
+                    c.fail(e);
+                }
             }
         });
     };
-    // Saved a moment after typing stops.
+    let save = move |t: String| {
+        let (Some(company), name) = (tp.company_name(), name_of(tp)) else {
+            return;
+        };
+        write(company, name, t);
+    };
+    // Saved a moment after typing stops. The text waits here with the template it belongs
+    // to, so leaving the tab or Settings within that moment still saves it.
+    let pending = StoredValue::new(None::<(String, String, String)>);
     let typed = RwSignal::new(0u32);
     let on_change = move |t: String| {
+        let (Some(company), name) = (tp.company_name(), name_of(tp)) else {
+            return;
+        };
+        pending.set_value(Some((company, name, t)));
+        state.set("saving…");
         let n = typed.get_untracked() + 1;
         typed.set(n);
         set_timeout(
             move || {
-                if typed.try_get_untracked() == Some(n) {
-                    save(t);
+                if typed.try_get_untracked() == Some(n)
+                    && let Some(Some((company, name, t))) = pending.try_update_value(Option::take)
+                {
+                    write(company, name, t);
                 }
             },
             std::time::Duration::from_millis(800),
         );
     };
+    on_cleanup(move || {
+        if let Some(Some((company, name, t))) = pending.try_update_value(Option::take) {
+            write(company, name, t);
+        }
+    });
     let remove = move |_| {
-        c.confirm(
+        c.confirm_final(
             "Use the toolkit's script",
             "The template's own Invoke-AppDeployToolkit.ps1 is deleted; packages of the template get the toolkit's again at their next build.",
             "Delete the script",
             move || {
+                // Text still waiting would bring the script back.
+                pending.set_value(None);
                 save(String::new());
                 text.set(None);
                 tp.load(name_of(tp));
@@ -1064,7 +1092,8 @@ fn script(tp: Tp) -> impl IntoView {
         );
     };
     view! {
-        <h4 style="margin:16px 0 6px">"Script skeleton"</h4>
+        <h4 style="margin:16px 0 6px;display:flex;gap:8px;align-items:baseline">"Script skeleton"
+            <span class="save-state" style="font-weight:400" hidden=move || text.with(Option::is_none)>{move || state.get()}</span></h4>
         <p class="note" style="margin:0 0 8px">"adtwrap writes each package's steps into the three deployment functions and the $adtSession block of this script. Everything else in it, such as a company header or extra functions, is kept as written."</p>
         {move || match (has(), text.get()) {
             (false, _) => view! {
