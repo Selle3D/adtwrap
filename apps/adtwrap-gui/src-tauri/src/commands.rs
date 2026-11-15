@@ -1028,7 +1028,6 @@ pub async fn pick_file(app: AppHandle, kind: String) -> R<Option<String>> {
         "installer" => d.add_filter("Installers", &["msi", "exe"]),
         "icon" => d.add_filter("Icons", &["png", "ico", "exe", "msi"]),
         "reg" => d.add_filter("Registry files", &["reg"]),
-        "exe" => d.add_filter("Programs", &["exe"]),
         _ => d,
     };
     match d.blocking_pick_file() {

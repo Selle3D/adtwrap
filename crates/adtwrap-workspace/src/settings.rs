@@ -108,7 +108,9 @@ pub struct Paths {
     /// Defaults to `%LOCALAPPDATA%\adtwrap-cache`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub psadt_cache: Option<PathBuf>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    /// No longer used, since adtwrap packs the `.intunewin` file itself. Still read, so that
+    /// settings written by an earlier version load, and dropped the next time they are saved.
+    #[serde(skip_serializing)]
     pub intune_win_app_util: Option<PathBuf>,
     /// Where Windows Sandbox runs are prepared; defaults to `%USERPROFILE%.adtwrapsandbox`.
     /// Must be a local folder outside AppData.
@@ -301,6 +303,22 @@ mod tests {
         .unwrap();
         let s = Settings::load(dir.path()).unwrap();
         assert!(s.features.intune && !s.features.sccm && !s.features.workspaceone);
+    }
+
+    #[test]
+    fn settings_naming_the_intune_packer_load_and_drop_it_when_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(FILE);
+        std::fs::write(
+            &file,
+            "[paths]\nintune_win_app_util = 'C:\\Tools\\IntuneWinAppUtil.exe'\n",
+        )
+        .unwrap();
+        let s = Settings::load(dir.path()).unwrap();
+        s.save(dir.path()).unwrap();
+        let saved = std::fs::read_to_string(&file).unwrap();
+        assert!(!saved.contains("intune_win_app_util"), "{saved}");
+        Settings::load(dir.path()).unwrap();
     }
 
     #[test]

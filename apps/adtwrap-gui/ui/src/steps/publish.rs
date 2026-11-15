@@ -643,10 +643,18 @@ fn intune_card() -> impl IntoView {
                 (Some(p), _) => format!("It supersedes {} with Update: it installs over it.", p.version),
             }
         });
+        // What adtwrap has on record may be gone from Intune since; Intune is asked, and
+        // refuses the publish itself if the app is still there.
+        let again = if status.with_untracked(|s| s.as_ref().is_some_and(|s| s.published.is_some()))
+        {
+            "This version is on record as published to Intune already. If that app is still in Intune the publish is refused and nothing is added; if it was deleted there, this adds it again.\n\n"
+        } else {
+            ""
+        };
         c.confirm_final(
             "Publish to Intune",
             format!(
-                "{} is added to the company's Intune tenant as a new Win32 app, and the package is uploaded. {sup}\n\n{}",
+                "{again}{} is added to the company's Intune tenant as a new Win32 app, and the package is uploaded. {sup}\n\n{}",
                 c.package_name(),
                 open_checks(c)
             ),
@@ -693,12 +701,12 @@ fn intune_card() -> impl IntoView {
             }.into_any(),
         })
     };
-    // The same name and version once more is refused by Intune; the button says so before
-    // the long check and pack, not after.
-    let in_intune = move || status.with(|s| s.as_ref().is_some_and(|s| s.published.is_some()));
+    // The same name and version once more is refused by Intune. The record here is only
+    // what adtwrap did, though, so it is said and asked about rather than turned off: the
+    // app may have been deleted in Intune since.
     let published = move || {
         status.get().and_then(|s| s.published).map(|id| view! {
-            <p class="note">"This version is in Intune already, so Publish to Intune is off: Intune refuses a second app of the same name and version, whatever the revision. Package a new version, or delete that app in Intune first."</p>
+            <p class="note">"This version is on record as published to Intune. Intune refuses a second app of the same name and version, whatever the revision, so publishing it again works only if that app was deleted in Intune. Otherwise package a new version."</p>
             <div class="row-actions"><button class="btn" type="button" on:click=open_app(id)>"Open in Intune"</button></div>
         })
     };
@@ -708,8 +716,7 @@ fn intune_card() -> impl IntoView {
         {published}
         <div class="row-actions">
             <button class="btn primary" type="button"
-                title=move || in_intune().then_some("This version is in Intune already")
-                prop:disabled=move || busy() || c.read_only() || in_intune() || status.with(|s| s.as_ref().is_none_or(|s| s.problem.is_some()))
+                prop:disabled=move || busy() || c.read_only() || status.with(|s| s.as_ref().is_none_or(|s| s.problem.is_some()))
                 on:click=publish>"Publish to Intune"</button>
             {move || (running.get() && c.publish_target.get() == "intune").then(|| view! {
                 <button class="btn" type="button" on:click=cancel("publish")>"Cancel"</button>

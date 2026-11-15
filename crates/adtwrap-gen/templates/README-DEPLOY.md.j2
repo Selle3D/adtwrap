@@ -34,12 +34,12 @@ The package installs for the machine and runs as SYSTEM.
 
 | Code | Meaning | Action |
 |---|---|---|
-{%- for c in app_success %}
+{% for c in app_success %}
 | {{ c }} | Success | Success |
-{%- endfor %}
-{%- for c in app_reboot %}
+{% endfor %}
+{% for c in app_reboot %}
 | {{ c }} | Restart required | Success, restart |
-{%- endfor %}
+{% endfor %}
 | 1618 | Another installation is in progress, or the welcome prompt timed out (`UI.DefaultExitCode`) | Retry |
 | 1602 | The user deferred the installation (`UI.DeferExitCode`) | Retry later |
 | 60001 | Unhandled error in the deployment script; read the log | Fail |

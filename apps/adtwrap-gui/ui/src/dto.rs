@@ -97,7 +97,6 @@ pub struct Features {
 #[serde(default)]
 pub struct Paths {
     pub psadt_cache: Option<String>,
-    pub intune_win_app_util: Option<String>,
     pub sandbox: Option<String>,
 }
 

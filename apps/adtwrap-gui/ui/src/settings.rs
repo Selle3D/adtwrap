@@ -946,7 +946,6 @@ fn publishing_tab(co: Co) -> impl IntoView {
             <p class="hint gap-above">"The PSADT package and the detection script are built either way. Workspace ONE adds a zip and a detection script to upload in the UEM console; adtwrap does not connect to Workspace ONE. With all three off, the Publish step is hidden."</p>
         </section>
         <section class="group" data-feature="intune"><h3>"Intune"</h3><div class="grid">
-            {intune_util(c)}
             <Show when=move || co.loaded()>
                 {company_text_checked(co, "intune.tenant_id", "Tenant ID", true, "The directory ID, or a domain of the tenant.", check_tenant)}
                 {company_text_checked(co, "intune.client_id", "App registration (client ID)", true, "", check_client)}
@@ -1019,45 +1018,6 @@ fn publishing_tab(co: Co) -> impl IntoView {
             </Show>
             <p class="hint">"Publishing and signing settings belong to the company and are saved in its company.toml."</p>
         </Show>
-    }
-}
-
-/// IntuneWinAppUtil.exe on this computer, in your settings, with Browse.
-fn intune_util(c: Ctx) -> impl IntoView {
-    let error = RwSignal::new(None::<String>);
-    let set = move |v: String| {
-        let patch = json!({ "paths": { "intune_win_app_util": text_or_null(&v) } });
-        spawn_local(async move {
-            match api::call::<Settings>("settings_update", json!({ "patch": patch })).await {
-                Ok(s) => {
-                    c.set_settings(s);
-                    error.set(None);
-                }
-                Err(e) => {
-                    c.log(format!("Not saved: {e}"));
-                    error.set(Some(format!("Not saved: {e}")));
-                }
-            }
-        });
-    };
-    view! {
-        <div class="field wide"><label for="intune-util">"IntuneWinAppUtil.exe"</label>
-            <div class="inline-row">
-                <input type="text" id="intune-util" class="mono" style="flex:1" class:invalid=move || error.with(Option::is_some)
-                    placeholder="Not set, e.g. C:\\Tools\\IntuneWinAppUtil.exe"
-                    prop:value=move || settings(c).paths.intune_win_app_util.unwrap_or_default()
-                    on:change=move |ev| set(event_target_value(&ev)) />
-                <button class="btn" type="button" on:click=move |_| {
-                    spawn_local(async move {
-                        if let Ok(Some(p)) = api::call::<Option<String>>("pick_file", json!({ "kind": "exe" })).await {
-                            set(p);
-                        }
-                    });
-                }>"Browse…"</button>
-            </div>
-            {move || error.get().map(|e| view! { <span class="field-error" role="alert">{e}</span> })}
-            <span class="inherit">"On this computer; kept in your settings. adtwrap packs the .intunewin file itself."</span>
-        </div>
     }
 }
 

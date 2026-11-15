@@ -676,6 +676,20 @@ mod tests {
         }
     }
 
+    /// A table row that shares its line with another is shown as text, not as a table.
+    #[test]
+    fn deploy_table_rows_start_their_own_lines() {
+        let text = readme_deploy(&project(), &info(true, true, true)).unwrap();
+        assert!(
+            text.contains("|---|---|---|\n| 0 | Success | Success |\n"),
+            "{text}"
+        );
+        for line in text.lines().filter(|l| l.starts_with('|')) {
+            assert!(!line.contains("||"), "{line}");
+        }
+        assert!(text.contains("Success, restart |\n| 1618 |"), "{text}");
+    }
+
     #[test]
     fn per_user_settings_have_their_own_section() {
         let plain = readme_deploy(&project(), &info(true, true, true)).unwrap();
