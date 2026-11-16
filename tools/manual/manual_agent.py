@@ -88,7 +88,7 @@ class Sandbox:
         return out.stdout
 
     def prepare(self) -> None:
-        self.cli("company", "add", COMPANY, str(self.company))
+        self.cli("company", "add", "--create", COMPANY, str(self.company))
         self.cli("company", "use", COMPANY)
         self.cli("features", "--intune", "on")
         toml = self.settings / "settings.toml"

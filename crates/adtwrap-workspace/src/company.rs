@@ -161,17 +161,69 @@ impl Company {
         adtwrap_core::join_inside(&self.meta_dir(), rel)
     }
 
-    /// Template names in `.adtwrap\templates`.
+    /// Template names in `.adtwrap\templates`; none when the folder cannot be read.
     pub fn templates(&self) -> Vec<String> {
-        let mut out: Vec<String> = std::fs::read_dir(self.templates_dir())
-            .into_iter()
-            .flatten()
+        self.read_templates().unwrap_or_default()
+    }
+
+    /// Template names in `.adtwrap\templates`. A company without the folder has none; a
+    /// folder that cannot be read (the share is away, no access) is an error, so that it is
+    /// not taken for a company without templates.
+    pub fn read_templates(&self) -> Result<Vec<String>> {
+        let dir = self.templates_dir();
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && self.root.is_dir() => {
+                return Ok(Vec::new());
+            }
+            Err(e) => return Err(io(&dir)(e)),
+        };
+        let mut out: Vec<String> = entries
             .flatten()
             .filter(|e| e.path().is_dir())
             .filter_map(|e| e.file_name().to_str().map(str::to_string))
             .collect();
         out.sort_by_key(|n| n.to_ascii_lowercase());
-        out
+        Ok(out)
+    }
+
+    /// Whether `root` is a company folder already: it has `.adtwrap\company.toml`.
+    pub fn is_company(root: &Path) -> bool {
+        root.join(DIR).join(FILE).is_file()
+    }
+
+    /// Opens a company folder that someone has set up, under the name it has there, and
+    /// creates nothing: a folder that is not a company is an error, so a mistyped path does
+    /// not become an empty company.
+    pub fn join(root: &Path) -> Result<Self> {
+        if !Self::is_company(root) {
+            return Err(Error::Invalid(format!(
+                "{} is not a company folder: it has no {DIR}\\{FILE}",
+                root.display()
+            )));
+        }
+        let mut c = Self::open("", root)?;
+        c.name = shared_name(root, &c.config);
+        Ok(c)
+    }
+
+    /// Whether this packager may change the company's settings and templates: whether a
+    /// file can be made in `.adtwrap`. The folder's permissions decide, nothing else.
+    pub fn writable(&self) -> bool {
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let probe = self
+            .meta_dir()
+            .join(format!(".write-{}-{n}.tmp", std::process::id()));
+        let made = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&probe)
+            .is_ok();
+        if made {
+            let _ = std::fs::remove_file(&probe);
+        }
+        made
     }
 
     pub fn template_dir(&self, name: &str) -> Option<PathBuf> {
@@ -194,9 +246,113 @@ impl Company {
     }
 }
 
+/// The name everyone who joins a company folder gets for it: the company name in its
+/// settings, or the folder's own name.
+pub fn shared_name(root: &Path, config: &CompanyConfig) -> String {
+    config
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+        .map(str::to_string)
+        .or_else(|| root.file_name()?.to_str().map(str::to_string))
+        .unwrap_or_else(|| root.display().to_string())
+}
+
+/// A company folder found by [`discover`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Found {
+    pub name: String,
+    pub root: PathBuf,
+    /// How many templates it has.
+    pub templates: usize,
+    /// Whether this packager may change its settings and templates.
+    pub writable: bool,
+    /// Why its settings could not be read, when they could not; it cannot be joined then.
+    pub problem: Option<String>,
+}
+
+/// The company folders in `root`: its subfolders with `.adtwrap\company.toml`, by name, and
+/// `root` itself when it is one. This is how a packager new to a team gets the companies
+/// to work with, from the one folder they all live in.
+pub fn discover(root: &Path) -> Result<Vec<Found>> {
+    let found = |dir: &Path| match Company::join(dir) {
+        Ok(c) => Found {
+            name: c.name.clone(),
+            root: dir.to_path_buf(),
+            templates: c.templates().len(),
+            writable: c.writable(),
+            problem: None,
+        },
+        Err(e) => Found {
+            name: shared_name(dir, &CompanyConfig::default()),
+            root: dir.to_path_buf(),
+            templates: 0,
+            writable: false,
+            problem: Some(e.to_string()),
+        },
+    };
+    if Company::is_company(root) {
+        return Ok(vec![found(root)]);
+    }
+    let mut out: Vec<Found> = std::fs::read_dir(root)
+        .map_err(io(root))?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| Company::is_company(p))
+        .map(|p| found(&p))
+        .collect();
+    out.sort_by_key(|f| f.name.to_lowercase());
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn companies_are_found_in_the_folder_they_share() {
+        let dir = tempfile::tempdir().unwrap();
+        let contoso = dir.path().join("contoso-packages");
+        let mut c = Company::init("x", &contoso).unwrap();
+        c.config.company_name = Some("Contoso Ltd".into());
+        c.save().unwrap();
+        std::fs::create_dir_all(c.templates_dir().join("quiet")).unwrap();
+        Company::init("x", &dir.path().join("Fabrikam")).unwrap();
+        // Not companies: a plain folder, and one with the folder but no settings in it.
+        std::fs::create_dir_all(dir.path().join("Archive")).unwrap();
+        std::fs::create_dir_all(dir.path().join("Half").join(DIR)).unwrap();
+        // One whose settings cannot be read is listed with the reason.
+        let broken = dir.path().join("Broken");
+        std::fs::create_dir_all(broken.join(DIR)).unwrap();
+        std::fs::write(broken.join(DIR).join(FILE), "not toml =").unwrap();
+
+        let found = discover(dir.path()).unwrap();
+        let names: Vec<&str> = found.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, ["Broken", "Contoso Ltd", "Fabrikam"]);
+        assert!(found[0].problem.is_some());
+        assert_eq!((found[1].templates, found[1].writable), (1, true));
+        assert_eq!(found[1].root, contoso);
+
+        // Pointed at a company itself, that company is what is found.
+        assert_eq!(discover(&contoso).unwrap()[0].name, "Contoso Ltd");
+        assert!(discover(&dir.path().join("missing")).is_err());
+    }
+
+    #[test]
+    fn joining_takes_the_shared_name_and_creates_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let typo = dir.path().join("Contso");
+        assert!(Company::join(&typo).is_err());
+        assert!(!typo.exists());
+        std::fs::create_dir_all(&typo).unwrap();
+        assert!(Company::join(&typo).is_err());
+        assert!(!typo.join(DIR).exists());
+
+        let root = dir.path().join("Contoso");
+        Company::init("whatever one packager called it", &root).unwrap();
+        assert_eq!(Company::join(&root).unwrap().name, "Contoso");
+    }
 
     #[test]
     fn init_save_open() {

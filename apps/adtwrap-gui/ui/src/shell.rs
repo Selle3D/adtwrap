@@ -154,7 +154,7 @@ fn dropped(c: Ctx, paths: Vec<String>) {
                     vendor: None,
                 });
             } else {
-                c.say("Add a company under Settings first");
+                c.say("Find or create a company first: Settings › Company");
             }
         }
         "reg" => {

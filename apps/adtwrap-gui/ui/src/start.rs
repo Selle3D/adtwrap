@@ -57,8 +57,11 @@ fn Welcome() -> impl IntoView {
             <div>
                 {move || c.error.get().map(|e| view! { <p class="err-text">{e}</p> })}
                 <h2>"Welcome to adtwrap"</h2>
-                <p>"Packages live in a company folder: Vendor\\App\\Version\\{Documentation, Project, Release}. Add the first company to start."</p>
-                <button class="btn primary" type="button" on:click=move |_| c.modal.set(Modal::AddCompany)>"+ Company…"</button>
+                <p>"A team keeps its companies in one shared folder, such as \\\\server\\Packaging. Each company folder brings its settings and templates, so finding the folder is all it takes to start."</p>
+                <div class="row-actions">
+                    <button class="btn primary" type="button" on:click=move |_| c.modal.set(Modal::FindCompanies { folder: None })>"Find companies in a folder…"</button>
+                    <button class="btn" type="button" on:click=move |_| c.modal.set(Modal::CreateCompany)>"Create a new company…"</button>
+                </div>
             </div>
         </div>
     }
@@ -300,6 +303,19 @@ fn Tree() -> impl IntoView {
             });
         }
         if items.is_empty() {
+            // The company folder is not reachable (a share that is away): why, and a way to
+            // look again, instead of an empty tree.
+            if let Some(e) = c.index_error.get() {
+                return view! {
+                    <li class="empty" role="alert">
+                        <p class="err-text gap-below">{e}</p>
+                        <button class="btn small" type="button" prop:disabled=move || c.index_loading.get()
+                            on:click=move |_| c.load_index(true)>
+                            {move || if c.index_loading.get() { "Trying…" } else { "Try again" }}</button>
+                    </li>
+                }
+                .into_any();
+            }
             let msg = if c.index.with(Option::is_none) && c.index_loading.get() {
                 "Reading packages…"
             } else if c

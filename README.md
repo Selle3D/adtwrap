@@ -30,7 +30,7 @@ Version 0.2.0. See [CHANGELOG.md](CHANGELOG.md) for what changed.
 cargo build --release
 $a = ".\target\release\adtwrap.exe"
 
-& $a company add Contoso D:\Packaging\Contoso      # register a company folder
+& $a company add --create Contoso D:\Packaging\Contoso   # set up a new company folder
 & $a new --from .\7z2409-x64.msi                    # Vendor\App\Version from the MSI
 & $a validate "D:\Packaging\Contoso\Igor Pavlov\7-Zip\24.09\Project"
 & $a build    "D:\Packaging\Contoso\Igor Pavlov\7-Zip\24.09\Project"
@@ -53,7 +53,8 @@ Project arguments default to the current folder.
 
 | Command | What it does |
 | --- | --- |
-| `company add <name> <folder>` / `list` / `use <name>` / `remove <name>` | Register, list, activate or forget a company. `remove` leaves the folder alone. |
+| `company add <name> <folder>` / `list` / `use <name>` / `remove <name>` | Register, list, activate or forget a company. `add` takes a folder that is a company already, and sets up a new one with `--create`. `remove` leaves the folder alone. |
+| `company find <folder> [--add]` | List the company folders in the folder a team keeps them in; `--add` registers them, each under the name in its own settings. |
 | `new [--from file] [--vendor --name --app-version --arch --lang --template]` | Create a package from an installer and/or typed values. |
 | `import <installer> [project]` | Read an installer into an existing project. Comments in `adtwrap.toml` are not kept. |
 | `inspect <installer>` | Show what adtwrap reads from an installer. |

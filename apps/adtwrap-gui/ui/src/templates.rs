@@ -435,6 +435,9 @@ pub fn tab(
         }
     };
     let legacy = move || company.with(|v| v.as_ref().is_some_and(|v| v.legacy_defaults));
+    // The folder's permissions decide whether templates can be changed here.
+    let writable = move || company.with(|v| v.as_ref().is_none_or(|v| v.writable));
+    let problem = move || company.with(|v| v.as_ref().and_then(|v| v.templates_problem.clone()));
     let move_defaults = move |_| {
         c.confirm_final(
             "Move the company's defaults into a template",
@@ -451,8 +454,9 @@ pub fn tab(
                 None => view! { <p class="note">"Add a company first: its templates live in its folder."</p> }.into_any(),
             }}</section>
         }>
+            {crate::settings::read_only_note(company)}
             <p class="hint gap-below-12">"A template is a company standard for packages: PSADT settings, config.psd1 values, standard steps and branding. A package takes its settings when the template is chosen in General, and keeps them; changing a template later leaves existing packages alone. Templates live in "<span class="mono">".adtwrap\\templates"</span>", one folder each. Testing is not part of a template."</p>
-            <Show when=legacy>
+            <Show when=move || legacy() && writable()>
                 <section class="group callout">
                     <p class="gap-below">"company.toml still has package defaults, config.psd1 defaults or branding from before templates. They keep working until they are moved."</p>
                     <button class="btn" type="button" on:click=move_defaults>"Move them into a template…"</button>
@@ -461,9 +465,11 @@ pub fn tab(
             <div class="tpl-layout">
                 <aside class="tpl-list">
                     <ul><For each=list key=|t| (t.name.clone(), t.is_default, t.description.clone()) children=row /></ul>
-                    <Show when=move || list().is_empty()>
-                        <p class="note">"No templates yet."</p>
-                    </Show>
+                    {move || match problem() {
+                        Some(p) => view! { <p class="err-text" role="alert">{format!("The templates cannot be read: {p}")}</p> }.into_any(),
+                        None => list().is_empty().then(|| view! { <p class="note">"No templates yet."</p> }).into_any(),
+                    }}
+                    <fieldset class="lock" prop:disabled=move || !writable()>
                     <div class="tpl-new">
                         <input type="text" placeholder="New template name" aria-label="New template name"
                             prop:value=new_name on:input=move |ev| new_name.set(event_target_value(&ev))
@@ -478,10 +484,12 @@ pub fn tab(
                                 on:click=from_package>"+ From the open package"</button>
                         </div>
                     </div>
+                    </fieldset>
                 </aside>
-                <div class="tpl-edit">
+                // Another template can still be looked at; nothing in it can be changed.
+                <div class="tpl-edit"><fieldset class="lock" prop:disabled=move || !writable()>
                     {move || open_name.get().map(|n| editor(tp, n))}
-                </div>
+                </fieldset></div>
             </div>
         </Show>
     }
@@ -1132,12 +1140,16 @@ pub fn template_box() -> impl IntoView {
         .open
         .with_untracked(|o| o.as_ref().map(|o| o.company.clone()));
     let list = RwSignal::new(Vec::<crate::dto::TemplateEntry>::new());
+    let problem = RwSignal::new(None::<String>);
+    let writable = RwSignal::new(true);
     let company1 = company.clone();
     let load_list = move || {
         let Some(name) = company1.clone() else { return };
         spawn_local(async move {
             if let Ok(v) = api::call::<CompanyView>("company_get", json!({ "name": name })).await {
-                list.set(v.template_info);
+                list.try_set(v.template_info);
+                problem.try_set(v.templates_problem);
+                writable.try_set(v.writable);
             }
         });
     };
@@ -1215,13 +1227,15 @@ pub fn template_box() -> impl IntoView {
                 <button class="btn small" type="button" title="Take the template's settings again, as it is now"
                     prop:disabled=move || c.read_only() || current().is_none_or(|n| n == BUILTIN)
                     on:click=move |_| if let Some(n) = current() { choose2(n) }>"Apply again"</button>
-                <button class="btn small" type="button" prop:disabled=move || c.read_only()
+                <button class="btn small" type="button" prop:disabled=move || c.read_only() || !writable.get()
+                    title=move || (!writable.get()).then_some("The company's templates are read-only for you: its folder does not let you write in .adtwrap")
                     on:click=move |_| save_as.set(Some(String::new()))>"Save as template…"</button>
                 <button class="btn small ghost" type="button" on:click=move |_| {
                     c.view.set(View::Settings);
                     c.settings_tab.set(crate::settings::Tab::Templates);
                 }>"Edit templates"</button>
             </div>
+            {move || problem.get().map(|p| view! { <p class="err-text gap-above" role="alert">{format!("The templates cannot be read: {p}")}</p> })}
             <p class="hint" style="margin:6px 0 0">{move || description().unwrap_or_else(||
                 "The template's settings are copied into the package when it is chosen; its branding and files are used at build.".into())}</p>
             {move || saving.get().then(|| view! {

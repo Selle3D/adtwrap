@@ -198,7 +198,13 @@ pub enum Modal {
         project_dir: String,
         from: String,
     },
-    AddCompany,
+    /// Sets up a new company in a folder.
+    CreateCompany,
+    /// Finds the company folders in a shared folder, to add them; `folder` is looked in
+    /// at once.
+    FindCompanies {
+        folder: Option<String>,
+    },
     Doc(String),
     /// A question before a change of many things; the action waits in `Ctx::confirm_action`.
     /// `undoable`: Undo takes the change back, and the dialog says so.
@@ -338,6 +344,8 @@ pub struct Ctx {
     pub view: RwSignal<View>,
     pub index: RwSignal<Option<IndexView>>,
     pub index_loading: RwSignal<bool>,
+    /// Why the company's packages could not be read (its folder is not reachable).
+    pub index_error: RwSignal<Option<String>>,
     pub selected: RwSignal<Option<(String, String, String)>>,
     pub open: RwSignal<Option<OpenView>>,
     pub project: RwSignal<Option<Project>>,
@@ -452,6 +460,7 @@ impl Ctx {
             view: RwSignal::new(View::Start),
             index: RwSignal::new(None),
             index_loading: RwSignal::new(false),
+            index_error: RwSignal::new(None),
             selected: RwSignal::new(None),
             open: RwSignal::new(None),
             project: RwSignal::new(None),
@@ -1154,6 +1163,33 @@ impl Ctx {
         });
     }
 
+    /// Companies were added (found in a folder, or created) and `s` is the settings with
+    /// them: the window takes them over, and when no company was in use yet, the first of
+    /// `names` is.
+    pub fn companies_added(self, s: Settings, names: Vec<String>) {
+        let before = self
+            .info
+            .with_untracked(|i| i.as_ref().and_then(|i| i.settings.active_company.clone()));
+        let after = s.active_company.clone();
+        self.set_settings(s);
+        match (&after, names.first()) {
+            (None, Some(first)) => self.use_company(first.clone(), true),
+            // The first company added became the one in use: its packages are read.
+            (Some(_), _) if after != before => {
+                self.view.set(View::Start);
+                self.selected.set(None);
+                self.index.set(None);
+                self.load_index(false);
+            }
+            _ => {}
+        }
+        if let [one] = names.as_slice() {
+            self.note(format!("Added the company {one}"));
+        } else if !names.is_empty() {
+            self.note(format!("Added the companies {}", names.join(", ")));
+        }
+    }
+
     /// Makes `name` the active company: the open package is saved and closed first.
     /// `to_start`: the window goes to the company's packages as well.
     pub fn use_company(self, name: String, to_start: bool) {
@@ -1189,10 +1225,12 @@ impl Ctx {
     /// Shows the index first, then checks it against the folders.
     pub fn load_index(self, rescan: bool) {
         self.index_loading.set(true);
+        self.index_error.set(None);
         spawn_local(async move {
             match api::call::<IndexView>("index", json!({ "rescan": rescan })).await {
                 Ok(i) => {
                     let cached = i.cached;
+                    self.index_error.set(None);
                     self.index.set(Some(i));
                     if cached
                         && let Ok(fresh) =
@@ -1202,8 +1240,10 @@ impl Ctx {
                     }
                 }
                 Err(e) => {
+                    // Said in the package tree, with Try again: the folder may be on a
+                    // share that is away for a moment.
                     self.index.set(None);
-                    self.say(e);
+                    self.index_error.set(Some(e));
                 }
             }
             self.index_loading.set(false);
@@ -1711,7 +1751,7 @@ impl Ctx {
                 vendor: None,
             });
         } else {
-            self.say("Add a company under Settings first");
+            self.say("Find or create a company first: Settings › Company");
         }
     }
 

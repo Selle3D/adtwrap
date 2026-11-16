@@ -9,7 +9,7 @@ use leptos::task::spawn_local;
 use serde_json::{Value, json};
 
 use crate::api;
-use crate::dto::{CompanyView, Settings};
+use crate::dto::{CompanyView, FoundCompany, Settings};
 use crate::state::{Ctx, Modal, ctx};
 use crate::steps::{TEST_CHECKS, TEST_SEQUENCES};
 
@@ -73,6 +73,12 @@ struct Co {
 impl Co {
     fn loaded(&self) -> bool {
         self.view.with(Option::is_some)
+    }
+
+    /// Whether this packager may change the company's settings and templates; the folder's
+    /// permissions decide. True until the company is read.
+    fn writable(&self) -> bool {
+        self.view.with(|v| v.as_ref().is_none_or(|v| v.writable))
     }
 
     /// The value at `path` (`branding.icon`) in company.toml, tracked.
@@ -391,7 +397,7 @@ fn companies() -> impl IntoView {
             .unwrap_or_default();
         c.confirm_final(
             format!("Remove {name}"),
-            format!("adtwrap forgets the company. Its folder {root} and the packages in it are left as they are; Add company with the same folder brings it back.{running}"),
+            format!("adtwrap forgets the company. Its folder {root} and the packages in it are left as they are; Find companies in a folder brings it back.{running}"),
             "Remove",
             move || remove_now(name.clone()),
         );
@@ -422,12 +428,89 @@ fn companies() -> impl IntoView {
     view! {
         <section class="group">
             <h3>"Companies"</h3>
+            {pending_line()}
             <div class="tablewrap"><table class="list">
                 <thead><tr><th>"Name"</th><th>"Root folder"</th><th></th></tr></thead>
                 <tbody>{rows}</tbody>
             </table></div>
-            <div class="row-actions"><button class="btn" type="button" on:click=move |_| c.modal.set(Modal::AddCompany)>"+ Company…"</button></div>
+            <div class="row-actions">
+                <button class="btn" type="button" on:click=move |_| c.modal.set(Modal::FindCompanies { folder: None })>"Find companies in a folder…"</button>
+                <button class="btn" type="button" on:click=move |_| c.modal.set(Modal::CreateCompany)>"Create a new company…"</button>
+            </div>
         </section>
+    }
+}
+
+/// "2 new companies in \\server\Packaging": companies colleagues set up in the folders this
+/// packager found companies in, not added here yet. Read when the tab opens and when the
+/// company list changes.
+fn pending_line() -> impl IntoView {
+    let c = ctx();
+    let pending = RwSignal::new(Vec::<FoundCompany>::new());
+    let known = Memo::new(move |_| {
+        c.info.with(|i| {
+            i.as_ref()
+                .map(|i| {
+                    i.settings
+                        .companies
+                        .iter()
+                        .map(|c| c.root.clone())
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default()
+        })
+    });
+    let reads = StoredValue::new(0u32);
+    Effect::new(move |_| {
+        // Read, not only tracked, so the list is worked out again when it changes.
+        known.with(|_| ());
+        let n = reads.get_value() + 1;
+        reads.set_value(n);
+        spawn_local(async move {
+            let r = api::call::<Vec<FoundCompany>>("companies_pending", api::None {}).await;
+            // An older answer is dropped.
+            if reads.try_get_value() == Some(n) {
+                pending.try_set(r.unwrap_or_default());
+            }
+        });
+    });
+    // By the folder they are in: one line for each.
+    let lines = move || {
+        let roots = settings(c).company_roots;
+        pending.with(|list| {
+            roots
+                .into_iter()
+                .filter_map(|root| {
+                    let lower = root.trim_end_matches('\\').to_lowercase();
+                    let n = list
+                        .iter()
+                        .filter(|f| {
+                            let f = f.root_text.to_lowercase();
+                            f == lower || f.starts_with(&format!("{lower}\\"))
+                        })
+                        .count();
+                    (n > 0).then_some((root, n))
+                })
+                .collect::<Vec<_>>()
+        })
+    };
+    move || {
+        lines()
+            .into_iter()
+            .map(|(root, n)| {
+                let text = match n {
+                    1 => format!("1 new company in {root}"),
+                    n => format!("{n} new companies in {root}"),
+                };
+                view! {
+                    <p class="note gap-below inline-row">
+                        <span>{text}</span>
+                        <button class="btn small" type="button"
+                            on:click=move |_| c.modal.set(Modal::FindCompanies { folder: Some(root.clone()) })>"Show"</button>
+                    </p>
+                }
+            })
+            .collect_view()
     }
 }
 
@@ -516,13 +599,29 @@ fn is_domain(s: &str) -> bool {
         })
 }
 
+/// The one line a company tab shows when the company's folder does not let this packager
+/// change it.
+pub(crate) fn read_only_note(view: RwSignal<Option<CompanyView>>) -> impl IntoView {
+    move || {
+        view.with(|v| {
+            v.as_ref().filter(|v| !v.writable).map(|v| {
+                let text = format!(
+                    "You do not have write access to {}\\.adtwrap, so the company's settings and templates are read-only here.",
+                    v.root
+                );
+                view! { <p class="warn-text gap-below-12" role="note">{text}</p> }
+            })
+        })
+    }
+}
+
 /// What the company tabs show without a company: why, or the error loading it.
 fn no_company(co: Co) -> impl IntoView {
     view! {
         <section class="group">
             {move || match co.error.get() {
                 Some(e) => view! { <p class="err-text">{e}</p> }.into_any(),
-                None => view! { <p class="note">"Add a company first: its settings live in its folder."</p> }.into_any(),
+                None => view! { <p class="note">"Find or create a company first: its settings live in its folder."</p> }.into_any(),
             }}
         </section>
     }
@@ -538,9 +637,10 @@ fn company_tab(co: Co) -> impl IntoView {
     view! {
         {companies()}
         <Show when=move || co.loaded() fallback=move || no_company(co)>
+            {read_only_note(co.view)}
             <p class="hint gap-below-12">"The active company's settings, saved in "<span class="mono">{saved_in}</span>
                 " as each field is left. Passwords and tokens are never stored there. CompanyName, branding, the Active Setup prefix and what new packages start with are part of a template: see Templates."</p>
-            {ignore_list(co)}
+            <fieldset class="lock" prop:disabled=move || !co.writable()>{ignore_list(co)}</fieldset>
         </Show>
     }
 }
@@ -945,12 +1045,15 @@ fn publishing_tab(co: Co) -> impl IntoView {
             </div>
             <p class="hint gap-above">"The PSADT package and the detection script are built either way. Workspace ONE adds a zip and a detection script to upload in the UEM console; adtwrap does not connect to Workspace ONE. With all three off, the Publish step is hidden."</p>
         </section>
+        {read_only_note(co.view)}
         <section class="group" data-feature="intune"><h3>"Intune"</h3><div class="grid">
             <Show when=move || co.loaded()>
-                {company_text_checked(co, "intune.tenant_id", "Tenant ID", true, "The directory ID, or a domain of the tenant.", check_tenant)}
-                {company_text_checked(co, "intune.client_id", "App registration (client ID)", true, "", check_client)}
+                <fieldset class="lock" prop:disabled=move || !co.writable()>
+                    {company_text_checked(co, "intune.tenant_id", "Tenant ID", true, "The directory ID, or a domain of the tenant.", check_tenant)}
+                    {company_text_checked(co, "intune.client_id", "App registration (client ID)", true, "", check_client)}
+                </fieldset>
                 {app_registration(c)}
-                <div class="field">
+                <fieldset class="lock" prop:disabled=move || !co.writable()><div class="field">
                     <label class="toggle"><input type="checkbox" aria-label="Remember the Intune sign-in"
                         prop:checked=move || co.value("intune.remember_sign_in").and_then(|v| v.as_bool()).unwrap_or(true)
                         on:change=move |ev| {
@@ -959,13 +1062,13 @@ fn publishing_tab(co: Co) -> impl IntoView {
                             co.save_at("intune.remember_sign_in", patch_at("intune.remember_sign_in", if on { Value::Null } else { Value::Bool(false) }));
                         } />
                         <span>"Remember the Intune sign-in"<small>"Kept in Windows Credential Manager for each packager on this computer. Off keeps it in memory only: everyone signs in again each time adtwrap starts, and a sign-in remembered earlier is removed."</small></span></label>
-                </div>
+                </div></fieldset>
             </Show>
         </div>
         <Show when=move || co.loaded()>{move || intune_sign_in(co)}</Show>
         </section>
         <Show when=move || co.loaded() fallback=move || no_company(co)>
-            <section class="group" data-feature="sccm"><h3>"Configuration Manager"</h3><div class="grid">
+            <section class="group" data-feature="sccm"><h3>"Configuration Manager"</h3><fieldset class="lock" prop:disabled=move || !co.writable()><div class="grid">
                 {company_text(co, "sccm.site_server", "Site server", true, "")}
                 {company_text(co, "sccm.site_code", "Site code", true, "")}
                 {company_text(co, "sccm.content_share", "Content source share", true, "")}
@@ -981,8 +1084,8 @@ fn publishing_tab(co: Co) -> impl IntoView {
                         } />
                     {move || co.error("sccm.dp_groups").map(|e| view! { <span class="field-error" role="alert">{e}</span> })}
                     <span class="inherit">"Comma separated."</span></div>
-            </div></section>
-            <section class="group"><h3>"Code signing"</h3><div class="grid">
+            </div></fieldset></section>
+            <section class="group"><h3>"Code signing"</h3><fieldset class="lock" prop:disabled=move || !co.writable()><div class="grid">
                 <div class="field"><label for="signing-method">"Method"</label>
                     <select id="signing-method" prop:value=method
                         on:change=move |ev| co.save_at("signing.method", json!({ "signing": { "method": event_target_value(&ev) } }))>
@@ -1012,7 +1115,7 @@ fn publishing_tab(co: Co) -> impl IntoView {
                 <Show when=move || method() == "trusted-signing">
                     {company_text(co, "signing.trusted_signing_account", "Trusted Signing account", true, "")}
                 </Show>
-            </div></section>
+            </div></fieldset></section>
             <Show when=move || method() == "pfx">
                 {move || pfx_password(company_name(), co)}
             </Show>

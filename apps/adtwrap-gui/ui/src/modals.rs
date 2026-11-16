@@ -18,7 +18,8 @@ pub fn Modals() -> impl IntoView {
         Modal::None => ().into_any(),
         Modal::NewPackage { installer, vendor } => new_package(installer, vendor).into_any(),
         Modal::NewVersion { project_dir, from } => new_version(project_dir, from).into_any(),
-        Modal::AddCompany => add_company().into_any(),
+        Modal::CreateCompany => create_company().into_any(),
+        Modal::FindCompanies { folder } => find_companies(folder).into_any(),
         Modal::Doc(path) => doc(path).into_any(),
         Modal::Confirm {
             title,
@@ -241,6 +242,7 @@ fn new_package(initial: Option<String>, start_vendor: Option<String>) -> impl In
     let arch = RwSignal::new(Arch::X64);
     let template = RwSignal::new(String::new());
     let templates = RwSignal::new(Vec::<String>::new());
+    let templates_problem = RwSignal::new(None::<String>);
     let default_template = RwSignal::new(None::<String>);
     // Install for: the installer's guess, else the company's default, else the packager's,
     // else the computer.
@@ -277,6 +279,7 @@ fn new_package(initial: Option<String>, start_vendor: Option<String>) -> impl In
                     install_for.set(who);
                 }
                 templates.set(v.templates);
+                templates_problem.set(v.templates_problem);
             }
         });
     }
@@ -600,7 +603,10 @@ fn new_package(initial: Option<String>, start_vendor: Option<String>) -> impl In
                         <option value="" selected=true>{move || format!("{} (company default)", default_template.get().unwrap_or_else(|| "builtin".into()))}</option>
                         <option value="builtin">"builtin"</option>
                         {move || templates.get().into_iter().map(|t| { let v = t.clone(); view! { <option value=v>{t}</option> } }).collect_view()}
-                    </select></div>
+                    </select>
+                    // The company's templates could not be listed (its share is away).
+                    {move || templates_problem.get().map(|p| view! { <span class="field-error" role="alert">{format!("The templates cannot be read: {p}")}</span> })}
+                </div>
                 <div class="field wide"><label>"Install for"</label>
                     <select aria-label="Install for" class:from=move || for_note.get().is_some()
                         on:change=move |ev| install_for.set(event_target_value(&ev))>
@@ -731,7 +737,7 @@ fn new_version(project_dir: String, from: String) -> impl IntoView {
     dialog("New version".into(), false, body, footer)
 }
 
-fn add_company() -> impl IntoView {
+fn create_company() -> impl IntoView {
     let c = ctx();
     let error = RwSignal::new(None::<String>);
     let busy = RwSignal::new(false);
@@ -743,44 +749,251 @@ fn add_company() -> impl IntoView {
             }
         });
     };
-    let add = move |_| {
+    let create = move |_| {
         busy.set(true);
+        error.set(None);
+        let name = n.get_untracked().trim().to_string();
         spawn_local(async move {
             match api::call::<Settings>(
-                "company_add",
-                json!({ "name": n.get_untracked(), "root": root.get_untracked() }),
+                "company_create",
+                json!({ "name": name.clone(), "root": root.get_untracked() }),
             )
             .await
             {
                 Ok(s) => {
-                    c.set_settings(s);
                     c.modal.set(Modal::None);
-                    c.load_index(false);
+                    c.companies_added(s, vec![name]);
                 }
-                Err(e) => error.set(Some(e)),
+                Err(e) => {
+                    error.try_set(Some(e));
+                }
             }
-            busy.set(false);
+            busy.try_set(false);
         });
     };
     let body = view! {
-        <p class="hint gap-below-12">"A company is a folder. adtwrap keeps its settings in "<span class="mono">".adtwrap\\company.toml"</span>" inside it, so they travel with the folder, and creates the folder if it does not exist."</p>
+        <p class="hint gap-below-12">"Sets up a new company folder: adtwrap keeps the company's settings and templates in "<span class="mono">".adtwrap"</span>" inside it, so they travel with the folder, and creates the folder if it does not exist. To work with a company a colleague set up, use Find companies in a folder."</p>
         <div class="grid">
             {input("Name", n, None)}
-            <div class="field wide"><label>"Root folder"</label>
+            <div class="field wide"><label for="create-company-root">"Folder"</label>
                 <div class="inline-row">
-                    <input type="text" class="mono" aria-label="Root folder" style="flex:1" placeholder="\\\\server\\Packaging\\Contoso"
+                    <input type="text" id="create-company-root" class="mono grow" placeholder="\\\\server\\Packaging\\Contoso"
                         prop:value=root on:input=move |ev| root.set(event_target_value(&ev)) />
                     <button class="btn" type="button" on:click=browse>"Browse…"</button>
                 </div></div>
         </div>
-        {move || error.get().map(|e| view! { <p class="err-text">{e}</p> })}
+        {move || error.get().map(|e| view! { <p class="err-text gap-above" role="alert">{e}</p> })}
     };
     let footer = view! {
         <span class="hint"></span>
         <button class="btn" type="button" on:click=|_| close()>"Cancel"</button>
-        <button class="btn primary" type="button" prop:disabled=move || busy.get() on:click=add>"Add company"</button>
+        <button class="btn primary" type="button" prop:disabled=move || busy.get() on:click=create>
+            {move || if busy.get() { "Creating…" } else { "Create company" }}</button>
     };
-    dialog("Add company".into(), false, body, footer)
+    dialog("Create a new company".into(), false, body, footer)
+}
+
+/// The company folders in a shared folder, to add: the way a packager new to a team gets
+/// the companies to work with, each with its settings and templates.
+fn find_companies(start: Option<String>) -> impl IntoView {
+    let c = ctx();
+    // The folder last looked in, else the one asked for.
+    let first_root = c
+        .settings()
+        .and_then(|s| s.company_roots.first().cloned())
+        .unwrap_or_default();
+    let folder = RwSignal::new(start.clone().unwrap_or(first_root));
+    // What was found, and in which folder; None before the first look.
+    let found = RwSignal::new(None::<(String, Vec<FoundCompany>)>);
+    let ticked = RwSignal::new(Vec::<String>::new());
+    let error = RwSignal::new(None::<String>);
+    let finding = RwSignal::new(false);
+    let adding = RwSignal::new(false);
+    // A newer look makes the answer of an older one stale.
+    let looks = StoredValue::new(0u32);
+    let find = move || {
+        let root = folder.get_untracked().trim().to_string();
+        if root.is_empty() {
+            error.set(Some("Choose the folder the company folders are in".into()));
+            return;
+        }
+        let n = looks.get_value() + 1;
+        looks.set_value(n);
+        finding.set(true);
+        error.set(None);
+        spawn_local(async move {
+            let r = api::call::<Vec<FoundCompany>>(
+                "companies_discover",
+                json!({ "root": root.clone() }),
+            )
+            .await;
+            if looks.try_get_value() != Some(n) {
+                return;
+            }
+            match r {
+                Ok(list) => {
+                    // New ones are ticked; added ones and ones that cannot be read cannot be.
+                    ticked.try_set(
+                        list.iter()
+                            .filter(|f| f.added.is_none() && f.problem.is_none())
+                            .map(|f| f.root_text.clone())
+                            .collect(),
+                    );
+                    found.try_set(Some((root, list)));
+                }
+                Err(e) => {
+                    found.try_set(None);
+                    error.try_set(Some(format!("The folder cannot be read: {e}")));
+                }
+            }
+            finding.try_set(false);
+        });
+    };
+    if start.is_some() {
+        find();
+    }
+    let browse = move |_| {
+        spawn_local(async move {
+            if let Ok(Some(p)) = api::call::<Option<String>>("pick_folder", api::None {}).await {
+                folder.try_set(p);
+                find();
+            }
+        });
+    };
+    let add = move |_| {
+        let Some((from, list)) = found.get_untracked() else {
+            return;
+        };
+        let picked = ticked.get_untracked();
+        let roots: Vec<String> = list
+            .iter()
+            .filter(|f| picked.contains(&f.root_text))
+            .map(|f| f.root_text.clone())
+            .collect();
+        let names: Vec<String> = list
+            .iter()
+            .filter(|f| picked.contains(&f.root_text))
+            .map(|f| f.name.clone())
+            .collect();
+        if roots.is_empty() {
+            return;
+        }
+        adding.set(true);
+        error.set(None);
+        spawn_local(async move {
+            match api::call::<Settings>("companies_join", json!({ "roots": roots, "from": from }))
+                .await
+            {
+                Ok(s) => {
+                    c.modal.set(Modal::None);
+                    c.companies_added(s, names);
+                }
+                Err(e) => {
+                    error.try_set(Some(e));
+                }
+            }
+            adding.try_set(false);
+        });
+    };
+    let row = move |f: FoundCompany| {
+        let key = f.root_text.clone();
+        let (k1, k2) = (key.clone(), key.clone());
+        let can = f.added.is_none() && f.problem.is_none();
+        let state = match (&f.added, &f.problem) {
+            (Some(as_name), _) if *as_name == f.name => {
+                view! { <span class="badge">"added"</span> }.into_any()
+            }
+            (Some(as_name), _) => {
+                view! { <span class="badge">{format!("added as {as_name}")}</span> }.into_any()
+            }
+            (None, Some(_)) => view! { <span class="badge err">"cannot be read"</span> }.into_any(),
+            (None, None) => ().into_any(),
+        };
+        let read_only = (can && !f.writable).then(|| {
+            let tip = format!(
+                "You do not have write access to {}\\.adtwrap: its settings and templates are read-only for you. Packages work as usual.",
+                f.root_text
+            );
+            view! { <span class="badge warn" title=tip.clone() aria-label=tip>"read-only"</span> }
+        });
+        let templates = match f.templates {
+            1 => "1 template".to_string(),
+            n => format!("{n} templates"),
+        };
+        view! {
+            <li class="found" class:off=!can>
+                <label class="toggle">
+                    <input type="checkbox" prop:disabled=!can
+                        prop:checked=move || ticked.with(|t| t.contains(&k1))
+                        on:change=move |ev| {
+                            let on = event_target_checked(&ev);
+                            let k = k2.clone();
+                            ticked.update(|t| {
+                                t.retain(|x| *x != k);
+                                if on {
+                                    t.push(k);
+                                }
+                            });
+                        } />
+                    <span><b>{f.name.clone()}</b>" "{state}{read_only}
+                        <small class="mono">{f.root_text.clone()}</small>
+                        {can.then(|| view! { <small>{templates}</small> })}
+                        {f.problem.clone().map(|p| view! { <small class="err-text">{p}</small> })}
+                    </span>
+                </label>
+            </li>
+        }
+    };
+    let results = move || {
+        found.get().map(|(root, list)| {
+            if list.is_empty() {
+                view! { <p class="note gap-above">{format!("No company folders in {root}; a company folder has a .adtwrap folder.")}</p> }.into_any()
+            } else {
+                view! { <ul class="found-list">{list.into_iter().map(row).collect_view()}</ul> }.into_any()
+            }
+        })
+    };
+    let count = move || {
+        found.with(|f| {
+            f.as_ref().map_or(0, |(_, list)| {
+                ticked.with(|t| list.iter().filter(|x| t.contains(&x.root_text)).count())
+            })
+        })
+    };
+    let body = view! {
+        <p class="hint gap-below-12">"A team keeps its companies in one shared folder, such as \\\\server\\Packaging. Each company folder brings its settings and templates along; tick the ones to work with."</p>
+        <div class="field wide"><label for="find-companies-folder">"Folder"</label>
+            <div class="inline-row">
+                <input type="text" id="find-companies-folder" class="mono grow" placeholder="\\\\server\\Packaging"
+                    prop:value=folder on:input=move |ev| folder.set(event_target_value(&ev))
+                    on:keydown=move |ev| {
+                        // Enter looks in the folder; it does not add yet.
+                        if ev.key() == "Enter" {
+                            ev.prevent_default();
+                            ev.stop_propagation();
+                            find();
+                        }
+                    } />
+                <button class="btn" type="button" on:click=browse>"Browse…"</button>
+                <button class="btn" type="button" prop:disabled=finding on:click=move |_| find()>
+                    {move || if finding.get() { "Finding…" } else { "Find" }}</button>
+            </div>
+        </div>
+        {results}
+        {move || error.get().map(|e| view! { <p class="err-text gap-above" role="alert">{e}</p> })}
+    };
+    let footer = view! {
+        <span class="hint"></span>
+        <button class="btn" type="button" on:click=|_| close()>"Cancel"</button>
+        <button class="btn primary" type="button" prop:disabled=move || adding.get() || finding.get() || count() == 0 on:click=add>
+            {move || match (adding.get(), count()) {
+                (true, _) => "Adding…".to_string(),
+                (false, 0) => "Add companies".to_string(),
+                (false, 1) => "Add 1 company".to_string(),
+                (false, n) => format!("Add {n} companies"),
+            }}</button>
+    };
+    dialog("Find companies in a folder".into(), true, body, footer)
 }
 
 fn doc(path: String) -> impl IntoView {
