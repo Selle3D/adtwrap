@@ -417,7 +417,7 @@ fn new_package(initial: Option<String>, start_vendor: Option<String>) -> impl In
                         c.say(p.notes.join(" "));
                     }
                     c.log(format!("Created {} {} {}", p.vendor, p.app, p.version));
-                    c.load_index(true);
+                    c.check_index();
                     c.selected
                         .set(Some((p.vendor.clone(), p.app.clone(), p.version.clone())));
                     c.open_package_then(p.project_dir, "normal", None, move |c| {
@@ -459,7 +459,7 @@ fn new_package(initial: Option<String>, start_vendor: Option<String>) -> impl In
                         from.app,
                         notes.join("; ")
                     ));
-                    c.load_index(true);
+                    c.check_index();
                     c.open_package(dir, "normal");
                 }
                 Err(e) => error.set(Some(e)),
@@ -709,7 +709,7 @@ fn new_version(project_dir: String, from: String) -> impl IntoView {
                 Ok((next, notes)) => {
                     c.modal.set(Modal::None);
                     c.say(notes.join("; "));
-                    c.load_index(true);
+                    c.check_index();
                     c.open_package(next, "normal");
                 }
                 Err(e) => error.set(Some(e)),

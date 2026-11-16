@@ -61,7 +61,8 @@ details.more > summary .inherit { font-weight: 400; }
 /* Phase 5: Ready to publish, Intune values, running times. */
 .elapsed, .titlebar .btn, .status .linkbtn { font-variant-numeric: tabular-nums; }
 .ready { list-style: none; margin: 0 0 4px; padding: 0; display: grid; gap: 2px; font-size: 13px; }
-.ready li { display: grid; grid-template-columns: 18px 1fr auto; gap: 8px; align-items: baseline; padding: 4px 6px; border-radius: var(--r); }
+/* Its own rows only: the warnings listed under a row are a list too. */
+.ready > li { display: grid; grid-template-columns: 18px 1fr auto; gap: 8px; align-items: baseline; padding: 4px 6px; border-radius: var(--r); }
 .ready .mark { font-weight: 700; text-align: center; }
 .ready li.done .mark { color: var(--ok); }
 .ready li.open .mark { color: var(--faint); }
@@ -132,7 +133,14 @@ fieldset.lock { display: contents; border: 0; margin: 0; padding: 0; min-width: 
 /* The template's line stays in sight while its long form is scrolled. */
 .tpl-edit > .conflict-line { padding: 6px 0; position: sticky; top: 0; z-index: 2; background: var(--bg); }
 .conflict-line .btn { color: var(--fg); }
+/* A colleague changed the company field being edited: in sight wherever the field is. */
+.settings .co-newer { position: sticky; top: -22px; z-index: 2; padding: 6px 0; margin: 0 0 10px; background: var(--bg); }
 .field-note { font-size: 12px; }
+/* A deployment tool: the packager's switch, and under it the company's choice for everyone. */
+.tool-choice { display: grid; gap: 8px; align-content: start; }
+.tool-choice .company-choice { margin-left: 42px; }
+.tool-choice .company-choice select { max-width: 220px; }
+.field > label .badge { margin-left: 4px; }
 .script-head { margin: 16px 0 6px; display: flex; gap: 8px; align-items: baseline; }
 .script-head .save-state { font-weight: 400; }
 

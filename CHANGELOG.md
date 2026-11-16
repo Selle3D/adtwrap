@@ -22,6 +22,20 @@ All notable changes to adtwrap are listed here. The format follows
   (`[intune] remember_sign_in = false`) to keep it in memory only, so packagers sign in each
   time adtwrap starts.
 - The Intune admin center values list the minimum operating system (Windows 10 1607).
+- Working as a team: a packager new to a team chooses "Find companies in a folder…" (or
+  `adtwrap company find <folder> --add`), points at the folder the companies live in and ticks
+  the ones to work with. Joining creates nothing and gives everyone the same name for the
+  company; setting up a new company is a choice of its own, and `adtwrap company add` needs
+  `--create` for a folder that is not a company yet. Settings says when a colleague has set
+  up another company in the folder.
+- A company's settings and templates are read-only for a packager without write access to its
+  `.adtwrap` folder, with the reason shown, and a company folder or templates folder that
+  cannot be reached is said rather than shown as empty.
+- A company can decide for everyone which deployment tools are used and which
+  PSAppDeployToolkit version its packages are built with (`[features]` and `psadt_version` in
+  `company.toml`, set in Settings); what it leaves open stays each packager's choice.
+- The window brings the package tree, who has a package open, templates and company settings
+  up to date when it gets focus.
 
 ### Changed
 
@@ -32,6 +46,19 @@ All notable changes to adtwrap are listed here. The format follows
 - Disabled buttons look disabled.
 - The HTTP client (system proxy, Windows certificate store) is its own crate, `adtwrap-net`,
   used for the toolkit download and Intune.
+- Files that packagers share are written whole or not at all, and changes to a company's
+  settings, templates, ignore list and index are made one packager at a time from what is in
+  the folder at that moment. A template or template script someone else saved since it was
+  opened is not written over, and saving the ignore list keeps what colleagues changed.
+- Of two packagers who make the same package or version at the same moment, one gets it and
+  the other is told it exists.
+- The package tree is read from the index and checked against the folders by listing them;
+  every package is read again only with Rescan. On a share with a thousand versions that is
+  the difference between a moment and half a minute at every start. Tests, builds and
+  publications keep the index current.
+- A test or sandbox step that took long does not record its result into a package a colleague
+  took over meanwhile, and the command-line session step, Intune publish and
+  `cleanup --apply` hold the package's lock.
 
 ## [0.4.0] - 2026-11-09
 

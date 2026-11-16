@@ -57,6 +57,60 @@ pub fn App() -> impl IntoView {
     api::listen::<LockLost>("lock-lost", move |l| c.lock_lost(l.project_dir, l.held_by));
     // Closing the window: what is still waiting is saved first, then the window closes.
     api::listen::<()>("close-requested", move |()| c.quit());
+    // Back in the window: what colleagues changed meanwhile is read again. The window's
+    // own focus event and the page's both say so; `window_focused` takes one of them.
+    api::listen::<serde_json::Value>("tauri://focus", move |_| c.window_focused());
+    let _ = window_event_listener(leptos::ev::focus, move |_| c.window_focused());
+    let _ = window_event_listener(leptos::ev::visibilitychange, move |_| {
+        let visible = document().visibility_state() == web_sys::VisibilityState::Visible;
+        if visible {
+            c.window_focused();
+        }
+    });
+    // The active company's settings, read again when another company becomes active.
+    let active = Memo::new(move |_| {
+        c.info
+            .with(|i| i.as_ref().and_then(|i| i.settings.active_company.clone()))
+    });
+    Effect::new(move |_| {
+        let name = active.get();
+        let same = c
+            .company
+            .with_untracked(|v| v.as_ref().map(|v| &v.name) == name.as_ref());
+        if !same {
+            c.company.set(None);
+            c.company_error.set(None);
+            c.company_field_errors.set(Vec::new());
+            c.company_newer.set(false);
+        }
+        c.load_company(false);
+    });
+    // What the company decides for everyone changes what a build writes: the preview, the
+    // release read for Publish and the toolkit's catalog follow.
+    let choices = Memo::new(move |_| (c.features(), c.psadt_version()));
+    Effect::new(move |was: Option<(crate::dto::Features, String)>| {
+        let now = choices.get();
+        if let Some(was) = was
+            && was != now
+        {
+            if was.1 != now.1 {
+                leptos::task::spawn_local(async move {
+                    if let Ok(cat) =
+                        api::call::<adtwrap_types::Catalog>("catalog", api::None {}).await
+                    {
+                        c.catalog.set(Some(std::sync::Arc::new(cat)));
+                    }
+                });
+            }
+            if c.project_dir().is_some() {
+                c.load_release(false);
+                leptos::task::spawn_local(async move {
+                    c.refresh_preview(crate::state::Refresh::External).await
+                });
+            }
+        }
+        now
+    });
     // The package open and its step are noted, so the next start can open them again. A
     // package closed on purpose is not reopened.
     let open_dir = Memo::new(move |_| c.open.with(|o| o.as_ref().map(|o| o.project_dir.clone())));
@@ -368,10 +422,8 @@ fn StatusBar() -> impl IntoView {
         c.preview
             .with(|p| p.as_ref().map(|p| format!("PSADT {}", p.psadt_version)))
             .or_else(|| {
-                c.info.with(|i| {
-                    i.as_ref()
-                        .map(|i| format!("PSADT {}", i.settings.psadt.default_version))
-                })
+                let v = c.psadt_version();
+                (!v.is_empty()).then(|| format!("PSADT {v}"))
             })
     };
     let template = move || {

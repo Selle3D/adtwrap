@@ -9,13 +9,15 @@ use serde_json::json;
 use wasm_bindgen::JsCast;
 
 use crate::api;
-use crate::dto::{Entry, PackageView};
+use crate::dto::{Entry, IndexRead, PackageView};
 use crate::menu::{self, Item};
 use crate::state::{Ctx, Modal, Step, ctx, days_ago};
 use crate::widgets::app_icon;
 
 /// Rows rendered at most while searching, so a broad query stays quick.
 const MAX_ROWS: usize = 400;
+
+const RESCAN_TIP: &str = "Reads every package again; slow on a share with many packages. The list is otherwise kept up to date from the index, and checked against the folders when the window comes back.";
 
 /// Lower-cased vendor → (vendor, lower-cased app → (app, versions)).
 type Groups = BTreeMap<String, (String, BTreeMap<String, (String, Vec<Entry>)>)>;
@@ -139,18 +141,25 @@ fn Tree() -> impl IntoView {
     let index_note = move || {
         c.index.with(|i| {
             i.as_ref().map(|i| {
+                let shown = c.index_read.get();
                 if c.index_loading.get() {
-                    format!("Index loaded in {} ms · checking against disk…", i.ms)
+                    match (c.index_reading.get(), shown) {
+                        (IndexRead::Full, _) => "Reading every package again…".to_string(),
+                        (_, IndexRead::Index) => format!(
+                            "Index loaded in {} ms · checking the folders for packages added or removed…",
+                            i.ms
+                        ),
+                        _ => "Checking the folders for packages added or removed…".to_string(),
+                    }
                 } else {
-                    format!(
-                        "Read in {} ms{}",
-                        i.ms,
-                        if i.cached {
-                            " from the index"
-                        } else {
-                            " from the folders"
-                        }
-                    )
+                    match shown {
+                        IndexRead::Index => format!("Read from the index in {} ms", i.ms),
+                        IndexRead::Check => format!(
+                            "From the index, checked against the folders in {} ms",
+                            i.ms
+                        ),
+                        IndexRead::Full => format!("Read every package in {} ms", i.ms),
+                    }
                 }
             })
         })
@@ -310,7 +319,7 @@ fn Tree() -> impl IntoView {
                     <li class="empty" role="alert">
                         <p class="err-text gap-below">{e}</p>
                         <button class="btn small" type="button" prop:disabled=move || c.index_loading.get()
-                            on:click=move |_| c.load_index(true)>
+                            on:click=move |_| c.load_index(false)>
                             {move || if c.index_loading.get() { "Trying…" } else { "Try again" }}</button>
                     </li>
                 }
@@ -376,7 +385,9 @@ fn Tree() -> impl IntoView {
                     {chip(Filter::Mine, "Mine")}
                 </div>
                 <div class="tree-count"><span>{count}</span>
-                    <button type="button" class="btn ghost small" on:click=move |_| c.load_index(true)>"Rescan"</button></div>
+                    <button type="button" class="btn ghost small" title=RESCAN_TIP
+                        prop:disabled=move || c.index_loading.get() && c.index_reading.get() == IndexRead::Full
+                        on:click=move |_| c.load_index(true)>"Rescan"</button></div>
                 <div class="tree-index">{index_note}</div>
             </div>
             <ul role="tree" aria-label="Packages" node_ref=tree
@@ -733,23 +744,38 @@ pub(crate) fn natural(a: &str, b: &str) -> std::cmp::Ordering {
 fn Detail() -> impl IntoView {
     let c = ctx();
     let detail = RwSignal::new(None::<PackageView>);
-    Effect::new(move |_| {
-        if let Some(id) = c.selected.get() {
+    // Read when a version is picked, and again when the window comes back (its lock and
+    // state may have changed elsewhere).
+    let reads = StoredValue::new(0u64);
+    Effect::new(move |was: Option<Option<(String, String, String)>>| {
+        c.refreshed.track();
+        let selected = c.selected.get();
+        // Read again for the same version: a failure leaves what is shown.
+        let again = was.as_ref() == Some(&selected);
+        if let Some(id) = selected.clone() {
             let (vendor, app, version) = id.clone();
+            let n = reads.get_value() + 1;
+            reads.set_value(n);
             spawn_local(async move {
                 let r = api::call::<PackageView>(
                     "package",
                     json!({ "vendor": vendor, "app": app, "version": version }),
                 )
                 .await;
-                // Another version was picked meanwhile: its answer is the one to show.
-                if c.selected.try_get_untracked().flatten().as_ref() != Some(&id) {
+                // Another version was picked meanwhile, or read again: the newer answer
+                // is the one to show.
+                if c.selected.try_get_untracked().flatten().as_ref() != Some(&id)
+                    || reads.try_get_value() != Some(n)
+                {
                     return;
                 }
                 match r {
                     Ok(p) => {
-                        detail.try_set(Some(p));
+                        if detail.with_untracked(|d| d.as_ref() != Some(&p)) {
+                            detail.try_set(Some(p));
+                        }
                     }
+                    Err(_) if again => {}
                     Err(e) => {
                         detail.try_set(None);
                         c.fail(e);
@@ -759,6 +785,7 @@ fn Detail() -> impl IntoView {
         } else {
             detail.set(None);
         }
+        selected
     });
 
     move || {

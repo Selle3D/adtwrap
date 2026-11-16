@@ -95,6 +95,7 @@ pub fn build(
     env: &Env,
     log: Log<'_>,
 ) -> Result<BuildReport> {
+    let settings = &crate::effective(settings, company);
     let pd = ProjectDir::open(project_dir)?;
     let _lock = crate::hold(&pd.root, env)?;
     let project = &pd.project;

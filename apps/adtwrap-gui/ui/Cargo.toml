@@ -17,4 +17,4 @@ pulldown-cmark = { version = "0.13", default-features = false, features = ["html
 serde-wasm-bindgen = "0.6"
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
-web-sys = { version = "0.3", features = ["Clipboard", "console", "Document", "DomRect", "DomTokenList", "Element", "HtmlElement", "HtmlInputElement", "HtmlSelectElement", "KeyboardEvent", "MediaQueryList", "MouseEvent", "Navigator", "NodeList", "ScrollBehavior", "ScrollIntoViewOptions", "ScrollLogicalPosition", "ScrollToOptions", "Storage", "Window"] }
+web-sys = { version = "0.3", features = ["Clipboard", "console", "Document", "DomRect", "DomTokenList", "Element", "HtmlElement", "HtmlInputElement", "HtmlSelectElement", "KeyboardEvent", "MediaQueryList", "MouseEvent", "Navigator", "NodeList", "ScrollBehavior", "ScrollIntoViewOptions", "ScrollLogicalPosition", "ScrollToOptions", "Storage", "VisibilityState", "Window"] }

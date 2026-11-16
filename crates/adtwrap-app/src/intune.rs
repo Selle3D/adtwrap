@@ -324,6 +324,7 @@ pub fn publish(
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(Progress),
 ) -> Result<Outcome> {
+    let settings = &crate::effective(settings, company);
     if !settings.features.intune {
         return Err(Error::Other(
             "Intune is switched off in Settings → Publishing.".into(),

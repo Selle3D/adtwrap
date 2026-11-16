@@ -152,6 +152,7 @@ pub fn preview(
     project: &Project,
     env: &Env,
 ) -> Result<Preview> {
+    let settings = &company.map_or_else(|| settings.clone(), |c| crate::effective(settings, c));
     let version = settings.psadt.default_version.clone();
     let catalog = adtwrap_catalog::get_or_latest(&version);
     let files = ProjectDir::open(project_dir)

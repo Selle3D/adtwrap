@@ -760,7 +760,7 @@ fn company_cmd(cmd: CompanyCmd, settings: &mut Settings, dir: &Path) -> Result<(
             let mut company = Company::init(&name, &root)?;
             if new {
                 // The name the next packager to find the folder gets for it.
-                company.config.company_name = Some(name.clone());
+                company.config.name = Some(name.clone());
                 company.save()?;
             }
             settings.save(dir)?;

@@ -118,7 +118,7 @@ CHAPTERS = [
                 "marks": {
                     "Search": "Filters the tree by vendor, application or version as you type (Ctrl+O).",
                     "Filters": "Five chips that narrow the tree: <b>Not built</b>, <b>Test not passed</b>, <b>Has warnings</b>, <b>Changed 7 days</b> and <b>Mine</b> (packages you last changed). They combine.",
-                    "Count and Rescan": "How many apps and versions the tree shows. <b>Rescan</b> reads the folders again, e.g. after a colleague added a package.",
+                    "Count and Rescan": "How many apps and versions the tree shows. The tree is read from the index and brought up to date when the window gets focus; <b>Rescan</b> reads every package again, which takes a while on a share with many packages.",
                     "Package tree": "Vendor → application → version. The dot after a version shows whether it is built and whether that build is current.",
                     "Version details": "The selected version: status badges (built, revision, tested, published), its folder and what its Documentation, Project and Release folders contain. Documents open in the viewer.",
                     "Open package": "Opens the version for editing. <b>New version from this…</b> starts the next version; <b>Show in Explorer</b> opens its folder.",
@@ -175,13 +175,16 @@ CHAPTERS = [
                 ],
             },
             {
-                "heading": "Add company",
+                "heading": "Create a new company",
                 "shot": "r07_dialog_add_company",
-                "caption": "Add company: a name and its root folder.",
+                "caption": "Create a new company: a name and its root folder.",
                 "fields": [
-                    ("Name", "How the company is shown in the switcher."),
+                    ("Name", "How the company is shown in the switcher, for every packager who joins it."),
                     ("Root folder", "The folder that holds its packages; created if it does not exist. A shared "
                                     "folder lets a team work from the same packages and templates."),
+                    ("Find companies in a folder…", "For a company a colleague has set up: point at the folder the "
+                                    "team's companies live in and tick the ones to work with. Nothing is created, "
+                                    "and each company comes with its settings and templates."),
                 ],
             },
             {
@@ -520,7 +523,9 @@ CHAPTERS = [
                 "caption": "Settings → Company.",
                 "fields": [
                     ("Companies", "Every registered company with its root folder; <b>Remove</b> forgets one (its folder is left alone), "
-                                  "<b>+ Add company…</b> adds one."),
+                                  "<b>Find companies in a folder…</b> adds those a colleague has set up and "
+                                  "<b>Create a new company…</b> sets one up. Without write access to a company's "
+                                  ".adtwrap folder its settings and templates are read-only here."),
                     ("Footprint ignore list", "Patterns a test does not count as leftovers for any package of this company, "
                                               "e.g. registry:HKLM\\SOFTWARE\\Microsoft\\Windows Defender\\*. <b>+ Pattern</b> adds one."),
                 ],

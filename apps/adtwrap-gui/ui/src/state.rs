@@ -19,6 +19,13 @@ const HISTORY: usize = 100;
 /// word is undone as a whole.
 const TYPING_MS: f64 = 1500.0;
 
+/// Why a template script was not saved when a colleague saved it first.
+const CHANGED_ELSEWHERE: &str = "someone else saved it since it was read here. Reload in Settings › Templates shows their version.";
+
+/// The window reads again what colleagues may have changed at most this often when it gets
+/// the focus back (ms).
+const REFRESH_MS: f64 = 30_000.0;
+
 /// How long a changed line stays marked in the script pane; the CSS fade takes 2 s.
 const FLASH_MS: u64 = 2200;
 /// A change larger than this (in new lines) is not marked: it is no longer "the line
@@ -344,8 +351,32 @@ pub struct Ctx {
     pub view: RwSignal<View>,
     pub index: RwSignal<Option<IndexView>>,
     pub index_loading: RwSignal<bool>,
+    /// How the index on screen was read.
+    pub index_read: RwSignal<IndexRead>,
+    /// What reading is under way while `index_loading`.
+    pub index_reading: RwSignal<IndexRead>,
+    /// Bumped by each reading of the index; an answer to an older one is dropped.
+    index_gen: StoredValue<u64>,
     /// Why the company's packages could not be read (its folder is not reachable).
     pub index_error: RwSignal<Option<String>>,
+    /// The active company's settings and templates (`company_get`): what Settings shows,
+    /// and what the company has decided for everyone ([`Ctx::features`]).
+    pub company: RwSignal<Option<CompanyView>>,
+    /// Why the active company could not be read.
+    pub company_error: RwSignal<Option<String>>,
+    /// Why a company field was not saved, by its path (`intune.tenant_id`); the field keeps
+    /// what was typed, so a refresh leaves it alone.
+    pub company_field_errors: RwSignal<Vec<(String, String)>>,
+    /// A colleague changed a company field that is being edited here; the field kept what
+    /// it shows, and Settings offers Reload.
+    pub company_newer: RwSignal<bool>,
+    /// Bumped by each reading or save of the company; an older answer is dropped.
+    company_gen: StoredValue<u64>,
+    /// Bumped when the window comes back and reads again what colleagues may have changed;
+    /// the selected version's detail and the Settings lists follow it.
+    pub refreshed: RwSignal<u64>,
+    /// When the window last read again what colleagues may have changed (ms).
+    last_refresh: StoredValue<f64>,
     pub selected: RwSignal<Option<(String, String, String)>>,
     pub open: RwSignal<Option<OpenView>>,
     pub project: RwSignal<Option<Project>>,
@@ -468,7 +499,18 @@ impl Ctx {
             view: RwSignal::new(View::Start),
             index: RwSignal::new(None),
             index_loading: RwSignal::new(false),
+            index_read: RwSignal::new(IndexRead::Index),
+            index_reading: RwSignal::new(IndexRead::Index),
+            index_gen: StoredValue::new(0),
             index_error: RwSignal::new(None),
+            company: RwSignal::new(None),
+            company_error: RwSignal::new(None),
+            company_field_errors: RwSignal::new(Vec::new()),
+            company_newer: RwSignal::new(false),
+            company_gen: StoredValue::new(0),
+            refreshed: RwSignal::new(0),
+            // The window starts by reading everything; the first focus is not a return.
+            last_refresh: StoredValue::new(js_sys::Date::now()),
             selected: RwSignal::new(None),
             open: RwSignal::new(None),
             project: RwSignal::new(None),
@@ -565,9 +607,32 @@ impl Ctx {
         self.info.with(|i| i.as_ref().map(|i| i.settings.clone()))
     }
 
+    /// The deployment tools in use: what the active company has decided for everyone,
+    /// else the packager's own choice. Everything that shows or hides a tool reads this.
     pub fn features(&self) -> Features {
-        self.info
+        let own = self
+            .info
             .with(|i| i.as_ref().map(|i| i.settings.features))
+            .unwrap_or_default();
+        self.company_choices().features.over(own)
+    }
+
+    /// What the active company has decided for everyone, tracked.
+    pub fn company_choices(&self) -> CompanyChoices {
+        self.company
+            .with(|v| v.as_ref().map(CompanyView::choices))
+            .unwrap_or_default()
+    }
+
+    /// The toolkit version packages are built with: the company's, else the packager's.
+    pub fn psadt_version(&self) -> String {
+        self.company_choices()
+            .psadt()
+            .map(str::to_string)
+            .or_else(|| {
+                self.info
+                    .with(|i| i.as_ref().map(|i| i.settings.psadt.default_version.clone()))
+            })
             .unwrap_or_default()
     }
 
@@ -919,37 +984,47 @@ impl Ctx {
     /// Saves what is still waiting: the project's last edits and NOTES.md. Everything that
     /// replaces the open package (close, open, company switch, reload, quit) awaits it.
     pub async fn flush(self) {
+        if let Some(e) = self.flush_quiet().await {
+            self.fail(format!("The template script was not saved: {e}"));
+        }
+    }
+
+    /// Like [`Ctx::flush`]; why the template script waiting was not saved is returned
+    /// instead of said.
+    async fn flush_quiet(self) -> Option<String> {
         if let Some((dir, text)) = self.take_notes() {
             self.save_notes(dir, text).await;
         }
         let mut script = None;
         self.template_pending.update_value(|p| script = p.take());
+        let mut unsaved = None;
         if let Some((company, name, text)) = script {
             while self.template_saving.get_value() {
                 pause(25).await;
             }
             if self.template_conflict.get_untracked() {
-                return self.flush_project().await;
-            }
-            self.template_saving.set_value(true);
-            let read_as = self.template_mark.get_value();
-            let saved = api::call::<ScriptSaved>(
-                "template_script_save",
-                json!({ "company": company, "name": name, "text": text, "read_as": read_as }),
-            )
-            .await;
-            self.template_saving.set_value(false);
-            match saved {
-                Ok(s) => self.template_mark.set_value(Some(s.mark)),
-                Err(e) => {
-                    if e.contains("was changed by someone else") {
+                unsaved = Some(CHANGED_ELSEWHERE.to_string());
+            } else {
+                self.template_saving.set_value(true);
+                let read_as = self.template_mark.get_value();
+                let saved = api::call::<ScriptSaved>(
+                    "template_script_save",
+                    json!({ "company": company, "name": name, "text": text, "read_as": read_as }),
+                )
+                .await;
+                self.template_saving.set_value(false);
+                match saved {
+                    Ok(s) => self.template_mark.set_value(Some(s.mark)),
+                    Err(e) if e.contains("was changed by someone else") => {
                         self.template_conflict.set(true);
+                        unsaved = Some(CHANGED_ELSEWHERE.to_string());
                     }
-                    self.fail(format!("The template script was not saved: {e}"));
+                    Err(e) => unsaved = Some(e),
                 }
             }
         }
         self.flush_project().await;
+        unsaved
     }
 
     /// Saves the project's last edits now, if any wait.
@@ -974,15 +1049,28 @@ impl Ctx {
             let _ = el.focus();
         }
         spawn_local(async move {
-            if self.project_dir().is_some() && !self.read_only() {
+            let package = self.project_dir().is_some() && !self.read_only();
+            if package {
                 // A save of an unchanged project still writes it: Ctrl+S always saves.
                 self.generation.update_value(|n| *n += 1);
                 self.save_now().await;
             }
-            self.flush().await;
-            match self.save.get_untracked() {
-                Save::Failed(e) => self.fail(format!("Not saved: {e}")),
-                _ => self.say("Saved"),
+            let mut script = self.flush_quiet().await;
+            // A script whose save was refused before is not waiting any more, and is still
+            // not saved: the editor keeps it until Reload.
+            if script.is_none() && self.template_conflict.get_untracked() {
+                script = Some(CHANGED_ELSEWHERE.to_string());
+            }
+            match (self.save.get_untracked(), script) {
+                (Save::Failed(e), None) => self.fail(format!("Not saved: {e}")),
+                (Save::Failed(e), Some(s)) => self.fail(format!(
+                    "Not saved: {e}\nThe template script was not saved either: {s}"
+                )),
+                (_, Some(s)) if package => self.fail(format!(
+                    "The package is saved; the template script is not: {s}"
+                )),
+                (_, Some(s)) => self.fail(format!("The template script was not saved: {s}")),
+                (_, None) => self.say("Saved"),
             }
         });
     }
@@ -1254,21 +1342,60 @@ impl Ctx {
         });
     }
 
-    /// Shows the index first, then checks it against the folders.
-    pub fn load_index(self, rescan: bool) {
+    /// A new reading of the index; what an older one answers after it is dropped.
+    fn next_index_read(self, what: IndexRead) -> u64 {
+        let n = self.index_gen.get_value() + 1;
+        self.index_gen.set_value(n);
         self.index_loading.set(true);
+        self.index_reading.set(what);
+        n
+    }
+
+    fn index_current(self, n: u64) -> bool {
+        self.index_gen.try_get_value() == Some(n)
+    }
+
+    /// `rescan`: every package is read again (Rescan), which is slow on a share with many
+    /// packages. Without: the index is shown as it is, then checked against the folders by
+    /// listing them, which finds packages added or removed outside adtwrap. Without an
+    /// index the backend reads every package either way.
+    pub fn load_index(self, rescan: bool) {
+        let n = self.next_index_read(if rescan {
+            IndexRead::Full
+        } else {
+            IndexRead::Index
+        });
         self.index_error.set(None);
         spawn_local(async move {
-            match api::call::<IndexView>("index", json!({ "rescan": rescan })).await {
+            let r = api::call::<IndexView>("index", json!({ "rescan": rescan })).await;
+            if !self.index_current(n) {
+                return;
+            }
+            match r {
                 Ok(i) => {
                     let cached = i.cached;
                     self.index_error.set(None);
-                    self.index.set(Some(i));
-                    if cached
-                        && let Ok(fresh) =
-                            api::call::<IndexView>("index", json!({ "rescan": true })).await
-                    {
-                        self.index.set(Some(fresh));
+                    self.show_index(
+                        i,
+                        if cached {
+                            IndexRead::Index
+                        } else {
+                            IndexRead::Full
+                        },
+                    );
+                    if cached {
+                        self.index_reading.set(IndexRead::Check);
+                        let fresh = api::call::<IndexView>(
+                            "index",
+                            json!({ "rescan": false, "check": true }),
+                        )
+                        .await;
+                        if !self.index_current(n) {
+                            return;
+                        }
+                        if let Ok(fresh) = fresh {
+                            self.show_index(fresh, IndexRead::Check);
+                        }
                     }
                 }
                 Err(e) => {
@@ -1279,6 +1406,164 @@ impl Ctx {
                 }
             }
             self.index_loading.set(false);
+        });
+    }
+
+    /// Brings the package tree in line with the index and the folders, without reading
+    /// every package: after a build, test or publish (which update their own line) and when
+    /// the window comes back. Selection and folds stay.
+    pub fn check_index(self) {
+        spawn_local(async move { self.check_index_now().await });
+    }
+
+    async fn check_index_now(self) {
+        if self.no_company() {
+            return;
+        }
+        let n = self.next_index_read(IndexRead::Check);
+        let r = api::call::<IndexView>("index", json!({ "rescan": false, "check": true })).await;
+        if !self.index_current(n) {
+            return;
+        }
+        match r {
+            Ok(i) => {
+                self.index_error.set(None);
+                self.show_index(i, IndexRead::Check);
+            }
+            // A tree on screen stays; without one, why is said with Try again.
+            Err(e) => {
+                if self.index.with_untracked(Option::is_none) {
+                    self.index_error.set(Some(e));
+                }
+            }
+        }
+        self.index_loading.set(false);
+    }
+
+    fn show_index(self, i: IndexView, how: IndexRead) {
+        // A version that is gone is no longer selected.
+        let gone = self.selected.with_untracked(|s| {
+            s.as_ref().is_some_and(|(vendor, app, version)| {
+                !i.entries
+                    .iter()
+                    .any(|e| e.vendor == *vendor && e.app == *app && e.version == *version)
+            })
+        });
+        if gone {
+            self.selected.set(None);
+        }
+        self.index_read.set(how);
+        self.index.set(Some(i));
+    }
+
+    fn no_company(self) -> bool {
+        self.info.with_untracked(|i| {
+            i.as_ref()
+                .is_none_or(|i| i.settings.active_company.is_none())
+        })
+    }
+
+    /// Reads the active company's settings and templates. `keep`: a field being edited
+    /// (focused, or holding text that was not taken) keeps what it shows when a colleague
+    /// changed it meanwhile, and Settings offers Reload ([`Ctx::company_newer`]).
+    pub fn load_company(self, keep: bool) {
+        let Some(name) = self
+            .info
+            .with_untracked(|i| i.as_ref().and_then(|i| i.settings.active_company.clone()))
+        else {
+            self.company.set(None);
+            return;
+        };
+        let n = self.company_gen.get_value() + 1;
+        self.company_gen.set_value(n);
+        spawn_local(async move {
+            let r = api::call::<CompanyView>("company_get", json!({ "name": name.clone() })).await;
+            let still = self.company_gen.try_get_value() == Some(n)
+                && self.info.with_untracked(|i| {
+                    i.as_ref()
+                        .is_some_and(|i| i.settings.active_company.as_deref() == Some(&name))
+                });
+            if !still {
+                return;
+            }
+            match r {
+                Ok(v) if keep => self.take_company(v),
+                Ok(v) => {
+                    self.company_newer.set(false);
+                    self.company_error.set(None);
+                    self.company.set(Some(v));
+                }
+                // A company on screen stays when its folder is away for a moment.
+                Err(e) => {
+                    if self.company.with_untracked(Option::is_none) {
+                        self.company_error.set(Some(e));
+                    }
+                }
+            }
+        });
+    }
+
+    /// The company as a save gave it back: it is the newest there is.
+    pub fn set_company(self, v: CompanyView) {
+        self.company_gen.update_value(|n| *n += 1);
+        self.company_newer.set(false);
+        self.company.set(Some(v));
+    }
+
+    /// Takes `fresh` over, but a field being edited keeps the value it was read with.
+    fn take_company(self, mut fresh: CompanyView) {
+        self.company_error.set(None);
+        let Some(old) = self
+            .company
+            .get_untracked()
+            .filter(|old| old.name == fresh.name)
+        else {
+            self.company.set(Some(fresh));
+            return;
+        };
+        let mut held: Vec<String> = self
+            .company_field_errors
+            .with_untracked(|e| e.iter().map(|(p, _)| p.clone()).collect());
+        if let Some(p) = focused_company_field() {
+            held.push(p);
+        }
+        let mut kept = false;
+        for path in held {
+            let was = value_at(&old.config, &path).cloned();
+            if value_at(&fresh.config, &path) != was.as_ref() {
+                set_value_at(&mut fresh.config, &path, was);
+                kept = true;
+            }
+        }
+        if kept {
+            self.company_newer.set(true);
+        }
+        if old != fresh {
+            self.company.set(Some(fresh));
+        }
+    }
+
+    /// The window got the focus back: what colleagues may have changed is read again (the
+    /// package tree, the selected version, the company's settings and the companies new in
+    /// the shared folders). At most every [`REFRESH_MS`], and not while an operation runs
+    /// or a dialog is open, as both show what they were started with.
+    pub fn window_focused(self) {
+        if self.busy().is_some() || self.modal.get_untracked() != Modal::None || self.no_company() {
+            return;
+        }
+        let now = js_sys::Date::now();
+        if now - self.last_refresh.get_value() < REFRESH_MS {
+            return;
+        }
+        self.last_refresh.set_value(now);
+        self.load_company(true);
+        spawn_local(async move {
+            // A reading under way already answers for the folders.
+            if !self.index_loading.get_untracked() {
+                self.check_index_now().await;
+            }
+            // After the tree, so a version that is gone is no longer asked about.
+            self.refreshed.update(|n| *n += 1);
         });
     }
 
@@ -1682,7 +1967,7 @@ impl Ctx {
         }
         let built = r.is_ok();
         self.building.set(false);
-        self.load_index(true);
+        self.check_index();
         // Another package was opened meanwhile: the answer is not about the one on screen.
         if self.project_dir().as_deref() != Some(dir.as_str()) {
             return false;
@@ -1767,7 +2052,7 @@ impl Ctx {
             }
             self.load_tests();
             // The package tree shows how the last test went.
-            self.load_index(true);
+            self.check_index();
         });
     }
 
@@ -2006,7 +2291,46 @@ fn focus_field(location: &str) {
     );
 }
 
-/// Adds `p` to a history, dropping the oldest beyond [`HISTORY`].
+/// The company.toml path (`sccm.site_code`) of the company field that has the focus, as its
+/// `data-co-path` names it.
+fn focused_company_field() -> Option<String> {
+    web_sys::window()?
+        .document()?
+        .active_element()?
+        .get_attribute("data-co-path")
+}
+
+/// The value at `path` (`intune.tenant_id`) in a company's config.
+fn value_at<'a>(v: &'a serde_json::Value, path: &str) -> Option<&'a serde_json::Value> {
+    path.split('.').try_fold(v, |v, k| v.get(k))
+}
+
+/// Puts `value` at `path` in a company's config; `None` removes it.
+fn set_value_at(v: &mut serde_json::Value, path: &str, value: Option<serde_json::Value>) {
+    let (parents, last) = match path.rsplit_once('.') {
+        Some((p, l)) => (Some(p), l),
+        None => (None, path),
+    };
+    let mut cur = v;
+    for k in parents.into_iter().flat_map(|p| p.split('.')) {
+        if !cur.get(k).is_some_and(serde_json::Value::is_object) {
+            if value.is_none() {
+                return;
+            }
+            cur[k] = json!({});
+        }
+        cur = &mut cur[k];
+    }
+    match value {
+        Some(x) => cur[last] = x,
+        None => {
+            if let Some(o) = cur.as_object_mut() {
+                o.remove(last);
+            }
+        }
+    }
+}
+
 /// Waits `ms` milliseconds without blocking the window.
 pub(crate) async fn pause(ms: i32) {
     let wait = js_sys::Promise::new(&mut |resolve, _| {
@@ -2017,6 +2341,7 @@ pub(crate) async fn pause(ms: i32) {
     let _ = wasm_bindgen_futures::JsFuture::from(wait).await;
 }
 
+/// Adds `p` to a history, dropping the oldest beyond [`HISTORY`].
 fn push_bounded(list: &mut Vec<Project>, p: Project) {
     list.push(p);
     if list.len() > HISTORY {
@@ -2138,6 +2463,68 @@ mod tests {
             new_end: end,
             deleted_only: false,
         }
+    }
+
+    /// A field being edited keeps the value it was read with when the company is read
+    /// again: put back, or taken out when it had none.
+    #[test]
+    fn a_held_company_field_keeps_its_value() {
+        let mut fresh = json!({ "sccm": { "site_code": "A01" }, "intune": { "tenant_id": "t" } });
+        set_value_at(&mut fresh, "sccm.site_code", Some(json!("P01")));
+        assert_eq!(value_at(&fresh, "sccm.site_code"), Some(&json!("P01")));
+        set_value_at(&mut fresh, "intune.tenant_id", None);
+        assert_eq!(value_at(&fresh, "intune.tenant_id"), None);
+        assert_eq!(value_at(&fresh, "intune"), Some(&json!({})));
+        // A table the fresh read does not have is made for a value, not for a removal.
+        set_value_at(&mut fresh, "signing.method", None);
+        assert_eq!(value_at(&fresh, "signing"), None);
+        set_value_at(&mut fresh, "features.workspaceone", Some(json!(true)));
+        assert_eq!(
+            value_at(&fresh, "features.workspaceone"),
+            Some(&json!(true))
+        );
+        set_value_at(&mut fresh, "psadt_version", Some(json!("4.1.8")));
+        assert_eq!(value_at(&fresh, "psadt_version"), Some(&json!("4.1.8")));
+    }
+
+    #[test]
+    fn the_company_decides_a_tool_it_has_set() {
+        let own = Features {
+            intune: true,
+            sccm: false,
+            workspaceone: false,
+        };
+        let company = CompanyFeatures {
+            intune: None,
+            sccm: None,
+            workspaceone: Some(true),
+        };
+        assert_eq!(
+            company.over(own),
+            Features {
+                intune: true,
+                sccm: false,
+                workspaceone: true
+            }
+        );
+        let view = |config: serde_json::Value| CompanyView {
+            name: "Contoso".into(),
+            root: String::new(),
+            config,
+            templates: Vec::new(),
+            template_info: Vec::new(),
+            legacy_defaults: false,
+            pfx_password_set: false,
+            writable: true,
+            templates_problem: None,
+        };
+        let v = view(json!({ "features": { "sccm": false }, "psadt_version": " 4.1.7 " }));
+        assert_eq!(v.choices().features.get("sccm"), Some(false));
+        assert_eq!(v.choices().psadt(), Some("4.1.7"));
+        // Blank is not a version; a company.toml without the fields decides nothing.
+        let v = view(json!({ "psadt_version": "" }));
+        assert_eq!(v.choices().psadt(), None);
+        assert_eq!(view(json!({})).choices(), CompanyChoices::default());
     }
 
     #[test]

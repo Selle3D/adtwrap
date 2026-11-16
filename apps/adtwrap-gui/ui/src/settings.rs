@@ -95,6 +95,12 @@ impl Co {
             .to_string()
     }
 
+    /// The text at `path` for a field's value: it changes only when that value does, so
+    /// reading the company again leaves every other field (and what is typed in it) alone.
+    fn field(self, path: &'static str) -> Memo<String> {
+        Memo::new(move |_| self.text(path))
+    }
+
     /// Writes `patch` into company.toml (`null` removes a key), for the field at `field`: a
     /// failure is said under that field (and noted under Activity), and a success clears
     /// what was said there.
@@ -110,7 +116,7 @@ impl Co {
                 .await
             {
                 Ok(v) => {
-                    self.view.set(Some(v));
+                    self.c.set_company(v);
                     self.set_error(field, None);
                 }
                 Err(e) => {
@@ -205,36 +211,43 @@ pub fn SettingsView() -> impl IntoView {
     };
     let co = Co {
         c,
-        view: RwSignal::new(None),
-        error: RwSignal::new(None),
+        view: c.company,
+        error: c.company_error,
         ignore: RwSignal::new(Vec::new()),
-        field_errors: RwSignal::new(Vec::new()),
+        field_errors: c.company_field_errors,
     };
-    // The active company is loaded again when another one becomes active.
+    // The company as it is now; a field being edited keeps what it shows.
+    c.load_company(true);
+    // What was not taken belongs to fields that are gone with the view.
+    on_cleanup(move || {
+        c.company_field_errors.try_set(Vec::new());
+    });
+    // The ignore list of the active company; read again when another one becomes active
+    // and when the window comes back.
     let active = Memo::new(move |_| {
         c.info
             .with(|i| i.as_ref().and_then(|i| i.settings.active_company.clone()))
     });
-    Effect::new(move |_| {
+    let reads = StoredValue::new(0u64);
+    Effect::new(move |was: Option<Option<String>>| {
+        c.refreshed.track();
         let name = active.get();
-        co.view.set(None);
-        co.error.set(None);
-        co.ignore.set(Vec::new());
-        co.field_errors.set(Vec::new());
-        if let Some(name) = name {
+        if was.as_ref().is_some_and(|w| *w != name) {
+            co.ignore.set(Vec::new());
+        }
+        let n = reads.get_value() + 1;
+        reads.set_value(n);
+        if let Some(name) = name.clone() {
             spawn_local(async move {
-                match api::call::<CompanyView>("company_get", json!({ "name": name.clone() })).await
-                {
-                    Ok(v) => co.view.set(Some(v)),
-                    Err(e) => co.error.set(Some(e)),
-                }
                 if let Ok(list) =
                     api::call::<Vec<String>>("company_ignore_get", json!({ "name": name })).await
+                    && reads.try_get_value() == Some(n)
                 {
-                    co.ignore.set(list);
+                    co.ignore.try_set(list);
                 }
             });
         }
+        name
     });
     let tab = c.settings_tab;
 
@@ -261,7 +274,7 @@ pub fn SettingsView() -> impl IntoView {
                         Tab::Company => company_tab(co).into_any(),
                         Tab::Templates => crate::templates::tab(co.view, co.error).into_any(),
                         Tab::Test => test_tab().into_any(),
-                        Tab::Toolkit => toolkit_tab().into_any(),
+                        Tab::Toolkit => toolkit_tab(co).into_any(),
                         Tab::Publishing => publishing_tab(co).into_any(),
                     }}
                 </div>
@@ -466,8 +479,10 @@ fn pending_line() -> impl IntoView {
     });
     let reads = StoredValue::new(0u32);
     Effect::new(move |_| {
-        // Read, not only tracked, so the list is worked out again when it changes.
+        // Read, not only tracked, so the list is worked out again when it changes; and
+        // again when the window comes back, for companies colleagues set up meanwhile.
         known.with(|_| ());
+        c.refreshed.track();
         let n = reads.get_value() + 1;
         reads.set_value(n);
         spawn_local(async move {
@@ -549,12 +564,13 @@ fn company_text_checked(
             _ => co.save_at(path, patch_at(path, text_or_null(&text))),
         }
     };
+    let value = co.field(path);
     view! {
         <div class="field"><label for=id.clone()>{label}</label>
-            <input type="text" id=id class:mono=mono class:invalid=move || co.error(path).is_some()
+            <input type="text" id=id data-co-path=path class:mono=mono class:invalid=move || co.error(path).is_some()
                 aria-invalid=move || co.error(path).is_some().to_string()
                 aria-describedby=move || co.error(path).is_some().then(|| described.clone())
-                prop:value=move || co.text(path)
+                prop:value=value
                 on:change=move |ev| save(event_target_value(&ev)) />
             {move || co.error(path).map(|e| view! { <span class="field-error" id=error_id.clone() role="alert">{e}</span> })}
             {(!hint.is_empty()).then(|| view! { <span class="inherit">{hint}</span> })}
@@ -619,6 +635,25 @@ pub(crate) fn read_only_note(view: RwSignal<Option<CompanyView>>) -> impl IntoVi
     }
 }
 
+/// The lines at the top of a tab with company settings: why they cannot be changed here,
+/// and that a colleague changed a field being edited.
+fn company_notes(co: Co) -> impl IntoView {
+    let c = co.c;
+    view! {
+        {read_only_note(co.view)}
+        {move || c.company_newer.get().then(|| view! {
+            <p class="note conflict-line co-newer" role="status">
+                <span>"A colleague changed the field you are editing. Leaving the field saves what you typed over theirs; Reload shows theirs."</span>
+                // The field being edited keeps the focus, so leaving it does not save it first.
+                <button class="btn small" type="button" on:mousedown=|ev| ev.prevent_default() on:click=move |_| {
+                    c.company_field_errors.set(Vec::new());
+                    c.load_company(false);
+                }>"Reload"</button>
+            </p>
+        })}
+    }
+}
+
 /// What the company tabs show without a company: why, or the error loading it.
 fn no_company(co: Co) -> impl IntoView {
     view! {
@@ -641,10 +676,16 @@ fn company_tab(co: Co) -> impl IntoView {
     view! {
         {companies()}
         <Show when=move || co.loaded() fallback=move || no_company(co)>
-            {read_only_note(co.view)}
+            {company_notes(co)}
             <p class="hint gap-below-12">"The active company's settings, saved in "<span class="mono">{saved_in}</span>
                 " as each field is left. Passwords and tokens are never stored there. CompanyName, branding, the Active Setup prefix and what new packages start with are part of a template: see Templates."</p>
-            <fieldset class="lock" prop:disabled=move || !co.writable()>{ignore_list(co)}</fieldset>
+            <fieldset class="lock" prop:disabled=move || !co.writable()>
+                <section class="group"><h3>"The company"</h3><div class="grid">
+                    {company_text(co, "name", "Name in adtwrap", false,
+                        "The name every packager who joins this folder gets for the company. It does not rename the company for packagers who already added it.")}
+                </div></section>
+                {ignore_list(co)}
+            </fieldset>
         </Show>
     }
 }
@@ -912,9 +953,12 @@ fn test_tab() -> impl IntoView {
 
 // ------------------------------------------------------------------------------ Toolkit
 
-fn toolkit_tab() -> impl IntoView {
+fn toolkit_tab(co: Co) -> impl IntoView {
     let c = ctx();
     let s = move || settings(c);
+    // The version the company builds with, when it has set one: it wins over the
+    // packager's own default.
+    let company_version = Memo::new(move |_| c.company_choices().psadt().map(str::to_string));
     let info = move |f: fn(&crate::dto::AppInfo) -> String| {
         c.info.with(|i| i.as_ref().map(f).unwrap_or_default())
     };
@@ -932,21 +976,21 @@ fn toolkit_tab() -> impl IntoView {
             fetching.set(false);
         });
     };
-    let versions = move || {
+    // The versions there are (cached, local module), the packager's own and the company's,
+    // newest first, with what each is.
+    let known = move || {
         let (cached, local) = c.info.with(|i| {
             i.as_ref()
                 .map(|i| (i.psadt_cached.clone(), i.psadt_local.clone()))
                 .unwrap_or_default()
         });
         let mut all: Vec<String> = cached.iter().chain(local.iter()).cloned().collect();
-        let current = s().psadt.default_version;
-        if !all.contains(&current) {
-            all.push(current.clone());
-        }
-        all.sort();
+        all.push(s().psadt.default_version);
+        all.extend(company_version.get());
+        all.retain(|v| !v.trim().is_empty());
+        all.sort_by(|a, b| crate::start::natural(b, a));
         all.dedup();
         all.into_iter()
-            .rev()
             .map(|v| {
                 let mut tags = Vec::new();
                 if local.contains(&v) {
@@ -960,12 +1004,42 @@ fn toolkit_tab() -> impl IntoView {
                 } else {
                     format!("{v} ({})", tags.join(", "))
                 };
-                view! { <option value=v.clone() selected=v == current>{label}</option> }
+                (v, label)
+            })
+            .collect::<Vec<_>>()
+    };
+    // The packager's own default; the company's version, when it has one, is shown instead.
+    let versions = move || {
+        let current = company_version
+            .get()
+            .unwrap_or_else(|| s().psadt.default_version);
+        known()
+            .into_iter()
+            .map(|(v, label)| {
+                let selected = v == current;
+                view! { <option value=v prop:selected=selected>{label}</option> }
+            })
+            .collect_view()
+    };
+    let company_versions = move || {
+        let current = company_version.get();
+        known()
+            .into_iter()
+            .map(|(v, label)| {
+                let selected = current.as_deref() == Some(v.as_str());
+                view! { <option value=v prop:selected=selected>{label}</option> }
             })
             .collect_view()
     };
     let source = move || s().psadt.source;
+    let set_company_version = move |ev: leptos::ev::Event| {
+        co.save_at(
+            "psadt_version",
+            json!({ "psadt_version": text_or_null(&event_target_value(&ev)) }),
+        );
+    };
     view! {
+        {company_notes(co)}
         <section class="group">
             <h3>"PSAppDeployToolkit"</h3>
             <div class="grid">
@@ -975,10 +1049,29 @@ fn toolkit_tab() -> impl IntoView {
                         <option value="local-module" selected=move || source() == "local-module">"Local module only (offline)"</option>
                         <option value="download" selected=move || source() == "download">"Verified download"</option>
                     </select></div>
-                <div class="field"><label>"Default version"</label>
-                    <select aria-label="Default version" on:change=move |ev| c.patch_settings(json!({ "psadt": { "default_version": event_target_value(&ev) } }))>
+                <div class="field"><label for="psadt-version">"Default version"
+                        {move || company_version.get().is_some().then(|| view! { " " <span class="badge from">"Set for the company"</span> })}</label>
+                    <select id="psadt-version" prop:disabled=move || company_version.get().is_some()
+                        on:change=move |ev| c.patch_settings(json!({ "psadt": { "default_version": event_target_value(&ev) } }))>
                         {versions}
-                    </select></div>
+                    </select>
+                    <span class="inherit">{move || match company_version.get() {
+                        Some(_) => "The company builds every package with this version.".to_string(),
+                        None => "Yours: the company leaves the version to each packager.".to_string(),
+                    }}</span>
+                </div>
+                <Show when=move || co.loaded()>
+                    <fieldset class="lock" prop:disabled=move || !co.writable()>
+                        <div class="field"><label for="co-psadt-version">"For the company"</label>
+                            <select id="co-psadt-version" data-co-path="psadt_version" on:change=set_company_version>
+                                <option value="" prop:selected=move || company_version.get().is_none()>"Each packager decides"</option>
+                                {company_versions}
+                            </select>
+                            {move || co.error("psadt_version").map(|e| view! { <span class="field-error" role="alert">{e}</span> })}
+                            <span class="inherit">"A version set here is the one every packager's builds use."</span>
+                        </div>
+                    </fieldset>
+                </Show>
             </div>
             <div class="row-actions">
                 <button class="btn small" type="button" prop:disabled=fetching on:click=fetch>
@@ -1011,26 +1104,54 @@ fn toolkit_tab() -> impl IntoView {
 fn publishing_tab(co: Co) -> impl IntoView {
     let c = ctx();
     let s = move || settings(c);
+    // A tool's switch is the packager's own choice, unless the company has made it for
+    // everyone; who may change the company's settings sets or clears that below it.
     let feature = move |key: &'static str, label: &'static str, hint: &'static str| {
-        let on = move || {
-            let f = s().features;
-            match key {
-                "intune" => f.intune,
-                "sccm" => f.sccm,
-                _ => f.workspaceone,
-            }
+        let path = match key {
+            "intune" => "features.intune",
+            "sccm" => "features.sccm",
+            _ => "features.workspaceone",
+        };
+        let company = Memo::new(move |_| c.company_choices().features.get(key));
+        let on = Memo::new(move |_| company.get().unwrap_or_else(|| s().features.get(key)));
+        let id = format!("co-features-{key}");
+        let set = move |ev: leptos::ev::Event| {
+            let v = match event_target_value(&ev).as_str() {
+                "on" => Value::Bool(true),
+                "off" => Value::Bool(false),
+                _ => Value::Null,
+            };
+            co.save_at(path, json!({ "features": { key: v } }));
         };
         view! {
-            <label class="toggle"><input type="checkbox" prop:checked=on
-                on:change=move |ev| c.patch_settings(json!({ "features": { key: event_target_checked(&ev) } })) />
-                <span>{label}<small>{hint}</small></span></label>
+            <div class="tool-choice">
+                <label class="toggle"><input type="checkbox" prop:checked=on prop:disabled=move || company.get().is_some()
+                    on:change=move |ev| c.patch_settings(json!({ "features": { key: event_target_checked(&ev) } })) />
+                    <span>{label}
+                        {move || company.get().is_some().then(|| view! { " " <span class="badge from">"Set for the company"</span> })}
+                        <small>{hint}</small></span></label>
+                <Show when=move || co.loaded()>
+                    <fieldset class="lock" prop:disabled=move || !co.writable()>
+                        <div class="field company-choice"><label for=id.clone()>"For the company"</label>
+                            <select id=id.clone() data-co-path=path on:change=set>
+                                <option value="" prop:selected=move || company.get().is_none()>"Each packager decides"</option>
+                                <option value="on" prop:selected=move || company.get() == Some(true)>"On for everyone"</option>
+                                <option value="off" prop:selected=move || company.get() == Some(false)>"Off for everyone"</option>
+                            </select>
+                            {move || co.error(path).map(|e| view! { <span class="field-error" role="alert">{e}</span> })}
+                        </div>
+                    </fieldset>
+                </Show>
+            </div>
         }
     };
-    let method = move || match co.text("signing.method") {
+    // Memos, so reading the company again sets a field only when its own value changed.
+    let method = Memo::new(move |_| match co.text("signing.method") {
         m if m.is_empty() => "none".to_string(),
         m => m,
-    };
-    let dp = move || {
+    });
+    let method = move || method.get();
+    let dp = Memo::new(move |_| {
         co.value("sccm.dp_groups")
             .and_then(|v| v.as_array().cloned())
             .map(|a| {
@@ -1040,13 +1161,19 @@ fn publishing_tab(co: Co) -> impl IntoView {
                     .join(", ")
             })
             .unwrap_or_default()
-    };
+    });
+    let remember = Memo::new(move |_| {
+        co.value("intune.remember_sign_in")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true)
+    });
     let company_name = move || {
         co.view
             .with_untracked(|v| v.as_ref().map(|v| v.name.clone()))
             .unwrap_or_default()
     };
     view! {
+        {company_notes(co)}
         <section class="group">
             <h3>"Deployment tools"</h3>
             <div class="toggles">
@@ -1054,9 +1181,8 @@ fn publishing_tab(co: Co) -> impl IntoView {
                 {feature("sccm", "Configuration Manager (SCCM)", "Off hides site settings, content share, DP groups and publishing.")}
                 {feature("workspaceone", "Workspace ONE", "Off hides the zip and detection script for the UEM console.")}
             </div>
-            <p class="hint gap-above">"The PSADT package and the detection script are built either way. Workspace ONE adds a zip and a detection script to upload in the UEM console; adtwrap does not connect to Workspace ONE. With all three off, the Publish step is hidden."</p>
+            <p class="hint gap-above">"The PSADT package and the detection script are built either way. Workspace ONE adds a zip and a detection script to upload in the UEM console; adtwrap does not connect to Workspace ONE. With all three off, the Publish step is hidden. A tool the company has decided on is on or off for every packager, as company.toml says; the others are each packager's own choice."</p>
         </section>
-        {read_only_note(co.view)}
         <section class="group" data-feature="intune"><h3>"Intune"</h3><div class="grid">
             <Show when=move || co.loaded()>
                 <fieldset class="lock" prop:disabled=move || !co.writable()>
@@ -1064,9 +1190,9 @@ fn publishing_tab(co: Co) -> impl IntoView {
                     {company_text_checked(co, "intune.client_id", "App registration (client ID)", true, "", check_client)}
                 </fieldset>
                 {app_registration(c)}
-                <fieldset class="lock" prop:disabled=move || !co.writable()><div class="field">
-                    <label class="toggle"><input type="checkbox" aria-label="Remember the Intune sign-in"
-                        prop:checked=move || co.value("intune.remember_sign_in").and_then(|v| v.as_bool()).unwrap_or(true)
+                <fieldset class="lock" prop:disabled=move || !co.writable()><div class="field wide">
+                    <label class="toggle"><input type="checkbox" aria-label="Remember the Intune sign-in" data-co-path="intune.remember_sign_in"
+                        prop:checked=remember
                         on:change=move |ev| {
                             // On is the default and is not written; off is.
                             let on = event_target_checked(&ev);
@@ -1084,7 +1210,7 @@ fn publishing_tab(co: Co) -> impl IntoView {
                 {company_text(co, "sccm.site_code", "Site code", true, "")}
                 {company_text(co, "sccm.content_share", "Content source share", true, "")}
                 <div class="field"><label>"DP groups"</label>
-                    <input type="text" aria-label="DP groups" prop:value=dp
+                    <input type="text" aria-label="DP groups" data-co-path="sccm.dp_groups" prop:value=dp
                         on:change=move |ev| {
                             let groups: Vec<String> = event_target_value(&ev)
                                 .split(',')
@@ -1098,7 +1224,7 @@ fn publishing_tab(co: Co) -> impl IntoView {
             </div></fieldset></section>
             <section class="group"><h3>"Code signing"</h3><fieldset class="lock" prop:disabled=move || !co.writable()><div class="grid">
                 <div class="field"><label for="signing-method">"Method"</label>
-                    <select id="signing-method" prop:value=method
+                    <select id="signing-method" data-co-path="signing.method" prop:value=method
                         on:change=move |ev| co.save_at("signing.method", json!({ "signing": { "method": event_target_value(&ev) } }))>
                         <option value="none">"Not signed"</option>
                         <option value="thumbprint">"Certificate thumbprint"</option>
