@@ -483,6 +483,10 @@ fn test_section() -> impl IntoView {
                         {move || if running.get() { "Running…" } else { "Run test" }}</button>
                     <button class="btn" type="button" prop:disabled=cannot_run on:click=move |_| c.build_and_test()
                         title="Builds first, then runs the test in Windows Sandbox (Ctrl+Shift+B)">"Build and test"</button>
+                    <Show when=move || c.building.get() && c.test_after_build.get()>
+                        <button class="btn" type="button" on:click=move |_| c.test_after_build.set(false)
+                            title="The build finishes and is kept; the test is not started">"Cancel test"</button>
+                    </Show>
                     <Show when=move || running.get() && place.get() == "sandbox">
                         <button class="btn" type="button" prop:disabled=cancelling on:click=cancel
                             title="Stops the run and closes the sandbox; nothing is recorded">
@@ -490,6 +494,8 @@ fn test_section() -> impl IntoView {
                     </Show>
                     <span class="hint elapsed">{move || match c.running_for(c.test_timer) {
                         Some(t) => format!("Running for {t}"),
+                        None if c.building.get() && c.test_after_build.get() => "Building; the test starts when the build is done.".into(),
+                        None if c.building.get() => "Building; no test follows.".into(),
                         None if unbuilt() => "Build first: there is no release to test yet. Build and test does both.".into(),
                         None => "Runs the last build. Results go into PACKAGING-REPORT.md.".into(),
                     }}</span>

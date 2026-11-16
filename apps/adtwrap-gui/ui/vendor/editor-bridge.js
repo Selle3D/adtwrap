@@ -186,9 +186,12 @@
   }
   function text(doc) {
     if (!doc) return '';
-    if (typeof doc === 'string') return doc;
-    if (Array.isArray(doc)) return doc.map(text).join('\n\n');
-    return doc.value || '';
+    if (typeof doc === 'string') return doc.trim();
+    // Parts with nothing in them are left out: joined, they made an empty box.
+    if (Array.isArray(doc)) return doc.map(text).filter(Boolean).join('\n\n');
+    const value = (doc.value || '').trim();
+    // A marked string with a language is code, not markdown.
+    return value && doc.language ? '```' + doc.language + '\n' + value + '\n```' : value;
   }
 
   // Suggestions from PSES, once it is ready; none before.

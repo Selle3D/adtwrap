@@ -368,6 +368,8 @@ pub struct Ctx {
     pub catalog: RwSignal<Option<Arc<Catalog>>>,
     pub build_log: RwSignal<Vec<String>>,
     pub building: RwSignal<bool>,
+    /// Build and test is building, and the test follows unless it is cancelled meanwhile.
+    pub test_after_build: RwSignal<bool>,
     pub build_result: RwSignal<Option<Result<BuildReport, String>>>,
     pub build_note: RwSignal<String>,
     pub test_log: RwSignal<Vec<String>>,
@@ -472,6 +474,7 @@ impl Ctx {
             catalog: RwSignal::new(None),
             build_log: RwSignal::new(Vec::new()),
             building: RwSignal::new(false),
+            test_after_build: RwSignal::new(false),
             build_result: RwSignal::new(None),
             build_note: RwSignal::new(String::new()),
             test_log: RwSignal::new(Vec::new()),
@@ -1542,9 +1545,16 @@ impl Ctx {
         }
         self.step.set(Step::Test);
         let dir = self.project_dir();
+        self.test_after_build.set(true);
         spawn_local(async move {
-            if self.build_now().await {
+            let built = self.build_now().await;
+            // Cancelled while it was building: the build is kept, the test is not started.
+            let test = self.test_after_build.get_untracked();
+            self.test_after_build.set(false);
+            if built && test {
                 self.test(true);
+            } else if built {
+                self.note("Built; the test was cancelled before it started".to_string());
             } else if self.step.get_untracked() == Step::Test && self.project_dir() == dir {
                 self.step.set(Step::Build);
             }

@@ -229,6 +229,12 @@ fn Tree() -> impl IntoView {
                                 "warn" => format!("Built with warnings {}", e.built.clone().unwrap_or_default()),
                                 _ => e.built.clone().map(|b| format!("Built {b}")).unwrap_or_else(|| "Not built".into()),
                             };
+                            // The name of the mark says how the last test went as well: the
+                            // mark beside it is a word for the eye, with the rest in a tooltip.
+                            let built = match tested(&e) {
+                                Some((_, _, long)) => format!("{built}. {long}"),
+                                None => built,
+                            };
                             let title = e.built.clone().map(|b| format!("built {b}")).unwrap_or_else(|| "not built".into());
                             view! {
                                 <li role="none"><div class:sel=is_sel role="treeitem" prop:ariaLevel="3" aria-selected=move || is_sel().to_string()

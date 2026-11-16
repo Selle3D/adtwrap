@@ -300,7 +300,9 @@ impl Target {
             return Err(adtwrap_runner::Error::NoSandbox.into());
         }
         let name = adtwrap_gen::package_name("{name}_{version}", &self.pd.project.app);
-        let work = sandbox_root(settings)?.join(format!("{name}-{}", env.epoch));
+        let root = sandbox_root(settings)?;
+        prune_sandbox_runs(&root, SANDBOX_RUNS_KEPT, SANDBOX_RUN_AGE);
+        let work = root.join(format!("{name}-{}", env.epoch));
         let plan = adtwrap_runner::prepare_sandbox(
             &self.release,
             self.detect.as_deref(),
@@ -878,6 +880,46 @@ pub fn footprint_summary(kind: &str, fp: &Footprint) -> String {
     }
 }
 
+/// How many earlier sandbox runs stay in the sandbox folder, and how long a run is left
+/// alone whatever their number: a session's folder is in use while its sandbox runs.
+const SANDBOX_RUNS_KEPT: usize = 5;
+const SANDBOX_RUN_AGE: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+
+/// Removes earlier sandbox runs from `root`, each a copy of a release: all but the `keep`
+/// newest, and of those only the ones not touched for `age`. Only folders laid out as a run
+/// (`<name>-<number>` with `run\run.ps1`) are removed, since the folder may be one the
+/// packager picked; what cannot be removed is left for the next time.
+fn prune_sandbox_runs(root: &Path, keep: usize, age: std::time::Duration) {
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return;
+    };
+    let is_run = |e: &std::fs::DirEntry| {
+        let named = e
+            .file_name()
+            .to_string_lossy()
+            .rsplit_once('-')
+            .is_some_and(|(name, n)| {
+                !name.is_empty() && !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())
+            });
+        named
+            && e.file_type().is_ok_and(|t| t.is_dir())
+            && e.path().join("run").join("run.ps1").is_file()
+    };
+    let mut runs: Vec<(std::time::SystemTime, PathBuf)> = entries
+        .flatten()
+        .filter(is_run)
+        .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
+        .collect();
+    runs.sort();
+    let now = std::time::SystemTime::now();
+    let beyond = runs.len().saturating_sub(keep);
+    for (modified, path) in runs.into_iter().take(beyond) {
+        if now.duration_since(modified).is_ok_and(|d| d >= age) {
+            let _ = std::fs::remove_dir_all(&path);
+        }
+    }
+}
+
 /// `%USERPROFILE%\.adtwrap\sandbox`, unless Settings → Paths names another folder.
 pub fn default_sandbox_root() -> PathBuf {
     std::env::var_os("USERPROFILE")
@@ -1406,6 +1448,31 @@ mod tests {
         let path = kept("screenshot-2.png").unwrap();
         assert_eq!(path, "screenshots/test-202610171000-2.png");
         assert_eq!(std::fs::read_to_string(docs.join(path)).unwrap(), "shot");
+    }
+
+    #[test]
+    fn earlier_sandbox_runs_are_removed_and_nothing_else() {
+        let root = tempfile::tempdir().unwrap();
+        let run = |name: &str| {
+            let dir = root.path().join(name);
+            std::fs::create_dir_all(dir.join("run")).unwrap();
+            std::fs::write(dir.join("run").join("run.ps1"), "").unwrap();
+            dir
+        };
+        let runs: Vec<PathBuf> = (1..=4).map(|n| run(&format!("7-Zip_24.09-{n}"))).collect();
+        // Not runs: another folder, and one named like a run without its layout.
+        let other = root.path().join("Keep");
+        let unlike = root.path().join("Notes-2024");
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::create_dir_all(&unlike).unwrap();
+
+        // Young runs stay, however many there are.
+        prune_sandbox_runs(root.path(), 2, std::time::Duration::from_secs(3600));
+        assert!(runs.iter().all(|r| r.is_dir()));
+
+        prune_sandbox_runs(root.path(), 2, std::time::Duration::ZERO);
+        assert_eq!(runs.iter().filter(|r| r.is_dir()).count(), 2);
+        assert!(other.is_dir() && unlike.is_dir());
     }
 
     #[test]
