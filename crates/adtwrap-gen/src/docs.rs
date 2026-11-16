@@ -676,6 +676,73 @@ mod tests {
         }
     }
 
+    /// Every table row sits on its own line with as many cells as its header, and
+    /// no blank line splits a table.
+    fn assert_table_rows_on_own_lines(text: &str) {
+        let lines: Vec<&str> = text.lines().collect();
+        let mut cells = None;
+        for (i, line) in lines.iter().enumerate() {
+            if !line.starts_with('|') {
+                if cells.is_some() {
+                    assert!(
+                        !line.trim().is_empty()
+                            || !lines.get(i + 1).is_some_and(|l| l.starts_with('|')),
+                        "blank line inside a table\n{text}"
+                    );
+                }
+                cells = None;
+                continue;
+            }
+            assert!(
+                line.ends_with('|') && !line.contains("||"),
+                "rows run together: {line:?}\n{text}"
+            );
+            let n = line.matches('|').count();
+            assert_eq!(
+                *cells.get_or_insert(n),
+                n,
+                "row with the wrong cell count: {line:?}\n{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn report_installer_table_has_one_row_per_line() {
+        let mut p = project();
+        p.source = Some(adtwrap_types::SourceInfo {
+            file: "7z2409-x64.msi".into(),
+            sha256: Some("ABC".into()),
+            framework: Some("MSI".into()),
+            product_code: Some("{X}".into()),
+            upgrade_code: Some("{Y}".into()),
+            product_version: Some("24.09".into()),
+            signer: None,
+        });
+        let r = packaging_report(&p, &info(false, false, false)).unwrap();
+        assert!(
+            r.contains("| File | `7z2409-x64.msi` |\n| SHA256 | `ABC` |\n"),
+            "{r}"
+        );
+        assert!(
+            r.contains("| ProductVersion | 24.09 |\n| Signer | not signed |\n"),
+            "{r}"
+        );
+        assert_table_rows_on_own_lines(&r);
+
+        p.source.as_mut().unwrap().sha256 = None;
+        p.source.as_mut().unwrap().product_version = None;
+        let r = packaging_report(&p, &info(false, false, false)).unwrap();
+        assert!(
+            r.contains("| File | `7z2409-x64.msi` |\n| Framework | MSI |\n"),
+            "{r}"
+        );
+        assert!(
+            r.contains("| UpgradeCode | `{Y}` |\n| Signer | not signed |\n"),
+            "{r}"
+        );
+        assert_table_rows_on_own_lines(&r);
+    }
+
     /// A table row that shares its line with another is shown as text, not as a table.
     #[test]
     fn deploy_table_rows_start_their_own_lines() {
