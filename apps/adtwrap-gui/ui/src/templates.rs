@@ -1156,6 +1156,8 @@ fn script(tp: Tp) -> impl IntoView {
         if let Some(Some((company, name, t))) = pending.try_update_value(Option::take) {
             write(company, name, t);
         }
+        // The refused text goes with the editor; Ctrl+S no longer has it to report.
+        conflict.try_set(false);
     });
     let remove = move |_| {
         c.confirm_final(

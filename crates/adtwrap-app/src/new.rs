@@ -265,15 +265,21 @@ pub fn new_version(
 }
 
 pub(crate) fn update_index(company: &Company, path: &PackagePath) {
+    update_index_at(&company.root, path);
+}
+
+/// Brings the index's line for the package `path` up to date. The window shows the index
+/// without reading the packages again, so whatever changes what it says about a package (a
+/// build, a test, a publication) ends here.
+pub(crate) fn update_index_at(root: &Path, path: &PackagePath) {
     // In the company's turn: two builds ending at the same moment each add their line to
     // the index the other has written, not to the one both read before.
-    let _turn = adtwrap_workspace::lock::company(&company.root);
-    let mut idx = Index::load(&company.root)
-        .unwrap_or_else(|| index::scan(&company.root).unwrap_or_default());
+    let _turn = adtwrap_workspace::lock::company(root);
+    let mut idx = Index::load(root).unwrap_or_else(|| index::scan(root).unwrap_or_default());
     idx.schema = 1;
     idx.upsert(index::entry_for(path));
     // The index is a cache; failing to write it never fails the operation.
-    let _ = idx.save(&company.root);
+    let _ = idx.save(root);
 }
 
 /// Points steps and MSI detection rules that name the old installer, its product code or

@@ -66,6 +66,17 @@ impl State {
         self.settings.lock().expect("settings lock").clone()
     }
 
+    /// The settings as they apply to the company in use: what the company has decided for
+    /// everyone (its deployment tools, its toolkit version) laid over the packager's own.
+    /// For reading; what is saved is the packager's own ([`State::settings`]).
+    fn effective(&self) -> Settings {
+        let s = self.settings();
+        match self.active() {
+            Ok(company) => adtwrap_app::effective(&s, &company),
+            Err(_) => s,
+        }
+    }
+
     fn save_settings(&self, s: Settings) -> R<Settings> {
         if self.load_error.is_some() {
             return Err(
@@ -327,7 +338,7 @@ pub fn company_create(state: tauri::State<'_, State>, name: String, root: String
     s.add_company(name, &root).map_err(e)?;
     let mut company = Company::init(name, &root).map_err(e)?;
     // The name the next packager to join gets for it.
-    company.config.company_name = Some(name.into());
+    company.config.name = Some(name.into());
     company.save().map_err(e)?;
     state.save_settings(s)
 }
@@ -497,13 +508,13 @@ pub fn company_save(state: tauri::State<'_, State>, name: String, patch: Value) 
     Ok(company_view(&company))
 }
 
-/// The patterns in a company's `.adtwrapootprint-ignore.txt`.
+/// The patterns in a company's `.adtwrap\footprint-ignore.txt`.
 #[tauri::command(rename_all = "snake_case")]
 pub fn company_ignore_get(state: tauri::State<'_, State>, name: String) -> R<Vec<String>> {
     Ok(adtwrap_app::company_ignore(&state.named(&name)?))
 }
 
-/// Rewrites a company's `.adtwrapootprint-ignore.txt` with `patterns`; the file name is
+/// Rewrites a company's `.adtwrap\footprint-ignore.txt` with `patterns`; the file name is
 /// fixed and the folder is the company's own, so nothing else can be written.
 #[tauri::command(rename_all = "snake_case")]
 pub fn company_ignore_set(
@@ -703,7 +714,7 @@ pub fn template_script_get(
         if !create {
             return Ok(None);
         }
-        let settings = state.settings();
+        let settings = state.effective();
         let version = &settings.psadt.default_version;
         // Checked against the packager's record of the verified toolkit, and the very bytes
         // checked are written: the cache may be shared.
@@ -768,7 +779,7 @@ pub fn template_script_save(
 /// config tables; empty until the toolkit has been downloaded.
 #[tauri::command(rename_all = "snake_case")]
 pub fn config_keys(state: tauri::State<'_, State>) -> Vec<adtwrap_gen::psd1::Key> {
-    let settings = state.settings();
+    let settings = state.effective();
     adtwrap_psadt::cached(
         &adtwrap_app::cache_dir(&settings),
         &settings.psadt.default_version,
@@ -823,18 +834,54 @@ pub struct IndexView {
     cached: bool,
 }
 
+/// The package index of the company in use. Without `rescan` and `check` it is read from
+/// `index.json` as it is. With `check`, it is then brought in line with the folders by
+/// listing them (packages added or removed outside adtwrap), without reading every
+/// package again. With `rescan`, or without an index, every package is read: slow on a
+/// share with many packages, and what Rescan is for.
 #[tauri::command(rename_all = "snake_case")]
-pub async fn index(state: tauri::State<'_, State>, rescan: bool) -> R<IndexView> {
+pub async fn index(
+    state: tauri::State<'_, State>,
+    rescan: bool,
+    check: Option<bool>,
+) -> R<IndexView> {
     let company = state.active()?;
     let t = std::time::Instant::now();
-    let (idx, cached) = match (rescan, Index::load(&company.root)) {
-        (false, Some(i)) => (i, true),
-        _ => {
-            let i = index::scan(&company.root).map_err(e)?;
-            let _ = i.save(&company.root);
-            (i, false)
-        }
-    };
+    let root = company.root.clone();
+    let check = check.unwrap_or(false);
+    let (idx, cached) = blocking(move || {
+        Ok(match (rescan, Index::load(&root)) {
+            (false, Some(mut i)) if check => {
+                let (added, dropped) = i.reconcile(&root);
+                if !added.is_empty() || !dropped.is_empty() {
+                    // Onto the index as it is now, in the company's turn: a colleague's
+                    // build may have written it since it was read here.
+                    let _turn = adtwrap_workspace::lock::company(&root);
+                    let mut now = Index::load(&root).unwrap_or_default();
+                    now.schema = 1;
+                    for e in &dropped {
+                        if let Ok(p) = PackagePath::new(&root, &e.vendor, &e.app, &e.version) {
+                            now.remove(&p);
+                        }
+                    }
+                    for e in added {
+                        now.upsert(e);
+                    }
+                    let _ = now.save(&root);
+                    i = now;
+                }
+                (i, false)
+            }
+            (false, Some(i)) => (i, true),
+            _ => {
+                let i = index::scan(&root).map_err(e)?;
+                let _turn = adtwrap_workspace::lock::company(&root);
+                let _ = i.save(&root);
+                (i, false)
+            }
+        })
+    })
+    .await?;
     Ok(IndexView {
         company: company.name.clone(),
         root: company.root.display().to_string(),
@@ -1363,7 +1410,7 @@ pub async fn notes_save(
 
 #[tauri::command(rename_all = "snake_case")]
 pub async fn catalog(state: tauri::State<'_, State>) -> R<Catalog> {
-    Ok(adtwrap_catalog::get_or_latest(&state.settings().psadt.default_version).clone())
+    Ok(adtwrap_catalog::get_or_latest(&state.effective().psadt.default_version).clone())
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -1373,7 +1420,7 @@ pub async fn complete(
     col: usize,
     files: Vec<String>,
 ) -> R<Vec<adtwrap_catalog::Completion>> {
-    let cat = adtwrap_catalog::get_or_latest(&state.settings().psadt.default_version);
+    let cat = adtwrap_catalog::get_or_latest(&state.effective().psadt.default_version);
     Ok(adtwrap_catalog::complete(cat, &line, col, &files))
 }
 
@@ -1440,7 +1487,7 @@ pub async fn open_default(state: tauri::State<'_, State>, path: String) -> R<()>
 
 #[tauri::command(rename_all = "snake_case")]
 pub async fn acquire_toolkit(state: tauri::State<'_, State>) -> R<String> {
-    let s = state.settings();
+    let s = state.effective();
     let source = match s.psadt.source {
         adtwrap_workspace::settings::PsadtSource::Auto => adtwrap_psadt::Source::Auto,
         adtwrap_workspace::settings::PsadtSource::LocalModule => adtwrap_psadt::Source::LocalModule,
@@ -1687,7 +1734,7 @@ pub async fn cleanup_suggestions(
     project_dir: String,
 ) -> R<adtwrap_app::cleanup::Cleanup> {
     let (company, dir) = state.guard(&project_dir)?;
-    let version = state.settings().psadt.default_version.clone();
+    let version = state.effective().psadt.default_version.clone();
     adtwrap_app::cleanup::cleanup_suggestions(&company, &dir, &version).map_err(e)
 }
 
@@ -1760,7 +1807,7 @@ pub async fn publish_info(state: tauri::State<'_, State>, project_dir: String) -
         })
         .map(|f| display(&f));
     let script = p.release().join("SCCM").join("Publish-SCCM.ps1");
-    let workspaceone = if state.settings().features.workspaceone {
+    let workspaceone = if state.effective().features.workspaceone {
         ws1_files(&p.release_workspaceone(), &dir)
     } else {
         None
@@ -1780,7 +1827,7 @@ pub async fn publish_info(state: tauri::State<'_, State>, project_dir: String) -
         modified(&p.project().join(adtwrap_types::PROJECT_FILE))
             .is_none_or(|changed| changed <= built)
     });
-    let settings = state.settings();
+    let settings = state.effective();
     let intune_values = if settings.features.intune {
         ProjectDir::open(&dir)
             .map(|pd| adtwrap_app::publish::intune_values(&settings, &pd.project))

@@ -602,7 +602,7 @@ fn intune_card() -> impl IntoView {
                         n => format!("Published {name} to Intune with {n} warning(s) in {took}"),
                     };
                     c.note(text.clone());
-                    c.load_index(true);
+                    c.check_index();
                     if here {
                         log.update(|l| {
                             if let Some(p) = &o.superseded {
@@ -774,7 +774,7 @@ pub fn view() -> impl IntoView {
                     let text = format!("Published {name} to Configuration Manager in {took}");
                     c.note(text.clone());
                     // The package tree shows it as published.
-                    c.load_index(true);
+                    c.check_index();
                     if here {
                         c.published.set(true);
                     }

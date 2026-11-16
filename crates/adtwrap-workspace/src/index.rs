@@ -199,6 +199,52 @@ impl Index {
             .retain(|e| !(e.vendor == p.vendor && e.app == p.app && e.version == p.version));
     }
 
+    /// Brings the index in line with the folders without reading the packages again: a
+    /// version folder the index does not know is read and added, and an entry whose folder
+    /// is gone is dropped. What the index says about the others stays; adtwrap keeps it
+    /// current as packages are made, built, tested and published. On a share this is a
+    /// listing of three folder levels, where [`scan`] reads four files in every package.
+    /// Returns what was added and what was dropped.
+    pub fn reconcile(&mut self, root: &Path) -> (Vec<Entry>, Vec<Entry>) {
+        let key = |v: &str, a: &str, n: &str| {
+            format!(
+                "{}/{}/{}",
+                v.to_lowercase(),
+                a.to_lowercase(),
+                n.to_lowercase()
+            )
+        };
+        let mut found = std::collections::BTreeSet::new();
+        let mut added = Vec::new();
+        let known: std::collections::BTreeSet<String> = self
+            .entries
+            .iter()
+            .map(|e| key(&e.vendor, &e.app, &e.version))
+            .collect();
+        for vendor in subfolders(root) {
+            for app in subfolders(&vendor) {
+                for version in subfolders(&app) {
+                    let Some(p) = PackagePath::from_project_dir(root, &version) else {
+                        continue;
+                    };
+                    let k = key(&p.vendor, &p.app, &p.version);
+                    if known.contains(&k) {
+                        found.insert(k);
+                    } else if p.exists() {
+                        added.push(entry_for(&p));
+                    }
+                }
+            }
+        }
+        let (kept, dropped): (Vec<Entry>, Vec<Entry>) = std::mem::take(&mut self.entries)
+            .into_iter()
+            .partition(|e| found.contains(&key(&e.vendor, &e.app, &e.version)));
+        self.entries = kept;
+        self.entries.extend(added.iter().cloned());
+        self.sort();
+        (added, dropped)
+    }
+
     fn sort(&mut self) {
         self.entries.sort_by(|a, b| {
             (a.vendor.to_ascii_lowercase(), a.app.to_ascii_lowercase())
@@ -270,23 +316,9 @@ pub fn scan(root: &Path) -> Result<Index> {
         schema: 1,
         entries: Vec::new(),
     };
-    let dirs = |p: &Path| -> Vec<std::path::PathBuf> {
-        std::fs::read_dir(p)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
-            .map(|e| e.path())
-            .filter(|p| {
-                !p.file_name()
-                    .and_then(|n| n.to_str())
-                    .is_some_and(|n| n.starts_with('.'))
-            })
-            .collect()
-    };
-    for vendor in dirs(root) {
-        for app in dirs(&vendor) {
-            for version in dirs(&app) {
+    for vendor in subfolders(root) {
+        for app in subfolders(&vendor) {
+            for version in subfolders(&app) {
                 if !version
                     .join(PROJECT)
                     .join(adtwrap_types::PROJECT_FILE)
@@ -304,10 +336,62 @@ pub fn scan(root: &Path) -> Result<Index> {
     Ok(index)
 }
 
+/// The folders in `p`, without those whose name starts with a dot.
+fn subfolders(p: &Path) -> Vec<std::path::PathBuf> {
+    std::fs::read_dir(p)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .map(|e| e.path())
+        .filter(|p| {
+            !p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with('.'))
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use adtwrap_types::{App, Project};
+
+    /// The check at start lists folders and reads only what is new: what the index says
+    /// about a package it knows stays, a new folder is added and a removed one dropped.
+    #[test]
+    fn the_index_is_checked_against_the_folders_without_reading_every_package() {
+        let dir = tempfile::tempdir().unwrap();
+        let make = |ver: &str| {
+            let p = PackagePath::new(dir.path(), "Igor Pavlov", "7-Zip", ver).unwrap();
+            p.create(Project::new(App::new("Igor Pavlov", "7-Zip", ver)), "")
+                .unwrap();
+            p
+        };
+        make("23.01");
+        let gone = make("24.09");
+        let mut idx = scan(dir.path()).unwrap();
+        // What only the index knows about a package is kept by the check.
+        idx.entries[0].packager = Some("from the index".into());
+        let kept = idx.entries[0].version.clone();
+
+        std::fs::remove_dir_all(gone.dir()).unwrap();
+        make("25.01");
+        std::fs::create_dir_all(dir.path().join("Igor Pavlov").join("7-Zip").join("empty"))
+            .unwrap();
+        let (added, dropped) = idx.reconcile(dir.path());
+        let versions = |es: &[Entry]| es.iter().map(|e| e.version.clone()).collect::<Vec<_>>();
+        assert_eq!(versions(&added), ["25.01"]);
+        assert_eq!(versions(&dropped), ["24.09"]);
+        assert_eq!(idx.entries.len(), 2);
+        if kept == "23.01" {
+            let e = idx.entries.iter().find(|e| e.version == "23.01").unwrap();
+            assert_eq!(e.packager.as_deref(), Some("from the index"));
+        }
+        // Nothing to do the second time.
+        let (added, dropped) = idx.reconcile(dir.path());
+        assert!(added.is_empty() && dropped.is_empty());
+    }
 
     #[test]
     fn scan_upsert_and_reload() {

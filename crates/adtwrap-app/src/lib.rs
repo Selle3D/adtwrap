@@ -89,6 +89,30 @@ pub fn validate(project_dir: &Path, psadt_version: &str) -> Result<Vec<Diagnosti
     ))
 }
 
+/// The packager's settings with what the company has decided for everyone laid over them:
+/// the deployment tools it uses and the toolkit version its packages are built with. What
+/// the company does not say stays the packager's own choice.
+pub fn effective(
+    settings: &adtwrap_workspace::Settings,
+    company: &adtwrap_workspace::Company,
+) -> adtwrap_workspace::Settings {
+    let mut s = settings.clone();
+    let tools = &company.config.features;
+    s.features.intune = tools.intune.unwrap_or(s.features.intune);
+    s.features.sccm = tools.sccm.unwrap_or(s.features.sccm);
+    s.features.workspaceone = tools.workspaceone.unwrap_or(s.features.workspaceone);
+    if let Some(version) = company
+        .config
+        .psadt_version
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+    {
+        s.psadt.default_version = version.to_string();
+    }
+    s
+}
+
 /// Finds the company whose root holds `path`, if any.
 pub fn company_for(
     settings: &adtwrap_workspace::Settings,

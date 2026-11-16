@@ -115,7 +115,7 @@ pub struct Paths {
     /// settings written by an earlier version load, and dropped the next time they are saved.
     #[serde(skip_serializing)]
     pub intune_win_app_util: Option<PathBuf>,
-    /// Where Windows Sandbox runs are prepared; defaults to `%USERPROFILE%.adtwrapsandbox`.
+    /// Where Windows Sandbox runs are prepared; defaults to `%USERPROFILE%\.adtwrap\sandbox`.
     /// Must be a local folder outside AppData.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sandbox: Option<PathBuf>,

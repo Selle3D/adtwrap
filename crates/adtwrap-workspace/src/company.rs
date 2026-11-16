@@ -17,6 +17,18 @@ pub const FILE: &str = "company.toml";
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct CompanyConfig {
+    /// What the company is called in adtwrap: the name every packager who joins the folder
+    /// gets for it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// The deployment tools the company uses; what is not said here is each packager's
+    /// own choice.
+    #[serde(skip_serializing_if = "CompanyFeatures::is_empty")]
+    pub features: CompanyFeatures,
+    /// The PSAppDeployToolkit version the company's packages are built with; without it,
+    /// each packager's own setting.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub psadt_version: Option<String>,
     /// Shown in PSADT dialogs (`Toolkit.CompanyName`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub company_name: Option<String>,
@@ -36,6 +48,24 @@ pub struct CompanyConfig {
     pub intune: Intune,
     pub sccm: Sccm,
     pub signing: Signing,
+}
+
+/// The deployment tools a company has decided on, for everyone: on, off, or not said.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct CompanyFeatures {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub intune: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sccm: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub workspaceone: Option<bool>,
+}
+
+impl CompanyFeatures {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 /// Paths are relative to `<root>\.adtwrap`.
@@ -246,14 +276,15 @@ impl Company {
     }
 }
 
-/// The name everyone who joins a company folder gets for it: the company name in its
-/// settings, or the folder's own name.
+/// The name everyone who joins a company folder gets for it: the name in its settings
+/// (or, in a folder from before it had one, the company name shown in dialogs), or the
+/// folder's own name.
 pub fn shared_name(root: &Path, config: &CompanyConfig) -> String {
-    config
-        .company_name
-        .as_deref()
+    [&config.name, &config.company_name]
+        .into_iter()
+        .filter_map(|n| n.as_deref())
         .map(str::trim)
-        .filter(|n| !n.is_empty())
+        .find(|n| !n.is_empty())
         .map(str::to_string)
         .or_else(|| root.file_name()?.to_str().map(str::to_string))
         .unwrap_or_else(|| root.display().to_string())
@@ -315,7 +346,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let contoso = dir.path().join("contoso-packages");
         let mut c = Company::init("x", &contoso).unwrap();
-        c.config.company_name = Some("Contoso Ltd".into());
+        c.config.name = Some("Contoso Ltd".into());
         c.save().unwrap();
         std::fs::create_dir_all(c.templates_dir().join("quiet")).unwrap();
         Company::init("x", &dir.path().join("Fabrikam")).unwrap();

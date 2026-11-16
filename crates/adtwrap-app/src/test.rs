@@ -328,6 +328,8 @@ impl Target {
     /// Adds runs to `Documentation\test-runs.json` and rewrites the report.
     pub fn record(&self, runs: &[TestRun]) -> Result<()> {
         record(&self.package, runs)?;
+        // How the last test went is in the index.
+        crate::new::update_index_at(&self.package.root, &self.package);
         refresh_report(&self.pd, &self.package)
     }
 }
@@ -892,6 +894,7 @@ pub fn rejudge_tests(company: &Company, project_dir: &Path) -> Result<Vec<TestRu
         &package.documentation().join(TEST_RUNS),
         &serde_json::to_string_pretty(&runs).expect("test runs serialise"),
     )?;
+    crate::new::update_index_at(&package.root, &package);
     refresh_report(&pd, &package)?;
     Ok(runs)
 }

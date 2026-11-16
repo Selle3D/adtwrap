@@ -365,6 +365,61 @@ cargo tauri dev
 Set `ADTWRAP_SETTINGS_DIR` to a scratch folder to try the window without touching
 `%APPDATA%\adtwrap`.
 
+## Working as a team
+
+Several packagers can work against the same company folders at the same time, each on their
+own computer. Put the companies next to each other in one folder on a file share:
+
+```text
+\\server\Packaging\
+├── Contoso\      .adtwrap\ (settings, templates, index), then Vendor\App\Version\…
+└── Fabrikam\
+```
+
+**Setting up.** One packager sets up each company: "Create a new company…" in the window, or
+`adtwrap company add --create "Contoso" \\server\Packaging\Contoso`. Everything that belongs
+to the company lives in its `.adtwrap` folder: `company.toml`, the templates, the footprint
+ignore list and the package index. Passwords and sign-ins never do; they stay in each
+packager's Windows Credential Manager.
+
+**A new packager** starts adtwrap, chooses "Find companies in a folder…", points at
+`\\server\Packaging` and ticks the companies to work with (`adtwrap company find
+\\server\Packaging --add` does the same). Nothing is created, and every packager gets the
+company under the same name, the one in its settings. The folder is remembered: when a
+colleague sets up another company there, Settings → Company says so.
+
+**Who may change what** is decided by the folder's permissions, not by adtwrap. A packager
+without write access to a company's `.adtwrap` folder sees its settings and templates
+read-only and can still make, build and test packages. Give write access to `.adtwrap` to
+those who look after the templates, and to the package folders to everyone who packages.
+
+**What the company decides for everyone** is set in Settings by someone with write access and
+kept in `company.toml`: which deployment tools are used (Intune, Configuration Manager,
+Workspace ONE) and which PSAppDeployToolkit version packages are built with. What the company
+leaves open is each packager's own choice.
+
+**Working at the same time.**
+
+- One packager edits a version at a time. The first to open it has it; others open it
+  read-only and can take it over, which the first one is told. A package left open for twelve
+  hours can be opened by anyone.
+- Two packagers who create the same package or version at the same moment: one gets it, the
+  other is told it exists.
+- A template or template script someone else saved since it was opened is not written over:
+  the save is refused and the window offers to reload it.
+- Company settings, the ignore list and the index are changed one packager at a time, each
+  from what is in the folder at that moment, so two changes to different fields both stay.
+- The window brings itself up to date when it gets focus (the package tree, who has a package
+  open, templates and company settings), and "Rescan" reads every package again when the
+  folders were changed outside adtwrap.
+
+**Keep to yourself:** the PSAppDeployToolkit cache (Settings → Toolkit) and the Windows
+Sandbox folder are each packager's own. A cache on a share lets one packager's fetch break
+another's running build, and Windows Sandbox cannot use a share at all.
+
+**Updating adtwrap.** Update every packager before a company starts using something new in
+`company.toml`: an older adtwrap refuses a settings file with fields it does not know.
+
 ## Release
 
 ```powershell

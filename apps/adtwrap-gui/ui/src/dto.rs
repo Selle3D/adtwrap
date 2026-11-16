@@ -148,6 +148,74 @@ pub struct CompanyView {
     pub templates_problem: Option<String>,
 }
 
+impl CompanyView {
+    /// What the company has decided for everyone, read from its `config`.
+    pub fn choices(&self) -> CompanyChoices {
+        CompanyChoices::deserialize(&self.config).unwrap_or_default()
+    }
+}
+
+/// What a company decides for every packager in company.toml: what it is called in
+/// adtwrap, the deployment tools it uses and its toolkit version. What it leaves unset
+/// stays each packager's own choice.
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default)]
+pub struct CompanyChoices {
+    pub name: Option<String>,
+    pub features: CompanyFeatures,
+    pub psadt_version: Option<String>,
+}
+
+impl CompanyChoices {
+    /// The toolkit version the company builds with, when it has set one.
+    pub fn psadt(&self) -> Option<&str> {
+        self.psadt_version
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+    }
+}
+
+/// The deployment tools a company has decided on: on, off, or each packager's choice.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Deserialize)]
+#[serde(default)]
+pub struct CompanyFeatures {
+    pub intune: Option<bool>,
+    pub sccm: Option<bool>,
+    pub workspaceone: Option<bool>,
+}
+
+impl CompanyFeatures {
+    /// The company's choice for the tool `key` (`intune`, `sccm`, `workspaceone`).
+    pub fn get(&self, key: &str) -> Option<bool> {
+        match key {
+            "intune" => self.intune,
+            "sccm" => self.sccm,
+            _ => self.workspaceone,
+        }
+    }
+
+    /// `own` with what the company has decided laid over it.
+    pub fn over(&self, own: Features) -> Features {
+        Features {
+            intune: self.intune.unwrap_or(own.intune),
+            sccm: self.sccm.unwrap_or(own.sccm),
+            workspaceone: self.workspaceone.unwrap_or(own.workspaceone),
+        }
+    }
+}
+
+impl Features {
+    /// The packager's choice for the tool `key` (`intune`, `sccm`, `workspaceone`).
+    pub fn get(&self, key: &str) -> bool {
+        match key {
+            "intune" => self.intune,
+            "sccm" => self.sccm,
+            _ => self.workspaceone,
+        }
+    }
+}
+
 fn yes() -> bool {
     true
 }
@@ -221,6 +289,17 @@ pub struct Entry {
     /// When it was last published.
     #[serde(default)]
     pub published: Option<String>,
+}
+
+/// How the package index on screen was read, or is being read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IndexRead {
+    /// `index.json` as it is.
+    Index,
+    /// The index brought in line with the folders by listing them.
+    Check,
+    /// Every package read again (Rescan, or no index yet).
+    Full,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
