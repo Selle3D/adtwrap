@@ -8,21 +8,21 @@ PSAppDeployToolkit {{ psadt_version }} ({{ psadt_source }}). Template: `{{ templ
 | Property | Value |
 |---|---|
 | File | `{{ source.file }}` |
-{%- if source.sha256 %}
+{% if source.sha256 %}
 | SHA256 | `{{ source.sha256 }}` |
-{%- endif %}
-{%- if source.framework %}
+{% endif %}
+{% if source.framework %}
 | Framework | {{ source.framework }} |
-{%- endif %}
-{%- if source.product_code %}
+{% endif %}
+{% if source.product_code %}
 | ProductCode | `{{ source.product_code }}` |
-{%- endif %}
-{%- if source.upgrade_code %}
+{% endif %}
+{% if source.upgrade_code %}
 | UpgradeCode | `{{ source.upgrade_code }}` |
-{%- endif %}
-{%- if source.product_version %}
+{% endif %}
+{% if source.product_version %}
 | ProductVersion | {{ source.product_version }} |
-{%- endif %}
+{% endif %}
 | Signer | {{ source.signer or "not signed" }} |
 {% else %}
 No installer was read for this package.
