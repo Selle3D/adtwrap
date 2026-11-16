@@ -163,12 +163,28 @@ pub fn ContextMenu() -> impl IntoView {
         if key == "F5" || (ctrl && matches!(key.as_str(), "r" | "R" | "p" | "P")) {
             e.prevent_default();
         }
+        // Ctrl+S saves what is waiting, in a field too; WebView2 would offer to save the
+        // page as a file instead. Not while a dialog is open: its fields are not saved yet.
+        if ctrl && !e.alt_key() && matches!(key.as_str(), "s" | "S") {
+            e.prevent_default();
+            if c.modal.with_untracked(|m| *m == Modal::None) {
+                c.save_all();
+            }
+            return;
+        }
         if key == "Escape" && c.menu.with_untracked(Option::is_some) {
             e.prevent_default();
             c.menu.set(None);
         } else if key == "Escape" && c.activity_open.get_untracked() {
             e.prevent_default();
             c.activity_open.set(false);
+        } else if key == "Escape"
+            && !e.default_prevented()
+            && c.modal.with_untracked(|m| *m != Modal::None)
+        {
+            // Focus left the dialog (a click on its backdrop text): it still closes.
+            e.prevent_default();
+            c.modal.set(Modal::None);
         }
         if ctrl && !e.alt_key() && !e.default_prevented() {
             let in_field = e
@@ -306,6 +322,93 @@ fn render(items: Vec<Item>) -> AnyView {
         .into_any()
 }
 
+/// Where an arrow key moves focus among `items` from `current`: Down and Up for a
+/// `vertical` list, Right and Left for a row, Home and End to the ends. `wrap` goes round
+/// from the last to the first. None for any other key.
+pub fn arrow_target(
+    items: &[Element],
+    current: &Element,
+    key: &str,
+    vertical: bool,
+    wrap: bool,
+) -> Option<Element> {
+    let n = items.len();
+    if n == 0 {
+        return None;
+    }
+    let (next, prev) = if vertical {
+        ("ArrowDown", "ArrowUp")
+    } else {
+        ("ArrowRight", "ArrowLeft")
+    };
+    let at = items.iter().position(|b| b == current);
+    let to = match key {
+        "Home" => 0,
+        "End" => n - 1,
+        k if k == next => match at {
+            None => 0,
+            Some(i) if i + 1 < n => i + 1,
+            Some(_) if wrap => 0,
+            Some(i) => i,
+        },
+        k if k == prev => match at {
+            None => n - 1,
+            Some(0) if wrap => n - 1,
+            Some(0) => 0,
+            Some(i) => i - 1,
+        },
+        _ => return None,
+    };
+    items.get(to).cloned()
+}
+
+/// The elements matching `selector` under `root`, in document order.
+pub fn all_under(root: &Element, selector: &str) -> Vec<Element> {
+    root.query_selector_all(selector)
+        .map(|l| {
+            (0..l.length())
+                .filter_map(|i| l.item(i)?.dyn_into().ok())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Arrow keys in a tab list (`role=tablist` on `list`): move to the next tab and show it, as
+/// a click on it does. Both directions work, since the step rail turns into a row in a
+/// narrow window. Only the selected tab is in the Tab order (`tabindex`).
+/// `e` comes from the tab list's own `on:keydown`.
+pub fn tab_keys(e: &ev::KeyboardEvent) {
+    let Some(list) = e
+        .current_target()
+        .and_then(|t| t.dyn_into::<Element>().ok())
+    else {
+        return;
+    };
+    let list = &list;
+    let Some(active) = web_sys::window()
+        .and_then(|w| w.document())
+        .and_then(|d| d.active_element())
+    else {
+        return;
+    };
+    let tabs: Vec<Element> = all_under(list, "[role=tab]")
+        .into_iter()
+        .filter(|t| {
+            t.dyn_ref::<HtmlElement>()
+                .is_some_and(|h| h.offset_parent().is_some())
+        })
+        .collect();
+    let key = e.key();
+    let to = arrow_target(&tabs, &active, &key, true, true)
+        .or_else(|| arrow_target(&tabs, &active, &key, false, true));
+    if let Some(t) = to {
+        e.prevent_default();
+        let t = t.unchecked_into::<HtmlElement>();
+        t.click();
+        let _ = t.focus();
+    }
+}
+
 /// Arrow keys move through the items of the list in focus, Right and Left into and out of
 /// a submenu; Enter and Space are the buttons' own.
 fn keys(e: ev::KeyboardEvent) {
@@ -340,18 +443,7 @@ fn keys(e: ev::KeyboardEvent) {
     match e.key().as_str() {
         "ArrowDown" | "ArrowUp" => {
             e.prevent_default();
-            let all = buttons(&ul);
-            if all.is_empty() {
-                return;
-            }
-            let i = all.iter().position(|b| *b == active).unwrap_or(0);
-            let n = all.len();
-            let next = if e.key() == "ArrowDown" {
-                (i + 1) % n
-            } else {
-                (i + n - 1) % n
-            };
-            focus(all.get(next).cloned());
+            focus(arrow_target(&buttons(&ul), &active, &e.key(), true, true));
         }
         "ArrowRight" => {
             if let Some(sub) = li.query_selector(":scope > ul").ok().flatten() {

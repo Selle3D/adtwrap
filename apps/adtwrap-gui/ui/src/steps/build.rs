@@ -8,6 +8,7 @@ use serde_json::json;
 use super::{diag_list, head};
 use crate::api;
 use crate::state::ctx;
+use crate::widgets::log_view;
 
 pub fn view() -> impl IntoView {
     let c = ctx();
@@ -17,20 +18,6 @@ pub fn view() -> impl IntoView {
             p.iter()
                 .flat_map(|p| p.diagnostics.iter().cloned())
                 .collect::<Vec<_>>()
-        })
-    };
-    let log = move || {
-        c.build_log.with(|l| {
-            l.iter()
-                .map(|line| {
-                    let class = if line.starts_with("wrote") || line.starts_with("copied") {
-                        "ok"
-                    } else {
-                        ""
-                    };
-                    view! { <div class=class>{line.clone()}</div> }
-                })
-                .collect_view()
         })
     };
     // Whether the release on disk was built from the project as it is now; known for a
@@ -70,7 +57,7 @@ pub fn view() -> impl IntoView {
                                 spawn_local(async move { if let Err(e) = api::run("show_in_explorer", json!({ "path": p })).await { c.say(e) } });
                             }>"Show in Explorer"</button>
                             <button class="btn small" type="button" prop:disabled=move || c.test_running.get() || c.read_only()
-                                title="Run the test (Ctrl+T)" on:click=move |_| c.test(false)>"Test it"</button>
+                                title="Run test (Ctrl+T)" on:click=move |_| c.test(false)>"Run test"</button>
                         </div>
                     </section>
                 }
@@ -116,17 +103,25 @@ pub fn view() -> impl IntoView {
             </div>
             <div class="row-actions">
                 <button class="btn primary" type="button" title="Build (Ctrl+B)" prop:disabled=move || c.building.get() || c.read_only()
-                    on:click=move |_| c.build()>{move || if c.building.get() { "Building…" } else { "Build release" }}</button>
+                    on:click=move |_| c.build()>{move || if c.building.get() { "Building…" } else { "Build" }}</button>
                 <button class="btn" type="button" prop:disabled=move || c.building.get() || c.test_running.get() || c.read_only()
                     title="Builds, then runs the test in Windows Sandbox with the choices on the Test step (Ctrl+Shift+B)"
                     on:click=move |_| c.build_and_test()>"Build and test"</button>
                 {move || c.running_for(c.build_timer).map(|t| view! { <span class="hint elapsed">{format!("Building for {t}")}</span> })}
             </div>
-            <Show when=move || !c.build_log.with(Vec::is_empty)>
-                <div class="log" style="margin-top:12px">{log}</div>
-            </Show>
+            {log_view(c.build_log, build_line)}
         </section>
         {result}
+        {super::publish::next_line(super::Step::Build)}
+    }
+}
+
+/// What the build wrote or copied stands out in its log.
+pub fn build_line(line: &str) -> &'static str {
+    if line.starts_with("wrote") || line.starts_with("copied") {
+        "ok"
+    } else {
+        ""
     }
 }
 

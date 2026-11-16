@@ -555,7 +555,7 @@ CHAPTERS = [
                 "fields": [
                     ("Deployment tools", "Switch Microsoft Intune, Configuration Manager (SCCM) and Workspace ONE on or off. "
                                          "With all three off the Publish step is hidden."),
-                    ("Intune", "IntuneWinAppUtil.exe (optional; on this computer), tenant ID and app registration."),
+                    ("Intune", "Tenant ID and app registration."),
                     ("Configuration Manager", "Site server, site code, content source share and distribution point groups."),
                     ("Code signing", "Signs the generated scripts: <b>Not signed</b>, <b>Certificate thumbprint</b>, <b>PFX file</b> "
                                      "(its password is asked for, never stored) or Azure Trusted Signing (not yet), with a timestamp server."),

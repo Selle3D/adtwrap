@@ -123,27 +123,62 @@ pub fn sccm_script_to_run(
             built.display()
         )));
     }
-    // The script hands the detection script to Configuration Manager, which runs it as
-    // SYSTEM on every client: it must be the one adtwrap generates too.
-    let detect_name = crate::build::detect_script_name(&pd.project);
+    let dir = private_dir("adtwrap-sccm-")?;
+    let script = dir.path().join(SCCM_SCRIPT);
+    std::fs::write(&script, &on_share).map_err(io(&script))?;
+    let checked = checked_copy(company, &pd.project, &package, env, dir.path())?;
+    Ok(SccmScript {
+        _dir: dir,
+        script,
+        release,
+        content: checked.content,
+        detection: checked.detection,
+    })
+}
+
+/// A temporary folder only the current user can write.
+pub(crate) fn private_dir(prefix: &str) -> Result<tempfile::TempDir> {
+    tempfile::Builder::new()
+        .prefix(prefix)
+        .tempdir()
+        .map_err(io(std::env::temp_dir()))
+}
+
+/// What a publish hands on, checked and copied out of the share.
+pub(crate) struct Checked {
+    /// The copy of `Release\PSADT`.
+    pub content: PathBuf,
+    /// The copy of the detection script.
+    pub detection: PathBuf,
+    /// Its text, signature block included.
+    pub detection_text: String,
+}
+
+/// Copies the detection script and `Release\PSADT` of `package` into `dir`, checking the
+/// script against the one adtwrap generates for `project` and every file of the release
+/// against the build's manifest. Configuration Manager and Intune run both as SYSTEM on
+/// every client, so nothing changed on the share since the build may go out.
+pub(crate) fn checked_copy(
+    company: &Company,
+    project: &Project,
+    package: &PackagePath,
+    env: &Env,
+    dir: &Path,
+) -> Result<Checked> {
+    let release = package.release();
+    let detect_name = crate::build::detect_script_name(project);
     let detection = release.join("Detection").join(&detect_name);
     let detect = std::fs::read_to_string(&detection).unwrap_or_default();
-    if without_signature(&detect) != adtwrap_gen::detect::render(&pd.project, &env.generator) {
+    if without_signature(&detect) != adtwrap_gen::detect::render(project, &env.generator) {
         return Err(Error::Other(format!(
             "{} is not the detection script adtwrap generates for this package. Build the \
              package again before publishing.",
             detection.display()
         )));
     }
-    let dir = tempfile::Builder::new()
-        .prefix("adtwrap-sccm-")
-        .tempdir()
-        .map_err(io(std::env::temp_dir()))?;
-    let script = dir.path().join(SCCM_SCRIPT);
-    std::fs::write(&script, &on_share).map_err(io(&script))?;
-    let private_detection = dir.path().join(&detect_name);
+    let private_detection = dir.join(&detect_name);
     std::fs::write(&private_detection, &detect).map_err(io(&private_detection))?;
-    let content = dir.path().join("PSADT");
+    let content = dir.join("PSADT");
     copy_checked(
         &release.join("PSADT"),
         &release
@@ -152,13 +187,34 @@ pub fn sccm_script_to_run(
         &content,
         crate::sign::enabled(company),
     )?;
-    Ok(SccmScript {
-        _dir: dir,
-        script,
-        release,
+    Ok(Checked {
         content,
         detection: private_detection,
+        detection_text: detect,
     })
+}
+
+/// Notes a publication in the package's `published.json` and the company index. Failing to
+/// note it does not fail the publish, which has happened.
+pub fn record(company: &Company, package: &PackagePath, to: &str, id: Option<String>, env: &Env) {
+    let when = env
+        .datetime
+        .get(..16)
+        .unwrap_or(&env.date)
+        .replace('T', " ");
+    let entry = adtwrap_workspace::index::Published {
+        to: to.into(),
+        when,
+        by: env.user.clone(),
+        id,
+    };
+    if adtwrap_workspace::index::record_published(package, entry).is_ok() {
+        let mut idx = adtwrap_workspace::index::Index::load(&company.root).unwrap_or_default();
+        if !idx.entries.is_empty() {
+            idx.upsert(adtwrap_workspace::index::entry_for(package));
+            let _ = idx.save(&company.root);
+        }
+    }
 }
 
 #[derive(serde::Deserialize)]

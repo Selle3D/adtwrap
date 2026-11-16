@@ -25,8 +25,6 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-mod net;
-
 const RELEASES: &str =
     "https://api.github.com/repos/PSAppDeployToolkit/PSAppDeployToolkit/releases";
 const ASSET: &str = "PSAppDeployToolkit_Template_v4.zip";
@@ -218,9 +216,17 @@ struct Record {
     files: BTreeMap<String, String>,
 }
 
-/// The record file for `dir`, named by a hash of its canonical path.
+/// The record file for `dir`, named by a hash of its canonical path. A folder that is not
+/// there yet is named through its parent, so that it has the same record before it is put
+/// in place as after.
 fn record_path(records: &Path, dir: &Path) -> PathBuf {
-    let canonical = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let canonical = std::fs::canonicalize(dir)
+        .ok()
+        .or_else(|| {
+            let parent = std::fs::canonicalize(dir.parent()?).ok()?;
+            Some(parent.join(dir.file_name()?))
+        })
+        .unwrap_or_else(|| dir.to_path_buf());
     let key = canonical.display().to_string().to_lowercase();
     records.join(format!("{}.json", hex(&Sha256::digest(key.as_bytes()))))
 }
@@ -240,6 +246,31 @@ fn write_record(records: &Path, dir: &Path, files: &BTreeMap<String, String>) ->
     };
     let text = serde_json::to_string_pretty(&record).expect("serialises");
     std::fs::write(&path, text).map_err(io(path.display()))
+}
+
+/// Drops the record of `dir`, so that the folder is not used until it has a record again.
+fn forget_record(records: &Path, dir: &Path) -> Result<()> {
+    let path = record_path(records, dir);
+    match std::fs::remove_file(&path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(io(path.display())(e)),
+        _ => Ok(()),
+    }
+}
+
+/// Moves the verified folder `tmp` into place as `target` and records its files. The old
+/// record goes first: stopped anywhere on the way, the cache is left without a record, which
+/// has the toolkit fetched and verified again, and never with a record of other files, which
+/// would refuse it until the folder was removed by hand.
+fn place(
+    records: &Path,
+    tmp: &Path,
+    target: &Path,
+    files: &BTreeMap<String, String>,
+) -> Result<()> {
+    forget_record(records, target)?;
+    let _ = std::fs::remove_dir_all(target);
+    std::fs::rename(tmp, target).map_err(io(target.display()))?;
+    write_record(records, target, files)
 }
 
 /// The cached toolkit for `version`, checked against the packager's record of the hashes
@@ -450,9 +481,7 @@ fn install(
         copy_dir(&own, &tmp)?;
         let marker = serde_json::to_string_pretty(&toolkit).expect("serialises");
         std::fs::write(tmp.join(MARKER), marker).map_err(io("toolkit marker"))?;
-        let _ = std::fs::remove_dir_all(&target);
-        std::fs::rename(&tmp, &target).map_err(io(target.display()))?;
-        write_record(records, &target, &toolkit.files)?;
+        place(records, &tmp, &target, &toolkit.files)?;
         Ok(toolkit)
     })();
     let _ = std::fs::remove_dir_all(&own);
@@ -643,7 +672,7 @@ struct Asset {
 /// The template asset's URL and SHA256 for a release.
 fn release_asset(version: &str) -> Result<(String, Option<String>)> {
     let url = format!("{RELEASES}/tags/{version}");
-    let body = net::agent(&url)
+    let body = adtwrap_net::agent(&url)
         .get(&url)
         .header("User-Agent", "adtwrap")
         .header("Accept", "application/vnd.github+json")
@@ -666,7 +695,7 @@ fn release_asset(version: &str) -> Result<(String, Option<String>)> {
 }
 
 fn from_download(url: &str, sha256: Option<&str>, dest: &Path) -> Result<()> {
-    let bytes = net::agent(url)
+    let bytes = adtwrap_net::agent(url)
         .get(url)
         .header("User-Agent", "adtwrap")
         .call()
@@ -919,6 +948,49 @@ mod tests {
             t.read_verified(Path::new("added.ps1")),
             Err(Error::Verify(_))
         ));
+    }
+
+    /// A toolkit folder with a marker that matches its files, as `install` leaves in `tmp`.
+    fn toolkit_folder(dir: &Path, script: &str) -> BTreeMap<String, String> {
+        std::fs::create_dir_all(dir.join(MODULE)).unwrap();
+        std::fs::write(dir.join("Invoke-AppDeployToolkit.ps1"), script).unwrap();
+        std::fs::write(dir.join(MODULE).join(format!("{MODULE}.psd1")), "@{}").unwrap();
+        let mut t = test_toolkit();
+        t.files = hash_tree(dir).unwrap();
+        std::fs::write(dir.join(MARKER), serde_json::to_string(&t).unwrap()).unwrap();
+        t.files
+    }
+
+    /// The script of a toolkit made from the local module carries the day it was made, so a
+    /// new folder never matches the record of the one before it.
+    #[test]
+    fn a_toolkit_stopped_on_its_way_into_the_cache_is_fetched_again() {
+        let cache = tempfile::tempdir().unwrap();
+        let records = tempfile::tempdir().unwrap();
+        let target = version_dir(cache.path(), "9.9.9");
+        let tmp = cache.path().join("psadt").join(".9.9.9.tmp");
+        let checked = || checked_cache(cache.path(), records.path(), "9.9.9");
+
+        // The record is the same file whether the folder is there yet or not.
+        std::fs::create_dir_all(cache.path().join("psadt")).unwrap();
+        let before = record_path(records.path(), &target);
+        let first = toolkit_folder(&tmp, "made on the first day");
+        place(records.path(), &tmp, &target, &first).unwrap();
+        assert_eq!(record_path(records.path(), &target), before);
+        assert_eq!(checked().unwrap().unwrap().files, first);
+
+        // The folder is removed by hand and the next one gets as far as into place, with no
+        // record written: it is not used, and not refused either.
+        std::fs::remove_dir_all(&target).unwrap();
+        toolkit_folder(&tmp, "made on the second day");
+        forget_record(records.path(), &target).unwrap();
+        std::fs::rename(&tmp, &target).unwrap();
+        assert!(checked().unwrap().is_none());
+
+        // The one after that replaces it and is used.
+        let third = toolkit_folder(&tmp, "made on the third day");
+        place(records.path(), &tmp, &target, &third).unwrap();
+        assert_eq!(checked().unwrap().unwrap().files, third);
     }
 
     /// A new toolkit is filled, verified and hashed in the packager's own folder, never in

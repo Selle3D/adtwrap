@@ -22,6 +22,13 @@ extern "C" {
     fn ed_dispose(id: f64);
     #[wasm_bindgen(js_namespace = adtEditor, js_name = setFiles)]
     fn ed_set_files(files: JsValue);
+    #[wasm_bindgen(js_namespace = adtEditor, js_name = setTheme)]
+    fn ed_set_theme();
+}
+
+/// The window's theme was applied: the editors take its colours.
+pub fn refresh_theme() {
+    ed_set_theme();
 }
 
 /// The package's file names, offered when a parameter wants a file.

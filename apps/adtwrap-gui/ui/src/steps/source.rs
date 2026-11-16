@@ -11,32 +11,39 @@ use crate::state::{Step, ctx};
 pub fn view() -> impl IntoView {
     let c = ctx();
     c.span.set(None);
+    // Copying a large installer to a share takes a while; one import at a time.
+    let importing = RwSignal::new(false);
     let import = move |_| {
         let Some(dir) = c.project_dir() else { return };
+        importing.set(true);
         spawn_local(async move {
             let Ok(Some(path)) =
                 api::call::<Option<String>>("pick_file", json!({ "kind": "installer" })).await
             else {
+                importing.try_set(false);
                 return;
             };
             // Save what is pending first: the import rewrites the project file.
             c.save_now().await;
-            match api::call::<Vec<String>>(
+            let name = c.package_name();
+            let r = api::call::<Vec<String>>(
                 "import_installer",
-                json!({ "project_dir": dir, "installer": path.clone() }),
+                json!({ "project_dir": dir.clone(), "installer": path.clone() }),
             )
-            .await
-            {
+            .await;
+            importing.try_set(false);
+            match r {
                 Ok(changes) => {
                     c.note(format!(
-                        "Imported {} into {}: {}",
+                        "Imported {} into {name}: {}",
                         super::file_name(&path),
-                        c.package_name(),
                         changes.join("; ")
                     ));
-                    c.reload();
+                    if c.project_dir().as_deref() == Some(dir.as_str()) {
+                        c.reload();
+                    }
                 }
-                Err(e) => c.say(e),
+                Err(e) => c.fail(e),
             }
         });
     };
@@ -50,7 +57,7 @@ pub fn view() -> impl IntoView {
                 )
                 .await
                 {
-                    c.say(e);
+                    c.fail(e);
                 }
             });
         }
@@ -93,7 +100,8 @@ pub fn view() -> impl IntoView {
             <h3>"Files"</h3>
             {files}
             <div class="row-actions">
-                <button class="btn" type="button" prop:disabled=move || c.read_only() on:click=import>"Import installer…"</button>
+                <button class="btn" type="button" prop:disabled=move || c.read_only() || importing.get() on:click=import>
+                    {move || if importing.get() { "Importing…" } else { "Import installer…" }}</button>
                 <button class="btn" type="button" on:click=show("Files")>"Open Files folder"</button>
                 <button class="btn" type="button" on:click=show("SupportFiles")>"Open SupportFiles folder"</button>
             </div>

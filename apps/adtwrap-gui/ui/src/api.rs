@@ -19,12 +19,23 @@ pub async fn call<R: DeserializeOwned>(cmd: &str, args: impl Serialize) -> Resul
     let args = args
         .serialize(&serde_wasm_bindgen::Serializer::json_compatible())
         .map_err(|e| e.to_string())?;
+    // The backend's own messages are for people; what goes wrong between the two sides is
+    // said in words, with the command name kept for the developer console.
     match tauri_invoke(cmd, args).await {
-        Ok(v) => serde_wasm_bindgen::from_value(v).map_err(|e| format!("{cmd}: {e}")),
-        Err(e) => Err(e
-            .as_string()
-            .unwrap_or_else(|| format!("{cmd} failed: {e:?}"))),
+        Ok(v) => serde_wasm_bindgen::from_value(v).map_err(|e| {
+            console_error(&format!("{cmd}: unexpected answer: {e}"));
+            "adtwrap could not read the answer to a request; the developer console has the details."
+                .to_string()
+        }),
+        Err(e) => Err(e.as_string().unwrap_or_else(|| {
+            console_error(&format!("{cmd} failed: {e:?}"));
+            "A request to adtwrap failed; the developer console has the details.".to_string()
+        })),
     }
+}
+
+fn console_error(text: &str) {
+    web_sys::console::error_1(&JsValue::from_str(text));
 }
 
 /// Like [`call`] for commands that return nothing.

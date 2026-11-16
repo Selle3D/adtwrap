@@ -97,7 +97,6 @@ pub struct Features {
 #[serde(default)]
 pub struct Paths {
     pub psadt_cache: Option<String>,
-    pub intune_win_app_util: Option<String>,
     pub sandbox: Option<String>,
 }
 
@@ -506,4 +505,52 @@ pub struct IntuneValue {
     pub page: String,
     pub label: String,
     pub value: String,
+}
+
+/// `intune_status`: whether the package's company can publish to Intune, and who is
+/// signed in.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct IntuneStatus {
+    pub problem: Option<String>,
+    pub account: Option<String>,
+    pub previous: Option<IntunePrevious>,
+    /// The Intune app this version was published as.
+    pub published: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct IntunePrevious {
+    pub version: String,
+    pub app_id: String,
+}
+
+/// `publish_intune`'s answer.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct IntuneOutcome {
+    pub app_id: String,
+    pub url: String,
+    pub superseded: Option<IntunePrevious>,
+    pub warnings: Vec<String>,
+}
+
+/// `intune_company_status`'s answer: whether the company can sign in, and who is.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct IntuneSignIn {
+    pub problem: Option<String>,
+    pub account: Option<String>,
+}
+
+/// A line of the `build-log`, `test-log` and `publish-log` events, with the package it is
+/// about.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct LogLine {
+    pub project_dir: String,
+    pub line: String,
+}
+
+/// The `intune-progress` event.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct UploadProgress {
+    pub done: u64,
+    pub total: u64,
 }

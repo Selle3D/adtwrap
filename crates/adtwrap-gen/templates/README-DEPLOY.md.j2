@@ -34,12 +34,12 @@ The package installs for the machine and runs as SYSTEM.
 
 | Code | Meaning | Action |
 |---|---|---|
-{%- for c in app_success %}
+{% for c in app_success %}
 | {{ c }} | Success | Success |
-{%- endfor %}
-{%- for c in app_reboot %}
+{% endfor %}
+{% for c in app_reboot %}
 | {{ c }} | Restart required | Success, restart |
-{%- endfor %}
+{% endfor %}
 | 1618 | Another installation is in progress, or the welcome prompt timed out (`UI.DefaultExitCode`) | Retry |
 | 1602 | The user deferred the installation (`UI.DeferExitCode`) | Retry later |
 | 60001 | Unhandled error in the deployment script; read the log | Fail |
@@ -76,6 +76,9 @@ Configuration Manager console (try it with `-WhatIf` first). By hand:
 5. Return codes: add the restart codes above as soft or hard reboot as listed.
 {% endif %}{% if intune %}
 ## Intune
+
+adtwrap's Publish step (or `adtwrap publish intune`) adds the app with these values through
+Microsoft Graph and supersedes the previous version published from adtwrap. To add it by hand:
 
 1. Upload `Release\Intune\{{ intunewin }}` as a Windows app (Win32).
 2. Install and uninstall commands: the command lines above. Install behaviour: {% if install_as == "user" %}User{% else %}System{% endif %}.

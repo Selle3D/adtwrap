@@ -1,11 +1,15 @@
 //! The commands the front end may call.
 //!
 //! Each one is a thin wrapper over `adtwrap-app` or the crates below it. Paths that come
-//! from the front end are canonicalised and must lie inside a registered company folder;
-//! nothing here starts a process except Explorer with a checked path.
+//! from the front end are canonicalised and must lie inside a registered company folder.
+//! The processes started here are Explorer with a checked path, Windows PowerShell with
+//! the checked copy of `Publish-SCCM.ps1` (in a job, which stops it and what it started),
+//! and `taskkill` to stop that script when the job could not be made; each by its full
+//! path under the Windows folder.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use adtwrap_app::{BuildOptions, BuildReport, Env, NewPackage, NewRequest, Preview};
 use adtwrap_core::ProjectDir;
@@ -78,13 +82,13 @@ impl State {
         let s = self.settings();
         let c = s
             .company(name)
-            .ok_or_else(|| format!("no company named {name}"))?;
+            .ok_or_else(|| format!("No company named {name}"))?;
         Company::open(&c.name, &c.root).map_err(e)
     }
 
     fn active(&self) -> R<Company> {
         let s = self.settings();
-        let c = s.active().ok_or("no company is selected")?;
+        let c = s.active().ok_or("No company is selected")?;
         Company::open(&c.name, &c.root).map_err(e)
     }
 
@@ -143,6 +147,25 @@ impl State {
             );
         }
     }
+}
+
+/// A line for one of the log panes (`build-log`, `test-log`, `publish-log`), with the
+/// package it is about as the front end named it: a line for a package that is no longer
+/// open is dropped there.
+#[derive(Clone, Serialize)]
+struct LogLine {
+    project_dir: String,
+    line: String,
+}
+
+fn emit_line(app: &AppHandle, event: &str, project_dir: &str, line: impl Into<String>) {
+    let _ = app.emit(
+        event,
+        LogLine {
+            project_dir: project_dir.to_string(),
+            line: line.into(),
+        },
+    );
 }
 
 #[derive(Clone, Serialize)]
@@ -273,7 +296,7 @@ pub fn settings_update(state: tauri::State<'_, State>, patch: Value) -> R<Settin
 pub fn company_add(state: tauri::State<'_, State>, name: String, root: String) -> R<Settings> {
     let name = name.trim();
     if name.is_empty() {
-        return Err("give the company a name".into());
+        return Err("Give the company a name".into());
     }
     let root = PathBuf::from(root.trim());
     Company::init(name, &root).map_err(e)?;
@@ -299,7 +322,7 @@ pub fn company_remove(state: tauri::State<'_, State>, name: String) -> R<Setting
 pub fn company_use(state: tauri::State<'_, State>, name: String) -> R<Settings> {
     let mut s = state.settings();
     if s.company(&name).is_none() {
-        return Err(format!("no company named {name}"));
+        return Err(format!("No company named {name}"));
     }
     s.active_company = Some(name);
     state.release();
@@ -832,7 +855,7 @@ pub async fn read_doc(state: tauri::State<'_, State>, path: String) -> R<DocView
 }
 
 /// A canonical path without the `\\?\` prefix Windows adds.
-fn display(p: &Path) -> String {
+pub(crate) fn display(p: &Path) -> String {
     let s = p.display().to_string();
     s.strip_prefix(r"\\?\UNC\")
         .map(|r| format!(r"\\{r}"))
@@ -869,7 +892,7 @@ pub async fn open_project(
     let (company, dir) = state.guard(&project_dir)?;
     let pd = ProjectDir::open(&dir).map_err(e)?;
     let package = PackagePath::from_project_dir(&company.root, &pd.root)
-        .ok_or("this is not a Project folder of a package")?;
+        .ok_or("This is not a Project folder of a package")?;
     // Opening the package this window holds again (after an operation rewrote it) keeps
     // the lock, or finds it lost; it never takes it back from another window.
     let reopen = mode == "normal" && state.holds(&dir);
@@ -938,7 +961,7 @@ pub fn quit(window: tauri::Window) -> R<()> {
 fn writable(state: &State, project_dir: &str) -> R<(Company, PathBuf)> {
     let (c, dir) = state.guard(project_dir)?;
     if !state.holds(&dir) {
-        return Err("the package is open read-only".into());
+        return Err("The package is open read-only".into());
     }
     state.keep(&dir)?;
     Ok((c, dir))
@@ -980,9 +1003,7 @@ pub async fn build(
 ) -> R<BuildReport> {
     let (company, dir) = writable(&state, &project_dir)?;
     let settings = state.settings();
-    let mut log = |line: &str| {
-        let _ = app.emit("build-log", line.to_string());
-    };
+    let mut log = |line: &str| emit_line(&app, "build-log", &project_dir, line);
     let opts = BuildOptions {
         change_note: note.filter(|n| !n.trim().is_empty()),
         ..Default::default()
@@ -1138,11 +1159,11 @@ pub async fn set_icon(
     {
         Some(x) if x == "png" => std::fs::read(&src).map_err(e)?,
         Some(x) if x == "ico" => adtwrap_inspect::ico_to_png(&std::fs::read(&src).map_err(e)?)
-            .ok_or("no image could be read from that icon")?,
+            .ok_or("No image could be read from that icon")?,
         _ => adtwrap_inspect::inspect(&src)
             .map_err(e)?
             .icon_png
-            .ok_or("no icon could be read from that file")?,
+            .ok_or("No icon could be read from that file")?,
     };
     let dest = dir.join(adtwrap_core::ASSETS_DIR).join("AppIcon.png");
     std::fs::create_dir_all(dest.parent().expect("has a parent")).map_err(e)?;
@@ -1158,7 +1179,7 @@ pub async fn notes_save(
 ) -> R<()> {
     let (company, dir) = writable(&state, &project_dir)?;
     let p = PackagePath::from_project_dir(&company.root, &dir)
-        .ok_or("this is not a Project folder of a package")?;
+        .ok_or("This is not a Project folder of a package")?;
     std::fs::create_dir_all(p.documentation()).map_err(e)?;
     std::fs::write(
         p.documentation().join(adtwrap_workspace::package::NOTES),
@@ -1190,6 +1211,14 @@ fn explorer() -> PathBuf {
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
         .join("explorer.exe")
+}
+
+/// `taskkill.exe` by its full path, never one found next to adtwrap.
+fn taskkill() -> PathBuf {
+    std::env::var_os("SystemRoot")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
+        .join(r"System32\taskkill.exe")
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -1289,18 +1318,93 @@ pub async fn run_test(
     opts: adtwrap_app::TestOptions,
 ) -> R<Vec<adtwrap_gen::docs::TestRun>> {
     let (company, dir) = writable(&state, &project_dir)?;
-    let mut log = |line: &str| {
-        let _ = app.emit("test-log", line.to_string());
-    };
+    let mut log = |line: &str| emit_line(&app, "test-log", &project_dir, line);
+    let run = TESTS.start()?;
     adtwrap_app::test(
         &state.settings(),
         &company,
         &dir,
         &opts,
         &Env::current(),
+        &run.cancel,
         &mut log,
     )
-    .map_err(e)
+    .map_err(|err| match e(err) {
+        m if m == "cancelled" => "Cancelled; the run was not recorded".to_string(),
+        m => match m.strip_prefix("cancelled; ") {
+            Some(rest) => format!("Cancelled; {rest}. The run was not recorded"),
+            None => m,
+        },
+    })
+}
+
+/// The long operations of one kind (test runs, publishes, sign-ins), one at a time and each
+/// with a stop flag of its own: a Cancel reaches the run under way and no other, and never
+/// one that starts later.
+struct Runs {
+    /// What a run is, as the start of a sentence.
+    what: &'static str,
+    now: Mutex<Option<Arc<AtomicBool>>>,
+}
+
+impl Runs {
+    const fn new(what: &'static str) -> Self {
+        Self {
+            what,
+            now: Mutex::new(None),
+        }
+    }
+
+    /// Starts a run, which lasts until the [`Run`] is dropped; refused while another of
+    /// the kind is under way.
+    fn start(&'static self) -> R<Run> {
+        let mut now = self.now.lock().expect("runs lock");
+        if now.is_some() {
+            return Err(format!(
+                "{} is already under way; wait for it, or cancel it where it was started",
+                self.what
+            ));
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        *now = Some(cancel.clone());
+        Ok(Run { runs: self, cancel })
+    }
+
+    /// Asks the run under way to stop; nothing when there is none.
+    fn cancel(&self) {
+        if let Some(cancel) = self.now.lock().expect("runs lock").as_ref() {
+            cancel.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
+/// One run of [`Runs`]; dropping it makes room for the next.
+struct Run {
+    runs: &'static Runs,
+    /// Set when the run was asked to stop.
+    cancel: Arc<AtomicBool>,
+}
+
+impl Drop for Run {
+    fn drop(&mut self) {
+        *self.runs.now.lock().expect("runs lock") = None;
+    }
+}
+
+/// Test runs (in Windows Sandbox or on this computer).
+static TESTS: Runs = Runs::new("A test run");
+/// Runs of `Publish-SCCM.ps1`, dry runs included.
+static SCCM_PUBLISHES: Runs = Runs::new("A Configuration Manager publish");
+
+/// Stops the test run (`what` = `test`) or the Configuration Manager publish (`sccm`)
+/// under way.
+#[tauri::command]
+pub fn cancel_run(what: String) {
+    match what.as_str() {
+        "test" => TESTS.cancel(),
+        "sccm" => SCCM_PUBLISHES.cancel(),
+        _ => {}
+    }
 }
 
 /// The running Windows Sandbox session, if any.
@@ -1318,9 +1422,7 @@ pub async fn session_start(
     opts: adtwrap_app::SessionOptions,
 ) -> R<adtwrap_app::SessionStatus> {
     let (company, dir) = writable(&state, &project_dir)?;
-    let mut log = |line: &str| {
-        let _ = app.emit("test-log", line.to_string());
-    };
+    let mut log = |line: &str| emit_line(&app, "test-log", &project_dir, line);
     adtwrap_app::session_start(
         &state.settings(),
         &company,
@@ -1335,37 +1437,40 @@ pub async fn session_start(
 /// The company and folder of the session's package, which must be the one open for editing.
 fn session_package(state: &State) -> R<(Company, PathBuf)> {
     let s =
-        adtwrap_app::session_status(&state.settings()).ok_or("no sandbox session is running")?;
+        adtwrap_app::session_status(&state.settings()).ok_or("No sandbox session is running")?;
     writable(state, &s.session.project_dir.display().to_string()).map_err(|_| {
         format!(
-            "the session is for {}; open that package to continue it",
+            "The session is for {}; open that package to continue it",
             s.session.package
         )
     })
 }
 
-/// Runs one step in the session's sandbox.
+/// Runs one step in the session's sandbox. `project_dir` is the package as the front end
+/// names it, for its log lines.
 #[tauri::command(rename_all = "snake_case")]
 pub async fn session_step(
     app: AppHandle,
     state: tauri::State<'_, State>,
     step: adtwrap_app::SessionStep,
     mode: String,
+    project_dir: String,
 ) -> R<adtwrap_gen::docs::TestRun> {
     let (company, _) = session_package(&state)?;
-    let mut log = |line: &str| {
-        let _ = app.emit("test-log", line.to_string());
-    };
+    let mut log = |line: &str| emit_line(&app, "test-log", &project_dir, line);
     adtwrap_app::session_step(&state.settings(), &company, step, &mode, &mut log).map_err(e)
 }
 
-/// Puts the package's current build into the session's sandbox.
+/// Puts the package's current build into the session's sandbox; `project_dir` as for
+/// [`session_step`].
 #[tauri::command(rename_all = "snake_case")]
-pub async fn session_update(app: AppHandle, state: tauri::State<'_, State>) -> R<()> {
+pub async fn session_update(
+    app: AppHandle,
+    state: tauri::State<'_, State>,
+    project_dir: String,
+) -> R<()> {
     let (company, _) = session_package(&state)?;
-    let mut log = |line: &str| {
-        let _ = app.emit("test-log", line.to_string());
-    };
+    let mut log = |line: &str| emit_line(&app, "test-log", &project_dir, line);
     adtwrap_app::session_update_package(&state.settings(), &company, &mut log).map_err(e)
 }
 
@@ -1433,7 +1538,7 @@ pub fn pfx_password(
     password: Option<String>,
 ) -> R<()> {
     if state.settings().company(&name).is_none() {
-        return Err(format!("no company named {name}"));
+        return Err(format!("No company named {name}"));
     }
     let target = adtwrap_app::sign::pfx_secret(&name);
     match password.filter(|p| !p.is_empty()) {
@@ -1474,7 +1579,7 @@ pub struct Ws1Files {
 pub async fn publish_info(state: tauri::State<'_, State>, project_dir: String) -> R<PublishInfo> {
     let (company, dir) = state.guard(&project_dir)?;
     let p = PackagePath::from_project_dir(&company.root, &dir)
-        .ok_or("this is not a Project folder of a package")?;
+        .ok_or("This is not a Project folder of a package")?;
     let intunewin = std::fs::read_dir(p.release_intune())
         .ok()
         .and_then(|d| {
@@ -1557,9 +1662,16 @@ pub async fn publish_sccm(
     project_dir: String,
     what_if: bool,
 ) -> R<()> {
-    let (company, dir) = state.guard(&project_dir)?;
+    // Started before the script is prepared: a Cancel pressed meanwhile still counts.
+    let publish = SCCM_PUBLISHES.start()?;
+    // A publish records itself in the package; a dry run writes nothing there.
+    let (company, dir) = if what_if {
+        state.guard(&project_dir)?
+    } else {
+        writable(&state, &project_dir)?
+    };
     let p = PackagePath::from_project_dir(&company.root, &dir)
-        .ok_or("this is not a Project folder of a package")?;
+        .ok_or("This is not a Project folder of a package")?;
     // Never the copy on the share: a checked one in a folder only this user can write.
     let run = adtwrap_app::publish::sccm_script_to_run(
         &state.settings(),
@@ -1586,44 +1698,332 @@ pub async fn publish_sccm(
     if what_if {
         cmd.arg("-WhatIf");
     }
-    let out = cmd.output().map_err(e)?;
-    for line in String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .chain(String::from_utf8_lossy(&out.stderr).lines())
-    {
-        if !line.trim().is_empty() {
-            let _ = app.emit("publish-log", line.to_string());
-        }
-    }
-    if out.status.success() {
-        if !what_if {
-            // Recorded for the package tree; failing to note it does not fail the publish.
-            let env = Env::current();
-            let when = env
-                .datetime
-                .get(..16)
-                .unwrap_or(&env.date)
-                .replace('T', " ");
-            let entry = index::Published {
-                to: "Configuration Manager".into(),
-                when,
-                by: env.user.clone(),
-            };
-            if index::record_published(&p, entry).is_ok() {
-                let mut idx = Index::load(&company.root).unwrap_or_default();
-                if !idx.entries.is_empty() {
-                    idx.upsert(index::entry_for(&p));
-                    let _ = idx.save(&company.root);
-                }
+    let status = blocking(move || {
+        run_streamed(cmd, &app, "publish-log", &project_dir, &publish.cancel).map_err(|err| {
+            if err == CANCELLED {
+                "Cancelled. What Publish-SCCM.ps1 did before it was stopped stays in \
+                 Configuration Manager; look at the application and its content there"
+                    .to_string()
+            } else {
+                err
             }
+        })
+    })
+    .await?;
+    if status.success() {
+        if !what_if {
+            adtwrap_app::publish::record(
+                &company,
+                &p,
+                "Configuration Manager",
+                None,
+                &Env::current(),
+            );
         }
         Ok(())
     } else {
         Err(format!(
             "Publish-SCCM.ps1 failed (exit code {})",
-            out.status.code().unwrap_or(-1)
+            status.code().unwrap_or(-1)
         ))
     }
+}
+
+/// What [`run_streamed`] answers when it was cancelled.
+const CANCELLED: &str = "cancelled";
+
+/// Runs `cmd`, sending every line it writes (output and errors) to `event` as it comes,
+/// tagged with `project_dir`. Setting `cancel` stops it and its child processes.
+fn run_streamed(
+    mut cmd: std::process::Command,
+    app: &AppHandle,
+    event: &'static str,
+    project_dir: &str,
+    cancel: &AtomicBool,
+) -> R<std::process::ExitStatus> {
+    use std::process::Stdio;
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = cmd.spawn().map_err(e)?;
+    // In a job of its own: stopping it stops what it started as well, wherever in the
+    // process tree that ended up, and none of it outlives this window.
+    let job = adtwrap_process::Job::around(&child);
+    let readers = [
+        pipe_lines(child.stdout.take(), app, event, project_dir),
+        pipe_lines(child.stderr.take(), app, event, project_dir),
+    ];
+    let status = loop {
+        if let Some(s) = child.try_wait().map_err(e)? {
+            break s;
+        }
+        if cancel.load(Ordering::Relaxed) {
+            // Everything the script started: a copy it made would keep going otherwise.
+            match &job {
+                Ok(job) => job.kill(),
+                // Without a job, the process tree as `taskkill` finds it.
+                Err(_) => {
+                    let _ = adtwrap_process::hidden(std::process::Command::new(taskkill()).args([
+                        "/T",
+                        "/F",
+                        "/PID",
+                        &child.id().to_string(),
+                    ]))
+                    .output();
+                }
+            }
+            let _ = child.kill();
+            let _ = child.wait();
+            // The readers are left to end with the pipes; a process that still holds one
+            // must not keep this call waiting.
+            return Err(CANCELLED.into());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(150));
+    };
+    for r in readers.into_iter().flatten() {
+        let _ = r.join();
+    }
+    Ok(status)
+}
+
+/// Reads `from` line by line on a thread of its own, emitting each line that is not blank.
+fn pipe_lines(
+    from: Option<impl std::io::Read + Send + 'static>,
+    app: &AppHandle,
+    event: &'static str,
+    project_dir: &str,
+) -> Option<std::thread::JoinHandle<()>> {
+    use std::io::{BufRead, Read};
+    /// A line longer than this arrives in pieces, so output without line ends cannot
+    /// grow the buffer without limit.
+    const LONGEST: u64 = 64 * 1024;
+    let from = from?;
+    let (app, project_dir) = (app.clone(), project_dir.to_string());
+    Some(std::thread::spawn(move || {
+        let mut r = std::io::BufReader::new(from);
+        let mut buf = Vec::new();
+        while r
+            .by_ref()
+            .take(LONGEST)
+            .read_until(b'\n', &mut buf)
+            .is_ok_and(|n| n > 0)
+        {
+            let line = String::from_utf8_lossy(&buf);
+            let line = line.trim_end();
+            if !line.trim().is_empty() {
+                emit_line(&app, event, &project_dir, line);
+            }
+            buf.clear();
+        }
+    }))
+}
+
+/// Intune sign-ins, from the Publish step or from Settings.
+static SIGN_INS: Runs = Runs::new("An Intune sign-in");
+/// Intune publishes, each with the sign-in it starts.
+static INTUNE_PUBLISHES: Runs = Runs::new("An Intune publish");
+
+/// Runs blocking Intune work off the async runtime's threads.
+async fn blocking<T: Send + 'static>(f: impl FnOnce() -> R<T> + Send + 'static) -> R<T> {
+    tauri::async_runtime::spawn_blocking(f).await.map_err(e)?
+}
+
+/// Intune for the package's company: whether it can be used, and who is signed in.
+#[derive(Serialize)]
+pub struct IntuneStatus {
+    /// Why Intune cannot be published to yet (tenant or app registration missing).
+    problem: Option<String>,
+    account: Option<String>,
+    /// The earlier version this one would supersede.
+    previous: Option<adtwrap_app::intune::Previous>,
+    /// The Intune app this version was published as, if it was.
+    published: Option<String>,
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn intune_status(state: tauri::State<'_, State>, project_dir: String) -> R<IntuneStatus> {
+    let (company, dir) = state.guard(&project_dir)?;
+    let p = PackagePath::from_project_dir(&company.root, &dir)
+        .ok_or("This is not a Project folder of a package")?;
+    let problem = adtwrap_app::intune::client(&company).err().map(e);
+    Ok(IntuneStatus {
+        account: problem
+            .is_none()
+            .then(|| adtwrap_app::intune::account(&company))
+            .flatten(),
+        problem,
+        previous: adtwrap_app::intune::previous(&p),
+        published: index::published(&p)
+            .into_iter()
+            .rev()
+            .find(|x| x.to == adtwrap_app::intune::INTUNE)
+            .and_then(|x| x.id),
+    })
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn intune_sign_in(
+    state: tauri::State<'_, State>,
+    project_dir: String,
+) -> R<Option<String>> {
+    let (company, _) = state.guard(&project_dir)?;
+    let run = SIGN_INS.start()?;
+    blocking(move || adtwrap_app::intune::sign_in(&company, &run.cancel).map_err(e)).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn intune_sign_out(state: tauri::State<'_, State>, project_dir: String) -> R<()> {
+    let (company, _) = state.guard(&project_dir)?;
+    adtwrap_app::intune::sign_out(&company).map_err(e)
+}
+
+/// Intune for a registered company, for Settings: whether it can be used, and who is
+/// signed in.
+#[derive(Serialize)]
+pub struct IntuneSignIn {
+    problem: Option<String>,
+    account: Option<String>,
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn intune_company_status(
+    state: tauri::State<'_, State>,
+    name: String,
+) -> R<IntuneSignIn> {
+    let company = state.named(&name)?;
+    let problem = adtwrap_app::intune::client(&company).err().map(e);
+    Ok(IntuneSignIn {
+        account: problem
+            .is_none()
+            .then(|| adtwrap_app::intune::account(&company))
+            .flatten(),
+        problem,
+    })
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn intune_company_sign_in(
+    state: tauri::State<'_, State>,
+    name: String,
+) -> R<Option<String>> {
+    let company = state.named(&name)?;
+    let run = SIGN_INS.start()?;
+    blocking(move || adtwrap_app::intune::sign_in(&company, &run.cancel).map_err(e)).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn intune_company_sign_out(state: tauri::State<'_, State>, name: String) -> R<()> {
+    let company = state.named(&name)?;
+    adtwrap_app::intune::sign_out(&company).map_err(e)
+}
+
+/// Opens an Intune app in the admin center in the default browser.
+#[tauri::command(rename_all = "snake_case")]
+pub fn open_intune_app(app_id: String) -> R<()> {
+    if app_id.is_empty() || !app_id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-') {
+        return Err("Not an Intune app id".into());
+    }
+    adtwrap_intune::auth::open_browser(&adtwrap_intune::graph::admin_center_url(&app_id)).map_err(e)
+}
+
+/// Opens a link from the script editors (Ctrl+click, or one in the help PowerShell Editor
+/// Services shows) in the default browser. Only https addresses with a host are opened;
+/// anything else is refused, so a link in a script cannot start a program or open a file.
+#[tauri::command]
+pub fn open_link(url: String) -> R<()> {
+    let parsed = tauri::Url::parse(&url).map_err(|_| format!("Not a web address: {url}"))?;
+    if parsed.scheme() != "https" || parsed.host_str().is_none_or(str::is_empty) {
+        return Err(format!(
+            "Only https addresses are opened from the editor, not {url}"
+        ));
+    }
+    adtwrap_intune::auth::open_browser(parsed.as_str()).map_err(e)
+}
+
+/// Stops the Intune sign-in (`what` = `sign_in`) or publish (`publish`) under way.
+#[tauri::command]
+pub fn intune_cancel(what: String) {
+    match what.as_str() {
+        "sign_in" => SIGN_INS.cancel(),
+        _ => INTUNE_PUBLISHES.cancel(),
+    }
+}
+
+#[derive(Serialize)]
+pub struct IntuneOutcome {
+    app_id: String,
+    url: String,
+    superseded: Option<adtwrap_app::intune::Previous>,
+    warnings: Vec<String>,
+}
+
+#[derive(Clone, Serialize)]
+struct UploadProgress {
+    done: u64,
+    total: u64,
+}
+
+/// Publishes the package to Intune, signing in first when there is no sign-in that works.
+/// Lines go to `publish-log`, upload progress to `intune-progress`.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn publish_intune(
+    app: AppHandle,
+    state: tauri::State<'_, State>,
+    project_dir: String,
+    supersede: String,
+) -> R<IntuneOutcome> {
+    use adtwrap_app::intune::{self, Supersede};
+    use adtwrap_intune::graph::Progress;
+    let (company, dir) = writable(&state, &project_dir)?;
+    let settings = state.settings();
+    let run = INTUNE_PUBLISHES.start()?;
+    let supersede = match supersede.as_str() {
+        "replace" => Supersede::Replace,
+        "none" => Supersede::Off,
+        _ => Supersede::Update,
+    };
+    let out = blocking(move || {
+        let log = |line: String| emit_line(&app, "publish-log", &project_dir, line);
+        // Signed in before the long check and pack; the token is fetched after them.
+        if intune::account(&company).is_none() {
+            intune::sign_in_noting(&company, &run.cancel, &|| {
+                log("Sign in to Intune in the browser that opened".into())
+            })
+            .map_err(e)?;
+        }
+        let mut token = || {
+            intune::access_token(&company)?.ok_or_else(|| {
+                adtwrap_app::Error::Other(
+                    "The Intune sign-in no longer works; sign in again".into(),
+                )
+            })
+        };
+        let mut progress = |p: Progress| match p {
+            Progress::Step(s) => log(s),
+            Progress::Warning(w) => log(format!("Warning: {w}")),
+            Progress::Uploaded { done, total } => {
+                let _ = app.emit("intune-progress", UploadProgress { done, total });
+            }
+        };
+        intune::publish(
+            &settings,
+            &company,
+            &dir,
+            &Env::current(),
+            &mut token,
+            supersede,
+            &run.cancel,
+            &mut progress,
+        )
+        .map_err(e)
+    })
+    .await?;
+    Ok(IntuneOutcome {
+        app_id: out.app_id,
+        url: out.url,
+        superseded: out.superseded,
+        warnings: out.warnings,
+    })
 }
 
 // ---------------------------------------------------------------- snippets and script builder
@@ -1660,15 +2060,15 @@ pub async fn reg_to_powershell(path: String, mode: String) -> R<RegImport> {
         "all-users" => UserKeys::AllUsers,
         "current-user" => UserKeys::CurrentUser,
         "per-user" => UserKeys::PerUser,
-        other => return Err(format!("unknown .reg import mode `{other}`")),
+        other => return Err(format!("Unknown .reg import mode `{other}`")),
     };
     let p = PathBuf::from(&path);
     if !p.extension().is_some_and(|x| x.eq_ignore_ascii_case("reg")) {
-        return Err("pick a .reg file".into());
+        return Err("Pick a .reg file".into());
     }
     let meta = std::fs::metadata(&p).map_err(e)?;
     if meta.len() > 8 * 1024 * 1024 {
-        return Err("the .reg file is larger than 8 MB".into());
+        return Err("The .reg file is larger than 8 MB".into());
     }
     let text = adtwrap_gen::reg::decode(&std::fs::read(&p).map_err(e)?);
     let c = adtwrap_gen::reg::convert(&text, user_keys).map_err(|err| format!("{path}: {err}"))?;
@@ -1693,7 +2093,7 @@ fn package_folder(dir: &Path, folder: &str) -> R<PathBuf> {
     match folder {
         "files" => Ok(pd.files_dir()),
         "per-user" => Ok(pd.support_files_dir().join("PerUser")),
-        other => Err(format!("unknown package folder `{other}`")),
+        other => Err(format!("Unknown package folder `{other}`")),
     }
 }
 
@@ -1746,4 +2146,33 @@ pub async fn open_package_folder(
         .spawn()
         .map(|_| ())
         .map_err(e)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    static RUNS: Runs = Runs::new("A run");
+
+    #[test]
+    fn a_cancel_reaches_the_run_under_way_and_no_other() {
+        // Nothing runs: the cancel is for nobody, and the next run does not inherit it.
+        RUNS.cancel();
+        let first = RUNS.start().expect("nothing else runs");
+        assert!(!first.cancel.load(Ordering::Relaxed));
+
+        // A second one is refused, and leaves the first as it was.
+        let refused = RUNS.start().err().expect("one at a time");
+        assert!(
+            refused.starts_with("A run is already under way"),
+            "{refused}"
+        );
+        RUNS.cancel();
+        assert!(first.cancel.load(Ordering::Relaxed));
+
+        // The run after it starts clean.
+        drop(first);
+        let second = RUNS.start().expect("the first one ended");
+        assert!(!second.cancel.load(Ordering::Relaxed));
+    }
 }

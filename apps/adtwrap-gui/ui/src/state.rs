@@ -201,11 +201,24 @@ pub enum Modal {
     AddCompany,
     Doc(String),
     /// A question before a change of many things; the action waits in `Ctx::confirm_action`.
+    /// `undoable`: Undo takes the change back, and the dialog says so.
     Confirm {
         title: String,
         text: String,
         ok: String,
+        undoable: bool,
     },
+}
+
+/// What the last publish of the package open did, shown under the card it was started
+/// from (`Ctx::publish_target`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Published {
+    pub text: String,
+    /// What went through, but not quite as asked (an icon Intune did not get).
+    pub warnings: Vec<String>,
+    /// The Intune app it became and its page in the admin center, for Open in Intune.
+    pub intune_app: Option<(String, String)>,
 }
 
 /// A message at the bottom right; `undo` offers to take the last change back.
@@ -337,6 +350,8 @@ pub struct Ctx {
     pub save: RwSignal<Save>,
     pub modal: RwSignal<Modal>,
     pub toast: RwSignal<Option<Toast>>,
+    /// An error that stays at the bottom right until it is closed; see [`Ctx::fail`].
+    pub alert: RwSignal<Option<String>>,
     /// Important messages of this session, newest last; the bell in the status bar.
     pub activity: RwSignal<Vec<Activity>>,
     /// Messages added since the list was last looked at.
@@ -353,9 +368,14 @@ pub struct Ctx {
     pub catalog: RwSignal<Option<Arc<Catalog>>>,
     pub build_log: RwSignal<Vec<String>>,
     pub building: RwSignal<bool>,
+    /// Build and test is building, and the test follows unless it is cancelled meanwhile.
+    pub test_after_build: RwSignal<bool>,
     pub build_result: RwSignal<Option<Result<BuildReport, String>>>,
     pub build_note: RwSignal<String>,
     pub test_log: RwSignal<Vec<String>>,
+    /// Why the last test run or sandbox step failed, shown under the Run section until the
+    /// next one starts.
+    pub test_error: RwSignal<Option<String>>,
     /// Test runs and the sandbox session outlive the Test step: a run that ends
     /// after you left the step still lands here, and the buttons stay off until it does.
     pub test_running: RwSignal<bool>,
@@ -383,9 +403,18 @@ pub struct Ctx {
     /// Published to Configuration Manager in this session.
     pub published: RwSignal<bool>,
     pub publish_log: RwSignal<Vec<String>>,
+    /// How the last publish (or dry run) ended, for the card of `publish_target`.
+    pub publish_result: RwSignal<Option<Result<Published, String>>>,
+    /// Which tool the publish log is for: `sccm` or `intune`.
+    pub publish_target: RwSignal<&'static str>,
+    /// Bytes of the Intune upload sent so far, and in all.
+    pub intune_upload: RwSignal<Option<(u64, u64)>>,
     /// "saved", "saving…" or "not saved" for NOTES.md.
     pub notes_state: RwSignal<&'static str>,
     pub menu: RwSignal<Option<crate::menu::Menu>>,
+    /// How PowerShell Editor Services stands for the script editors: `idle` (no editor has
+    /// started it yet), `starting`, `ready` or `unavailable`, and why when unavailable.
+    pub lsp: RwSignal<(String, String)>,
     /// The Settings tab shown; it stays when the view is left.
     pub settings_tab: RwSignal<crate::settings::Tab>,
     /// The mark for the last refresh; read it when `flash_tick` changes.
@@ -403,6 +432,8 @@ pub struct Ctx {
     notes_gen: StoredValue<u64>,
     /// NOTES.md text waiting to be saved, with the package it belongs to.
     notes_pending: StoredValue<Option<(String, String)>>,
+    /// A template script typed in Settings and not saved yet: company, template, text.
+    pub template_pending: StoredValue<Option<(String, String, String)>>,
     toast_gen: StoredValue<u64>,
     /// The step each package was left on, by project folder (lower case), for this
     /// session.
@@ -431,6 +462,7 @@ impl Ctx {
             save: RwSignal::new(Save::Saved),
             modal: RwSignal::new(Modal::None),
             toast: RwSignal::new(None),
+            alert: RwSignal::new(None),
             activity: RwSignal::new(Vec::new()),
             activity_unread: RwSignal::new(0),
             activity_open: RwSignal::new(false),
@@ -442,9 +474,11 @@ impl Ctx {
             catalog: RwSignal::new(None),
             build_log: RwSignal::new(Vec::new()),
             building: RwSignal::new(false),
+            test_after_build: RwSignal::new(false),
             build_result: RwSignal::new(None),
             build_note: RwSignal::new(String::new()),
             test_log: RwSignal::new(Vec::new()),
+            test_error: RwSignal::new(None),
             test_running: RwSignal::new(false),
             test_info: RwSignal::new(None),
             session: RwSignal::new(None),
@@ -461,8 +495,12 @@ impl Ctx {
             publish_timer: Timer::new(),
             published: RwSignal::new(false),
             publish_log: RwSignal::new(Vec::new()),
+            publish_result: RwSignal::new(None),
+            publish_target: RwSignal::new("sccm"),
+            intune_upload: RwSignal::new(None),
             notes_state: RwSignal::new("saved"),
             menu: RwSignal::new(None),
+            lsp: RwSignal::new(("idle".to_string(), String::new())),
             settings_tab: RwSignal::new(crate::settings::Tab::App),
             flash: StoredValue::new(Flash::default()),
             flash_tick: RwSignal::new(0),
@@ -472,6 +510,7 @@ impl Ctx {
             saving: StoredValue::new(false),
             notes_gen: StoredValue::new(0),
             notes_pending: StoredValue::new(None),
+            template_pending: StoredValue::new(None),
             toast_gen: StoredValue::new(0),
             last_steps: StoredValue::new(Vec::new()),
         }
@@ -591,7 +630,18 @@ impl Ctx {
         }
     }
 
-    /// Asks before `action`: a change of many things at once.
+    /// Says an error and keeps it on screen until it is closed; it goes into the activity
+    /// list as well.
+    pub fn fail(&self, text: impl Into<String>) {
+        let text = text.into();
+        if text.trim().is_empty() {
+            return;
+        }
+        self.log(text.clone());
+        self.alert.try_set(Some(text));
+    }
+
+    /// Asks before `action`: a change of many things at once, which Undo takes back.
     pub fn confirm(
         &self,
         title: impl Into<String>,
@@ -599,13 +649,74 @@ impl Ctx {
         ok: impl Into<String>,
         action: impl Fn() + Send + Sync + 'static,
     ) {
+        self.ask(title.into(), text.into(), ok.into(), true, action);
+    }
+
+    /// Like [`Ctx::confirm`], for what Undo does not take back: a publish, a lock taken
+    /// over, a file outside the project.
+    pub fn confirm_final(
+        &self,
+        title: impl Into<String>,
+        text: impl Into<String>,
+        ok: impl Into<String>,
+        action: impl Fn() + Send + Sync + 'static,
+    ) {
+        self.ask(title.into(), text.into(), ok.into(), false, action);
+    }
+
+    fn ask(
+        &self,
+        title: String,
+        text: String,
+        ok: String,
+        undoable: bool,
+        action: impl Fn() + Send + Sync + 'static,
+    ) {
         self.confirm_action
             .set_value(Some(std::sync::Arc::new(action)));
         self.modal.set(Modal::Confirm {
-            title: title.into(),
-            text: text.into(),
-            ok: ok.into(),
+            title,
+            text,
+            ok,
+            undoable,
         });
+    }
+
+    /// What long operation is running, as the start of a sentence; None when none is.
+    pub fn busy(&self) -> Option<&'static str> {
+        let on = |s: RwSignal<bool>| s.try_get_untracked().unwrap_or(false);
+        if on(self.building) {
+            Some("A build")
+        } else if on(self.test_running) {
+            Some("A test run")
+        } else if on(self.publishing) {
+            Some("A publish")
+        } else if on(self.session_busy) {
+            Some("A step in the sandbox session")
+        } else {
+            None
+        }
+    }
+
+    /// Does `action` now, or, while a long operation runs, after asking: `doing` says what
+    /// the action is ("Opening another package") and `then` what becomes of the operation.
+    fn when_idle(
+        self,
+        title: &str,
+        doing: &str,
+        then: &str,
+        ok: &str,
+        action: impl Fn() + Send + Sync + 'static,
+    ) {
+        match self.busy() {
+            None => action(),
+            Some(what) => self.confirm_final(
+                title,
+                format!("{what} is still running. {doing} now {then}"),
+                ok,
+                action,
+            ),
+        }
     }
 
     /// Runs the confirmed action, once; the dialog closes first.
@@ -791,11 +902,48 @@ impl Ctx {
         if let Some((dir, text)) = self.take_notes() {
             self.save_notes(dir, text).await;
         }
+        let mut script = None;
+        self.template_pending.update_value(|p| script = p.take());
+        if let Some((company, name, text)) = script
+            && let Err(e) = api::call::<Vec<String>>(
+                "template_script_save",
+                json!({ "company": company, "name": name, "text": text }),
+            )
+            .await
+        {
+            self.fail(format!("The template script was not saved: {e}"));
+        }
         if self.save.get_untracked() == Save::Pending {
             // The debounce timer finds a newer generation and does nothing.
             self.generation.update_value(|n| *n += 1);
             self.save_now().await;
         }
+    }
+
+    /// Saves now what is waiting (Ctrl+S): the project, NOTES.md and a template script;
+    /// a field being typed in is left first, so Settings saves it too.
+    pub fn save_all(self) {
+        if let Some(el) = web_sys::window()
+            .and_then(|w| w.document())
+            .and_then(|d| d.active_element())
+            .and_then(|e| wasm_bindgen::JsCast::dyn_into::<web_sys::HtmlElement>(e).ok())
+        {
+            // A change event is fired when a field loses focus; focus comes back after.
+            let _ = el.blur();
+            let _ = el.focus();
+        }
+        spawn_local(async move {
+            if self.project_dir().is_some() && !self.read_only() {
+                // A save of an unchanged project still writes it: Ctrl+S always saves.
+                self.generation.update_value(|n| *n += 1);
+                self.save_now().await;
+            }
+            self.flush().await;
+            match self.save.get_untracked() {
+                Save::Failed(e) => self.fail(format!("Not saved: {e}")),
+                _ => self.say("Saved"),
+            }
+        });
     }
 
     /// NOTES.md changed; it is saved shortly after, for the package open now.
@@ -1007,7 +1155,24 @@ impl Ctx {
     }
 
     /// Makes `name` the active company: the open package is saved and closed first.
-    pub fn use_company(self, name: String) {
+    /// `to_start`: the window goes to the company's packages as well.
+    pub fn use_company(self, name: String, to_start: bool) {
+        self.when_idle(
+            "Switch company",
+            "Switching company",
+            "leaves it running, but its result is only noted under Activity.",
+            "Switch anyway",
+            move || {
+                if to_start {
+                    self.view.set(View::Start);
+                }
+                self.selected.set(None);
+                self.use_company_now(name.clone());
+            },
+        );
+    }
+
+    fn use_company_now(self, name: String) {
         spawn_local(async move {
             self.close_package().await;
             match api::call::<Settings>("company_use", json!({ "name": name })).await {
@@ -1056,6 +1221,36 @@ impl Ctx {
         project_dir: String,
         mode: &'static str,
         step: Option<Step>,
+        then: impl FnOnce(Ctx) + Send + Sync + 'static,
+    ) {
+        // The same package again changes nothing a running operation reports to.
+        let other = self
+            .project_dir()
+            .is_some_and(|d| !d.eq_ignore_ascii_case(&project_dir));
+        if !other || self.busy().is_none() {
+            self.open_package_now(project_dir, mode, step, then);
+            return;
+        }
+        // The question may be answered more than once in theory; the open happens once.
+        let then = std::sync::Mutex::new(Some(then));
+        self.when_idle(
+            "Open another package",
+            "Opening another package",
+            "leaves it running, but its result is only noted under Activity.",
+            "Open anyway",
+            move || {
+                if let Some(t) = then.lock().ok().and_then(|mut t| t.take()) {
+                    self.open_package_now(project_dir.clone(), mode, step, t);
+                }
+            },
+        );
+    }
+
+    fn open_package_now(
+        self,
+        project_dir: String,
+        mode: &'static str,
+        step: Option<Step>,
         then: impl FnOnce(Ctx) + 'static,
     ) {
         spawn_local(async move {
@@ -1090,6 +1285,10 @@ impl Ctx {
                     self.build_log.set(Vec::new());
                     self.build_result.set(None);
                     self.build_note.set(String::new());
+                    self.test_error.set(None);
+                    self.test_log.set(Vec::new());
+                    self.publish_result.set(None);
+                    self.publish_log.set(Vec::new());
                     self.built.set(None);
                     self.release.set(None);
                     self.published.set(false);
@@ -1299,8 +1498,27 @@ impl Ctx {
         });
     }
 
-    /// Saves what is pending, then closes the window.
+    /// Saves what is pending, then closes the window; while a long operation runs, after
+    /// asking.
     pub fn quit(self) {
+        if self.busy().is_none() {
+            self.quit_now();
+            return;
+        }
+        // The window waits for the answer instead of closing on its own after a while.
+        spawn_local(async move {
+            let _ = api::run("close_wait", api::None {}).await;
+        });
+        self.when_idle(
+            "Close adtwrap",
+            "Closing adtwrap",
+            "breaks it off unfinished.",
+            "Close anyway",
+            move || self.quit_now(),
+        );
+    }
+
+    fn quit_now(self) {
         spawn_local(async move {
             self.flush().await;
             let _ = api::run("quit", api::None {}).await;
@@ -1326,10 +1544,18 @@ impl Ctx {
             return;
         }
         self.step.set(Step::Test);
+        let dir = self.project_dir();
+        self.test_after_build.set(true);
         spawn_local(async move {
-            if self.build_now().await {
+            let built = self.build_now().await;
+            // Cancelled while it was building: the build is kept, the test is not started.
+            let test = self.test_after_build.get_untracked();
+            self.test_after_build.set(false);
+            if built && test {
                 self.test(true);
-            } else if self.step.get_untracked() == Step::Test {
+            } else if built {
+                self.note("Built; the test was cancelled before it started".to_string());
+            } else if self.step.get_untracked() == Step::Test && self.project_dir() == dir {
                 self.step.set(Step::Build);
             }
         });
@@ -1366,11 +1592,11 @@ impl Ctx {
         }
         let snapshot = self.project.get_untracked();
         let note = self.build_note.get_untracked();
+        let name = self.package_name();
         let r =
-            api::call::<BuildReport>("build", json!({ "project_dir": dir, "note": note })).await;
+            api::call::<BuildReport>("build", json!({ "project_dir": dir.clone(), "note": note }))
+                .await;
         let took = self.build_timer.stop();
-        self.build_log
-            .update(|l| l.push(format!("adtwrap: finished in {took}")));
         match &r {
             Ok(b) if b.warnings.is_empty() => {
                 self.note(format!("Built {} in {took}", b.package_name))
@@ -1380,15 +1606,18 @@ impl Ctx {
                 b.package_name,
                 b.warnings.len()
             )),
-            Err(_) => self.note(format!(
-                "The build of {} failed after {took}",
-                self.package_name()
-            )),
+            Err(_) => self.note(format!("The build of {name} failed after {took}")),
         }
         let built = r.is_ok();
-        self.build_result.set(Some(r));
         self.building.set(false);
         self.load_index(true);
+        // Another package was opened meanwhile: the answer is not about the one on screen.
+        if self.project_dir().as_deref() != Some(dir.as_str()) {
+            return false;
+        }
+        self.build_log
+            .update(|l| l.push(format!("adtwrap: finished in {took}")));
+        self.build_result.set(Some(r));
         // Release changed, or the failed build left it as it was.
         self.load_release(false);
         if built {
@@ -1419,26 +1648,51 @@ impl Ctx {
         if sandbox {
             self.test_choices.place.set("sandbox".into());
         }
+        // On this computer the installer runs for real, with administrator rights.
+        if self.test_choices.place.get_untracked() == "local" {
+            self.confirm_final(
+                "Test on this computer",
+                "The package is installed (and uninstalled, as the steps say) on this computer, with administrator rights. Windows Sandbox or a test machine keeps this computer as it is.",
+                "Install here",
+                move || self.run_test(dir.clone()),
+            );
+        } else {
+            self.run_test(dir);
+        }
+    }
+
+    fn run_test(self, dir: String) {
         let opts = crate::steps::test_options(self);
         let name = self.package_name();
         self.test_running.set(true);
         self.test_timer.start();
         self.test_log.set(Vec::new());
+        self.test_error.set(None);
         spawn_local(async move {
-            let r =
-                api::call::<Vec<TestRun>>("run_test", json!({ "project_dir": dir, "opts": opts }))
-                    .await;
+            let r = api::call::<Vec<TestRun>>(
+                "run_test",
+                json!({ "project_dir": dir.clone(), "opts": opts }),
+            )
+            .await;
             let took = self.test_timer.stop();
-            self.test_log
-                .update(|l| l.push(format!("adtwrap: finished in {took}")));
-            match r {
+            match &r {
                 Ok(r) => self.note(format!(
                     "{name}: {} ({took})",
-                    crate::steps::test_summary(&r)
+                    crate::steps::test_summary(r)
                 )),
                 Err(e) => self.note(format!("{name}: {e} ({took})")),
             }
             self.test_running.set(false);
+            // Another package was opened meanwhile: its Test step does not show this run.
+            if self.project_dir().as_deref() == Some(dir.as_str()) {
+                self.test_log.update(|l| {
+                    if let Err(e) = &r {
+                        l.push(format!("adtwrap: failed: {e}"));
+                    }
+                    l.push(format!("adtwrap: finished in {took}"));
+                });
+                self.test_error.set(r.err());
+            }
             self.load_tests();
             // The package tree shows how the last test went.
             self.load_index(true);
@@ -1731,6 +1985,9 @@ pub fn apply_theme(theme: &str) {
             }
         }
     }
+    // The script editors are drawn by Monaco, which takes its colours from a theme of its
+    // own, made from the stylesheet as it is now.
+    crate::editor::refresh_theme();
 }
 
 /// Today minus `days`, as `yyyy-MM-dd`.

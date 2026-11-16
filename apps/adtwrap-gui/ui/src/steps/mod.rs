@@ -104,13 +104,11 @@ pub fn package_menu(c: Ctx) -> Vec<Item> {
                 c.build_and_test()
             },
         ),
-        Item::when(editable && idle, "Test in Windows Sandbox", move || {
+        Item::when(editable && idle, "Run test in Windows Sandbox", move || {
             c.view.set(View::Editor);
             c.test(true)
         }),
-        Item::when(editable, "Save", move || {
-            leptos::task::spawn_local(async move { c.save_now().await })
-        }),
+        Item::when(editable, "Save (Ctrl+S)", move || c.save_all()),
         Item::Line,
         Item::new("New version…", move || c.new_version()),
         match folder {
@@ -126,6 +124,19 @@ pub fn package_menu(c: Ctx) -> Vec<Item> {
             }),
             None => Item::off("Show in Explorer"),
         },
+        match c.project_dir() {
+            Some(d) => Item::new("Copy path", move || {
+                menu::copy(d.clone());
+                c.say(format!("Copied {d}"));
+            }),
+            None => Item::off("Copy path"),
+        },
+        Item::new("Copy name", move || {
+            let name = c.package_name();
+            menu::copy(name.clone());
+            c.say(format!("Copied {name}"));
+        }),
+        Item::Line,
         Item::new("Close package", move || {
             leptos::task::spawn_local(async move { c.close_package().await });
             c.view.set(View::Start);
@@ -164,16 +175,19 @@ pub fn Rail() -> impl IntoView {
         };
         view! {
             <button class="step" class:dim=dim role="tab" type="button" data-feature=(s == Step::Publish).then_some("publish")
+                id=format!("step-{}", s.key()) aria-controls="step-panel"
+                tabindex=move || if c.step.get() == s { "0" } else { "-1" }
                 aria-selected=move || (c.step.get() == s).to_string() title=title
                 on:click=move |_| { c.step.set(s); c.span.set(match s { Step::General => Some("session".into()), Step::Behaviour => Some("behaviour".into()), _ => None }); }>
                 <span class="idx">{format!("{:02}", s.number())}</span>
                 <span>{s.title()}</span>
-                <span class=move || state.get().0 title=move || state.get().1></span>
+                {move || { let (class, text) = state.get(); crate::widgets::state_mark(class, text) }}
             </button>
         }
     };
     view! {
-        <nav class="rail" role="tablist" aria-label="Steps" on:contextmenu=rail_menu>
+        <nav class="rail" role="tablist" aria-label="Steps" aria-orientation="vertical" on:contextmenu=rail_menu
+            on:keydown=move |ev| menu::tab_keys(&ev)>
             {Step::GROUPS.iter().map(|(name, steps)| view! {
                 <h4>{*name}</h4>
                 {steps.iter().map(|s| step_button(*s)).collect_view()}

@@ -12,6 +12,7 @@ pub use adtwrap_types::Diagnostic;
 mod build;
 pub mod cleanup;
 mod env;
+pub mod intune;
 mod new;
 pub mod project;
 pub mod publish;

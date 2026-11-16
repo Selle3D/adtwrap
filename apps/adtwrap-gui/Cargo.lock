@@ -75,6 +75,7 @@ dependencies = [
  "adtwrap-core",
  "adtwrap-gen",
  "adtwrap-inspect",
+ "adtwrap-intune",
  "adtwrap-process",
  "adtwrap-psadt",
  "adtwrap-runner",
@@ -109,32 +110,45 @@ dependencies = [
 name = "adtwrap-intune"
 version = "0.4.0"
 dependencies = [
+ "adtwrap-net",
  "aes",
  "cbc",
  "getrandom 0.4.3",
  "hmac",
+ "serde_json",
  "sha2 0.11.1",
  "thiserror 2.0.21",
+ "ureq",
  "walkdir",
  "zip",
 ]
 
 [[package]]
+name = "adtwrap-net"
+version = "0.4.0"
+dependencies = [
+ "ureq",
+ "windows",
+]
+
+[[package]]
 name = "adtwrap-process"
 version = "0.4.0"
+dependencies = [
+ "windows",
+]
 
 [[package]]
 name = "adtwrap-psadt"
 version = "0.4.0"
 dependencies = [
  "adtwrap-inspect",
+ "adtwrap-net",
  "adtwrap-process",
  "serde",
  "serde_json",
  "sha2 0.11.1",
  "thiserror 2.0.21",
- "ureq",
- "windows",
  "zip",
 ]
 

@@ -201,10 +201,84 @@ pub struct IntuneValue {
     pub value: String,
 }
 
+/// How Intune treats an exit code of the install.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ReturnCodeType {
+    Success,
+    SoftReboot,
+    HardReboot,
+    Retry,
+}
+
+impl ReturnCodeType {
+    /// As the admin center shows it.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Success => "Success",
+            Self::SoftReboot => "Soft reboot",
+            Self::HardReboot => "Hard reboot",
+            Self::Retry => "Retry",
+        }
+    }
+}
+
+/// Everything Intune is told about a package as a Windows app (Win32), apart from its
+/// files. The admin center values and the upload through Graph are both made from it, so
+/// they cannot differ.
+#[derive(Debug, Clone, PartialEq, Serialize, serde::Deserialize)]
+pub struct IntuneApp {
+    pub name: String,
+    pub description: String,
+    pub publisher: String,
+    pub version: String,
+    pub information_url: Option<String>,
+    pub notes: Option<String>,
+    pub categories: Vec<String>,
+    /// Relative to the Project folder, with forward slashes.
+    pub icon: Option<String>,
+    pub install_command: String,
+    pub uninstall_command: String,
+    /// Install behavior System; else User.
+    pub run_as_system: bool,
+    pub return_codes: Vec<(i64, ReturnCodeType)>,
+    pub arch: adtwrap_types::Arch,
+    /// The oldest Windows release the app is offered to (`minimumSupportedWindowsRelease`).
+    pub min_windows_release: String,
+}
+
+/// The oldest Windows 10 release PSAppDeployToolkit 4 supports.
+pub const MIN_WINDOWS_RELEASE: &str = "1607";
+
+/// How Intune is told about `p`.
+pub fn intune_app(p: &Project) -> IntuneApp {
+    let a = &p.app;
+    let some = |s: &Option<String>| s.clone().filter(|s| !s.trim().is_empty());
+    let mode = p.deployment.deploy_mode;
+    IntuneApp {
+        name: format!("{} {}", a.vendor, a.name),
+        description: some(&a.description)
+            .unwrap_or_else(|| format!("{} {} {}", a.vendor, a.name, a.version)),
+        publisher: a.vendor.clone(),
+        version: a.version.clone(),
+        information_url: some(&p.portal.information_url),
+        notes: some(&p.portal.notes),
+        categories: p.portal.categories.clone(),
+        icon: a.icon.clone(),
+        install_command: crate::commands::line(adtwrap_types::DeploymentKind::Install, mode),
+        uninstall_command: crate::commands::line(adtwrap_types::DeploymentKind::Uninstall, mode),
+        run_as_system: p.deployment.install_as.is_system(),
+        return_codes: intune_return_codes(p),
+        arch: a.arch,
+        min_windows_release: MIN_WINDOWS_RELEASE.into(),
+    }
+}
+
 /// The values for adding `p` to Intune as a Windows app (Win32). `intunewin` and
 /// `detect_script` are the file names a build writes to `Release\Intune` and
 /// `Release\Detection`.
 pub fn intune_values(p: &Project, intunewin: &str, detect_script: &str) -> Vec<IntuneValue> {
+    let app = intune_app(p);
     let mut out = Vec::new();
     let mut add = |page: &str, label: &str, value: String| {
         out.push(IntuneValue {
@@ -213,34 +287,26 @@ pub fn intune_values(p: &Project, intunewin: &str, detect_script: &str) -> Vec<I
             value,
         })
     };
-    let a = &p.app;
     add(
         "App package file",
         "File",
         format!("Release\\Intune\\{intunewin}"),
     );
     let info = "App information";
-    add(info, "Name", format!("{} {}", a.vendor, a.name));
-    add(
-        info,
-        "Description",
-        a.description
-            .clone()
-            .filter(|d| !d.trim().is_empty())
-            .unwrap_or_else(|| format!("{} {} {}", a.vendor, a.name, a.version)),
-    );
-    add(info, "Publisher", a.vendor.clone());
-    add(info, "App version", a.version.clone());
-    if let Some(url) = p.portal.information_url.clone().filter(|u| !u.is_empty()) {
+    add(info, "Name", app.name);
+    add(info, "Description", app.description);
+    add(info, "Publisher", app.publisher);
+    add(info, "App version", app.version);
+    if let Some(url) = app.information_url {
         add(info, "Information URL", url);
     }
-    if !p.portal.categories.is_empty() {
-        add(info, "Category", p.portal.categories.join(", "));
+    if !app.categories.is_empty() {
+        add(info, "Category", app.categories.join(", "));
     }
-    if let Some(notes) = p.portal.notes.clone().filter(|n| !n.trim().is_empty()) {
+    if let Some(notes) = app.notes {
         add(info, "Notes", notes);
     }
-    if let Some(icon) = &a.icon {
+    if let Some(icon) = &app.icon {
         add(
             info,
             "Logo",
@@ -248,42 +314,41 @@ pub fn intune_values(p: &Project, intunewin: &str, detect_script: &str) -> Vec<I
         );
     }
     let program = "Program";
-    let mode = p.deployment.deploy_mode;
-    add(
-        program,
-        "Install command",
-        crate::commands::line(adtwrap_types::DeploymentKind::Install, mode),
-    );
-    add(
-        program,
-        "Uninstall command",
-        crate::commands::line(adtwrap_types::DeploymentKind::Uninstall, mode),
-    );
+    add(program, "Install command", app.install_command);
+    add(program, "Uninstall command", app.uninstall_command);
     add(
         program,
         "Install behavior",
-        if p.deployment.install_as.is_system() {
-            "System"
-        } else {
-            "User"
-        }
-        .into(),
+        if app.run_as_system { "System" } else { "User" }.into(),
     );
     add(
         program,
         "Device restart behavior",
         "Determine behavior based on return codes".into(),
     );
-    add(program, "Return codes", intune_return_codes(p).join("\n"));
+    add(
+        program,
+        "Return codes",
+        app.return_codes
+            .iter()
+            .map(|(c, k)| format!("{c} {}", k.label()))
+            .collect::<Vec<_>>()
+            .join("\n"),
+    );
     add(
         "Requirements",
         "Operating system architecture",
-        match a.arch {
+        match app.arch {
             adtwrap_types::Arch::X86 => "32-bit and 64-bit",
             adtwrap_types::Arch::X64 => "64-bit",
             adtwrap_types::Arch::Arm64 => "ARM64",
         }
         .into(),
+    );
+    add(
+        "Requirements",
+        "Minimum operating system",
+        format!("Windows 10 {}", app.min_windows_release),
     );
     let detection = "Detection rules";
     add(
@@ -309,31 +374,29 @@ pub fn intune_values(p: &Project, intunewin: &str, detect_script: &str) -> Vec<I
     out
 }
 
-/// The return codes as Intune takes them, `code type` per line: the package's success
-/// and restart codes, and the toolkit's codes for "try again later". Anything else fails.
-fn intune_return_codes(p: &Project) -> Vec<String> {
+/// The return codes as Intune takes them: the package's success and restart codes, and
+/// the toolkit's codes for "try again later". Anything else fails.
+fn intune_return_codes(p: &Project) -> Vec<(i64, ReturnCodeType)> {
     let d = &p.deployment;
     let codes = d
         .success_exit_codes
         .iter()
-        .map(|c| (*c, "Success"))
+        .map(|c| (*c, ReturnCodeType::Success))
         .chain(d.reboot_exit_codes.iter().map(|c| {
             (
                 *c,
                 if *c == 1641 {
-                    "Hard reboot"
+                    ReturnCodeType::HardReboot
                 } else {
-                    "Soft reboot"
+                    ReturnCodeType::SoftReboot
                 },
             )
         }))
-        .chain([(1618, "Retry"), (1602, "Retry")]);
-    let mut seen = Vec::new();
-    let mut out = Vec::new();
+        .chain([(1618, ReturnCodeType::Retry), (1602, ReturnCodeType::Retry)]);
+    let mut out: Vec<(i64, ReturnCodeType)> = Vec::new();
     for (code, kind) in codes {
-        if !seen.contains(&code) {
-            seen.push(code);
-            out.push(format!("{code} {kind}"));
+        if !out.iter().any(|(c, _)| *c == code) {
+            out.push((code, kind));
         }
     }
     out
@@ -613,6 +676,20 @@ mod tests {
         }
     }
 
+    /// A table row that shares its line with another is shown as text, not as a table.
+    #[test]
+    fn deploy_table_rows_start_their_own_lines() {
+        let text = readme_deploy(&project(), &info(true, true, true)).unwrap();
+        assert!(
+            text.contains("|---|---|---|\n| 0 | Success | Success |\n"),
+            "{text}"
+        );
+        for line in text.lines().filter(|l| l.starts_with('|')) {
+            assert!(!line.contains("||"), "{line}");
+        }
+        assert!(text.contains("Success, restart |\n| 1618 |"), "{text}");
+    }
+
     #[test]
     fn per_user_settings_have_their_own_section() {
         let plain = readme_deploy(&project(), &info(true, true, true)).unwrap();
@@ -718,6 +795,7 @@ mod tests {
             )
         );
         assert_eq!(get("Operating system architecture"), Some("64-bit"));
+        assert_eq!(get("Minimum operating system"), Some("Windows 10 1607"));
         assert_eq!(
             get("Script file"),
             Some("Release\\Detection\\Detect-7-Zip.ps1")

@@ -20,30 +20,131 @@ pub fn Modals() -> impl IntoView {
         Modal::NewVersion { project_dir, from } => new_version(project_dir, from).into_any(),
         Modal::AddCompany => add_company().into_any(),
         Modal::Doc(path) => doc(path).into_any(),
-        Modal::Confirm { title, text, ok } => confirm(title, text, ok).into_any(),
+        Modal::Confirm {
+            title,
+            text,
+            ok,
+            undoable,
+        } => confirm(title, text, ok, undoable).into_any(),
     }
 }
 
-/// A question before a change of many things at once.
-fn confirm(title: String, text: String, ok: String) -> impl IntoView {
+/// A question before a change of many things at once, or one that cannot be taken back.
+/// The dialog starts on the button that goes ahead.
+fn confirm(title: String, text: String, ok: String, undoable: bool) -> impl IntoView {
     let c = ctx();
-    let button = NodeRef::<leptos::html::Button>::new();
-    button.on_load(|b| {
-        let _ = b.focus();
-    });
     let body = view! {
         <p style="margin:0;white-space:pre-wrap">{text}</p>
-        <p class="hint" style="margin:10px 0 0">"You can take it back with Undo (Ctrl+Z)."</p>
+        {undoable.then(|| view! { <p class="hint gap-above">"You can take it back with Undo (Ctrl+Z)."</p> })}
     };
+    // What Undo takes back starts on the button that goes ahead; what it does not, on
+    // Cancel, so a quick Enter does not publish or install.
     let footer = view! {
         <span class="hint"></span>
-        <button class="btn" type="button" on:click=|_| close()>"Cancel"</button>
-        <button class="btn primary" type="button" node_ref=button on:click=move |_| c.confirmed()>{ok}</button>
+        <button class="btn" type="button" data-autofocus=(!undoable).then_some("") on:click=|_| close()>"Cancel"</button>
+        <button class="btn primary" type="button" data-autofocus=undoable.then_some("") on:click=move |_| c.confirmed()>{ok}</button>
     };
-    view! {
-        <div on:keydown=|e| if e.key() == "Escape" { close() }>
-            {dialog(title, false, body, footer)}
-        </div>
+    dialog(title, false, body, footer)
+}
+
+/// What Tab moves between in a dialog.
+const FOCUSABLE: &str = "input:not([type=hidden]):not([disabled]), select:not([disabled]), textarea:not([disabled]), button:not([disabled]), a[href], [tabindex]:not([tabindex='-1'])";
+
+fn focusables(root: &web_sys::Element) -> Vec<web_sys::HtmlElement> {
+    use wasm_bindgen::JsCast;
+    let Ok(list) = root.query_selector_all(FOCUSABLE) else {
+        return Vec::new();
+    };
+    (0..list.length())
+        .filter_map(|i| list.item(i)?.dyn_into::<web_sys::HtmlElement>().ok())
+        // Hidden ones (a closed fold, display:none) take no focus.
+        .filter(|e| e.offset_parent().is_some())
+        .collect()
+}
+
+/// The element a dialog starts on: one marked `data-autofocus`, else its first field, else
+/// the button that goes ahead, else Close.
+fn first_focus(root: &web_sys::Element) -> Option<web_sys::HtmlElement> {
+    use wasm_bindgen::JsCast;
+    let pick = |sel: &str| {
+        root.query_selector(sel)
+            .ok()
+            .flatten()
+            .and_then(|e| e.dyn_into::<web_sys::HtmlElement>().ok())
+    };
+    pick("[data-autofocus]")
+        .or_else(|| {
+            pick(".body input:not([type=hidden]):not([disabled]), .body select:not([disabled]), .body textarea:not([disabled])")
+        })
+        .or_else(|| pick("footer .btn.primary:not([disabled])"))
+        .or_else(|| pick("header button"))
+}
+
+fn active_element() -> Option<web_sys::HtmlElement> {
+    use wasm_bindgen::JsCast;
+    web_sys::window()?
+        .document()?
+        .active_element()?
+        .dyn_into::<web_sys::HtmlElement>()
+        .ok()
+}
+
+/// The keys of a dialog: Escape closes it, Tab stays inside it, and Enter in a one-line
+/// field presses the button that goes ahead, unless that button is off (the dialog is busy,
+/// or something is missing).
+fn dialog_keys(ev: web_sys::KeyboardEvent, root: Option<web_sys::HtmlElement>) {
+    use wasm_bindgen::JsCast;
+    let Some(root) = root else { return };
+    match ev.key().as_str() {
+        "Escape" => {
+            ev.prevent_default();
+            close();
+        }
+        "Tab" => {
+            let all = focusables(&root);
+            let (Some(first), Some(last)) = (all.first(), all.last()) else {
+                ev.prevent_default();
+                return;
+            };
+            let active = active_element();
+            let inside = active
+                .as_ref()
+                .is_some_and(|a| root.contains(Some(a.unchecked_ref())));
+            let target = if !inside {
+                Some(first)
+            } else if ev.shift_key() && active.as_ref() == Some(first) {
+                Some(last)
+            } else if !ev.shift_key() && active.as_ref() == Some(last) {
+                Some(first)
+            } else {
+                None
+            };
+            if let Some(t) = target {
+                ev.prevent_default();
+                let _ = t.focus();
+            }
+        }
+        "Enter" if !ev.shift_key() && !ev.ctrl_key() && !ev.alt_key() => {
+            let in_line = ev
+                .target()
+                .and_then(|t| t.dyn_into::<web_sys::HtmlInputElement>().ok())
+                .is_some_and(|i| {
+                    !matches!(i.type_().as_str(), "button" | "checkbox" | "radio" | "file")
+                });
+            if !in_line {
+                return;
+            }
+            ev.prevent_default();
+            if let Some(b) = root
+                .query_selector("footer .btn.primary:not([disabled])")
+                .ok()
+                .flatten()
+                .and_then(|b| b.dyn_into::<web_sys::HtmlElement>().ok())
+            {
+                b.click();
+            }
+        }
+        _ => {}
     }
 }
 
@@ -59,13 +160,27 @@ fn dialog(title: String, wide: bool, body: impl IntoView, footer: impl IntoView)
     // A click on the backdrop itself closes the dialog, but only when the press started
     // there too: selecting text in a field and letting go over the backdrop is not one.
     let pressed_on_backdrop = StoredValue::new(false);
+    let node = NodeRef::<leptos::html::Div>::new();
+    node.on_load(|d| {
+        if let Some(f) = first_focus(&d) {
+            let _ = f.focus();
+        }
+    });
+    // Focus goes back where it was when the dialog closes.
+    let before = StoredValue::new_local(active_element());
+    on_cleanup(move || {
+        if let Some(Some(el)) = before.try_get_value() {
+            let _ = el.focus();
+        }
+    });
     view! {
         <div class="modal"
             on:mousedown=move |ev| pressed_on_backdrop.set_value(ev.target() == ev.current_target())
             on:click=move |ev| {
                 if ev.target() == ev.current_target() && pressed_on_backdrop.get_value() { close() }
-            }>
-            <div class="dialog" class:wide=wide role="dialog" aria-modal="true" aria-label=label>
+            }
+            on:keydown=move |ev| dialog_keys(ev, node.get_untracked().map(Into::into))>
+            <div class="dialog" class:wide=wide role="dialog" aria-modal="true" aria-label=label node_ref=node>
                 <header><h2>{title}</h2><button class="btn ghost" type="button" aria-label="Close" on:click=|_| close()>"✕"</button></header>
                 <div class="body">{body}</div>
                 <footer>{footer}</footer>
@@ -501,7 +616,7 @@ fn new_package(initial: Option<String>, start_vendor: Option<String>) -> impl In
             let from = existing.get_untracked().map(|e| format!("{} {} {}", e.vendor, e.app, e.version)).unwrap_or_default();
             view! {
                 <p class="hint" style="margin:14px 0 0">{format!("Copies the project of {from} with its notes and changelog; the steps stay and point at this installer.")}</p>
-                <div class="grid" style="margin-top:12px">
+                <div class="grid mt-12">
                     {input("New version", version, Some(prov("app.version")))}
                 </div>
             }.into_any()
@@ -561,11 +676,14 @@ fn new_version(project_dir: String, from: String) -> impl IntoView {
             if let Ok(Some(p)) =
                 api::call::<Option<String>>("pick_file", json!({ "kind": "installer" })).await
             {
-                if let Ok(v) =
-                    api::call::<InspectView>("inspect", json!({ "path": p.clone() })).await
-                    && version.get_untracked().is_empty()
-                {
-                    version.set(v.version);
+                error.set(None);
+                match api::call::<InspectView>("inspect", json!({ "path": p.clone() })).await {
+                    Ok(v) if version.get_untracked().is_empty() => version.set(v.version),
+                    Ok(_) => {}
+                    // The installer can still be used; only its version is not known.
+                    Err(e) => error.set(Some(format!(
+                        "The installer could not be read, so its version is not filled in: {e}"
+                    ))),
                 }
                 installer.set(Some(p));
             }
@@ -574,6 +692,7 @@ fn new_version(project_dir: String, from: String) -> impl IntoView {
     let dir = StoredValue::new(project_dir);
     let create = move |_| {
         busy.set(true);
+        error.set(None);
         spawn_local(async move {
             match api::call::<(String, Vec<String>)>(
                 "new_version",
@@ -593,7 +712,7 @@ fn new_version(project_dir: String, from: String) -> impl IntoView {
         });
     };
     let body = view! {
-        <p class="hint" style="margin:0 0 12px">{format!("Copies the project of {from} with its notes and changelog. The steps stay; installer media are not copied.")}</p>
+        <p class="hint gap-below-12">{format!("Copies the project of {from} with its notes and changelog. The steps stay; installer media are not copied.")}</p>
         <div class="grid">
             {input("New version", version, None)}
             <div class="field"><label>"New installer (optional)"</label>
@@ -644,11 +763,11 @@ fn add_company() -> impl IntoView {
         });
     };
     let body = view! {
-        <p class="hint" style="margin:0 0 12px">"A company is a folder. adtwrap keeps its settings in "<span class="mono">".adtwrap\\company.toml"</span>" inside it, so they travel with the folder, and creates the folder if it does not exist."</p>
+        <p class="hint gap-below-12">"A company is a folder. adtwrap keeps its settings in "<span class="mono">".adtwrap\\company.toml"</span>" inside it, so they travel with the folder, and creates the folder if it does not exist."</p>
         <div class="grid">
             {input("Name", n, None)}
             <div class="field wide"><label>"Root folder"</label>
-                <div style="display:flex;gap:8px">
+                <div class="inline-row">
                     <input type="text" class="mono" aria-label="Root folder" style="flex:1" placeholder="\\\\server\\Packaging\\Contoso"
                         prop:value=root on:input=move |ev| root.set(event_target_value(&ev)) />
                     <button class="btn" type="button" on:click=browse>"Browse…"</button>

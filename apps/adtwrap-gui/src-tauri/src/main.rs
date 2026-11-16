@@ -7,17 +7,50 @@
 mod commands;
 mod lsp;
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use tauri::{Emitter, Manager};
 
 /// Set once the window was asked to close and the front end is saving.
 static CLOSING: AtomicBool = AtomicBool::new(false);
+/// Counts close requests, so the fallback of one the front end answered with
+/// [`close_wait`] does not close the window.
+static CLOSE_REQUEST: AtomicU64 = AtomicU64::new(0);
+
+/// The front end asks the packager before closing (a build or test still runs): the
+/// window stays until it calls `quit`, and the next close request is asked about again.
+#[tauri::command]
+fn close_wait() {
+    CLOSE_REQUEST.fetch_add(1, Ordering::SeqCst);
+    CLOSING.store(false, Ordering::SeqCst);
+}
+
+/// Whether the window may load `url`: only the app itself. A link that would take the
+/// window elsewhere is refused; links from the editors go to the default browser through
+/// `open_link` instead. (A request for a new window is refused already: the window sets no
+/// handler for it.)
+fn stays_in_app(url: &tauri::Url) -> bool {
+    match url.scheme() {
+        "tauri" | "about" | "data" | "blob" => true,
+        "http" | "https" => {
+            url.host_str() == Some("tauri.localhost")
+                || (cfg!(debug_assertions)
+                    && url.host_str() == Some("127.0.0.1")
+                    && url.port() == Some(1420))
+        }
+        _ => false,
+    }
+}
 
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(
+            tauri::plugin::Builder::<tauri::Wry>::new("navigation-guard")
+                .on_navigation(|_, url| stays_in_app(url))
+                .build(),
+        )
         .manage(commands::State::load())
         .manage(lsp::Lsp::default())
         .setup(|app| {
@@ -83,6 +116,17 @@ fn main() {
             commands::pfx_password,
             commands::publish_info,
             commands::publish_sccm,
+            commands::intune_status,
+            commands::intune_sign_in,
+            commands::intune_sign_out,
+            commands::intune_cancel,
+            commands::intune_company_status,
+            commands::intune_company_sign_in,
+            commands::intune_company_sign_out,
+            commands::cancel_run,
+            commands::open_link,
+            commands::publish_intune,
+            commands::open_intune_app,
             commands::snippets,
             commands::reg_to_powershell,
             commands::per_user_detection,
@@ -90,6 +134,7 @@ fn main() {
             commands::open_package_folder,
             lsp::lsp_start,
             lsp::lsp_send,
+            close_wait,
         ])
         .on_window_event(|window, event| match event {
             tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) => {
@@ -97,15 +142,19 @@ fn main() {
                 let _ = window.emit("file-dropped", paths);
             }
             // The front end saves pending edits and NOTES.md, then calls `quit`. Should it
-            // not answer, the window closes anyway after a while or on a second request.
+            // not answer, the window closes anyway after a while or on a second request;
+            // unless it said it is asking the packager first (`close_wait`).
             tauri::WindowEvent::CloseRequested { api, .. } => {
                 if !CLOSING.swap(true, Ordering::SeqCst) {
                     api.prevent_close();
+                    let request = CLOSE_REQUEST.fetch_add(1, Ordering::SeqCst) + 1;
                     let _ = window.emit("close-requested", ());
                     let window = window.clone();
                     std::thread::spawn(move || {
                         std::thread::sleep(Duration::from_secs(10));
-                        let _ = window.destroy();
+                        if CLOSE_REQUEST.load(Ordering::SeqCst) == request {
+                            let _ = window.destroy();
+                        }
                     });
                 }
             }

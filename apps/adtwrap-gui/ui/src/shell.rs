@@ -22,12 +22,36 @@ pub fn App() -> impl IntoView {
     c.start_clock();
 
     api::listen::<Vec<String>>("file-dropped", move |paths| dropped(c, paths));
-    api::listen::<String>("build-log", move |line| {
-        c.build_log.update(|l| l.push(line))
+    // A line about a package that is no longer open (its build went on after another was
+    // opened) is not shown in this one's log.
+    let log_to = move |log: RwSignal<Vec<String>>, l: crate::dto::LogLine| {
+        if c.project_dir()
+            .is_some_and(|d| d.eq_ignore_ascii_case(&l.project_dir))
+        {
+            log.update(|lines| lines.push(l.line));
+        }
+    };
+    api::listen::<crate::dto::LogLine>("build-log", move |l| log_to(c.build_log, l));
+    api::listen::<crate::dto::LogLine>("test-log", move |l| log_to(c.test_log, l));
+    api::listen::<crate::dto::LogLine>("publish-log", move |l| log_to(c.publish_log, l));
+    api::listen::<crate::dto::UploadProgress>("intune-progress", move |p| {
+        c.intune_upload.set(Some((p.done, p.total)))
     });
-    api::listen::<String>("test-log", move |line| c.test_log.update(|l| l.push(line)));
-    api::listen::<String>("publish-log", move |line| {
-        c.publish_log.update(|l| l.push(line))
+    // How PowerShell Editor Services stands, from the editor bridge; why it cannot run goes
+    // into the activity list.
+    let _ = window_event_listener_untyped("adt-lsp-status", move |e| {
+        let detail = js_sys::Reflect::get(&e, &"detail".into()).unwrap_or_default();
+        let field = |k: &str| {
+            js_sys::Reflect::get(&detail, &k.into())
+                .ok()
+                .and_then(|v| v.as_string())
+                .unwrap_or_default()
+        };
+        let (state, reason) = (field("state"), field("reason"));
+        if state == "unavailable" && c.lsp.with_untracked(|(_, r)| *r != reason) {
+            c.log(format!("PowerShell Editor Services: {reason}"));
+        }
+        c.lsp.set((state, reason));
     });
     // Someone took the open package over: this window turns read-only.
     api::listen::<LockLost>("lock-lost", move |l| c.lock_lost(l.project_dir, l.held_by));
@@ -80,15 +104,25 @@ pub fn App() -> impl IntoView {
         <Modals />
         <ContextMenu />
         <ActivityList />
-        {move || c.toast.get().map(|t| view! {
-            <div class="toast" role="status" aria-live="polite">
-                <span>{t.text}</span>
-                {t.undo.then(|| view! {
-                    <button class="linkbtn" type="button" title="Undo (Ctrl+Z)"
-                        on:click=move |_| { c.toast.set(None); c.undo() }>"Undo"</button>
-                })}
-            </div>
-        })}
+        <div class="toasts">
+            // An error stays until it is closed; messages come and go above it.
+            {move || c.toast.get().map(|t| view! {
+                <div class="toast" role="status" aria-live="polite">
+                    <span>{t.text}</span>
+                    {t.undo.then(|| view! {
+                        <button class="linkbtn" type="button" title="Undo (Ctrl+Z)"
+                            on:click=move |_| { c.toast.set(None); c.undo() }>"Undo"</button>
+                    })}
+                </div>
+            })}
+            {move || c.alert.get().map(|text| view! {
+                <div class="toast err" role="alert">
+                    <span>{text}</span>
+                    <button class="linkbtn" type="button" aria-label="Close the message" title="Close (also kept under Activity)"
+                        on:click=move |_| c.alert.set(None)>"✕"</button>
+                </div>
+            })}
+        </div>
     }
 }
 
@@ -191,10 +225,13 @@ fn TitleBar() -> impl IntoView {
             .with(|i| i.as_ref().and_then(|i| i.settings.active_company.clone()))
             .unwrap_or_default()
     };
-    let switch = move |name: String| {
-        c.view.set(View::Start);
-        c.selected.set(None);
-        c.use_company(name);
+    let switch = move |ev: leptos::ev::Event| {
+        // The list shows the active company until the switch happens: it may be asked
+        // about first, and not happen.
+        let el = event_target::<web_sys::HtmlSelectElement>(&ev);
+        let name = el.value();
+        el.set_value(&active());
+        c.use_company(name, true);
     };
     let chip = move || {
         c.project.with(|p| {
@@ -212,7 +249,7 @@ fn TitleBar() -> impl IntoView {
                         on:click=move |_| c.view.set(View::Editor)
                         on:contextmenu=move |ev| crate::menu::show(&ev, crate::steps::package_menu(c))>
                         {app_icon(icon, p.app.name.clone(), "sm")}
-                        <b>{title}</b><span>{sub}</span>
+                        <b>{title}</b><span class="chip-sub">{sub}</span>
                     </button>
                 }
             })
@@ -226,7 +263,7 @@ fn TitleBar() -> impl IntoView {
             <Show when=move || !companies().is_empty()>
                 <div class="company">
                     <label for="company">"Company"</label>
-                    <select id="company" on:change=move |ev| switch(event_target_value(&ev))>
+                    <select id="company" prop:value=active on:change=switch>
                         {move || companies().into_iter().map(|co| {
                             let n = co.name.clone();
                             let sel = n == active();
@@ -257,9 +294,23 @@ fn TitleBar() -> impl IntoView {
                     on:click=move |_| { c.view.set(View::Editor); c.build_and_test() }>
                     {move || match c.running_for(c.test_timer) { Some(t) => format!("Testing… {t}"), None => "Build and test".into() }}</button>
             </Show>
-            <button class="btn ghost" type="button" aria-label="Settings" on:click=move |_| c.view.set(View::Settings)>"⚙ Settings"</button>
+            <button class="btn ghost" type="button" aria-label="Settings" title="Settings" on:click=move |_| c.view.set(View::Settings)>"⚙"<span class="tb-label">" Settings"</span></button>
         </header>
     }
+}
+
+/// Opens the package in `dir` for editing, taking the lock from `holder`, after asking.
+pub fn take_over(c: Ctx, dir: String, holder: Option<crate::dto::LockInfo>) {
+    let text = match holder {
+        Some(h) => format!(
+            "{} has this package open on {} since {}. Their window turns read-only, and what they have not saved yet is not written. Better ask them to close it first.",
+            h.user, h.machine, h.since
+        ),
+        None => "Nobody holds the lock now; the package opens for editing here.".into(),
+    };
+    c.confirm_final("Take over the lock", text, "Take over", move || {
+        c.open_package(dir.clone(), "takeover")
+    });
 }
 
 #[component]
@@ -270,16 +321,18 @@ fn EditorView() -> impl IntoView {
             fallback=|| view! { <div class="empty-state"><div><p>"No package is open. Pick one under Packages."</p></div></div> }>
             <div class="view editor">
                 <Rail />
-                <div class="panel">
+                <div class="panel" id="step-panel" role="tabpanel"
+                    aria-labelledby=move || format!("step-{}", c.step.get().key())>
                     {move || c.open.with(|o| o.as_ref().filter(|o| o.read_only).map(|o| {
                         let who = o.held_by.as_ref().map(|h| format!("{} on {} since {}", h.user, h.machine, h.since))
                             .unwrap_or_else(|| "nobody holds the lock".into());
                         let dir = o.project_dir.clone();
+                        let holder = o.held_by.clone();
                         view! {
                             <div class="readonly-banner">
                                 <span class="badge warn">"Read-only"</span>
                                 <span class="hint">{who}</span>
-                                <button class="btn small" type="button" on:click=move |_| c.open_package(dir.clone(), "takeover")>"Take over lock"</button>
+                                <button class="btn small" type="button" on:click=move |_| take_over(c, dir.clone(), holder.clone())>"Take over lock"</button>
                             </div>
                         }
                     }))}
@@ -289,6 +342,15 @@ fn EditorView() -> impl IntoView {
             </div>
         </Show>
     }
+}
+
+/// Copies `path` (written only, never read back) and says so.
+fn copy_path(c: Ctx, path: String) {
+    if path.is_empty() {
+        return;
+    }
+    crate::menu::copy(path.clone());
+    c.say(format!("Copied {path}"));
 }
 
 #[component]
@@ -313,6 +375,18 @@ fn StatusBar() -> impl IntoView {
     let template = move || {
         c.preview
             .with(|p| p.as_ref().map(|p| format!("template {}", p.template)))
+    };
+    // PowerShell Editor Services, once a script editor has started it.
+    let lsp = move || {
+        c.lsp.with(|(state, reason)| {
+            let (class, text, title) = match state.as_str() {
+                "starting" => ("", "PSES starting…", "PowerShell Editor Services is starting: completion, hover and problems in the script editors. Until it is ready they complete from the PSADT catalog.".to_string()),
+                "ready" => ("ok", "PSES ready", "PowerShell Editor Services runs: completion, hover and problems in the script editors.".to_string()),
+                "unavailable" => ("w", "PSES unavailable", format!("PowerShell Editor Services: {reason}")),
+                _ => return None,
+            };
+            Some(view! { <span class=class title=title>{text}</span> })
+        })
     };
     let save = move || match c.save.get() {
         Save::Saved => view! { <span class="save-state">"saved"</span> }.into_any(),
@@ -356,8 +430,15 @@ fn StatusBar() -> impl IntoView {
     let tested_class = Memo::new(move |_| tested().map(|t| t.0));
     view! {
         <footer class="status">
-            <span class="path" title=path>{path}</span>
+            // Cut short to fit; a click copies the whole path, as does the right-click menu.
+            <button class="path" type="button" title=move || format!("{} (click to copy)", path())
+                on:click=move |_| copy_path(c, path())
+                on:contextmenu=move |ev| {
+                    let p = path();
+                    crate::menu::show(&ev, vec![crate::menu::Item::new("Copy path", move || copy_path(c, p.clone()))]);
+                }>{path}</button>
             <span>{psadt}</span>
+            {lsp}
             <span>{template}</span>
             <Show when=move || c.project.with(Option::is_some)>
                 {save}

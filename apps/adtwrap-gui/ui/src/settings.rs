@@ -33,6 +33,18 @@ impl Tab {
         Tab::Publishing,
     ];
 
+    /// For the tab's id.
+    fn key(self) -> &'static str {
+        match self {
+            Tab::App => "app",
+            Tab::Company => "company",
+            Tab::Templates => "templates",
+            Tab::Test => "test",
+            Tab::Toolkit => "toolkit",
+            Tab::Publishing => "publishing",
+        }
+    }
+
     fn title(self) -> &'static str {
         match self {
             Tab::App => "App",
@@ -54,6 +66,8 @@ struct Co {
     error: RwSignal<Option<String>>,
     /// The patterns of `.adtwrap\footprint-ignore.txt`.
     ignore: RwSignal<Vec<String>>,
+    /// Why a field was not saved, by its path (`intune.tenant_id`); shown under it.
+    field_errors: RwSignal<Vec<(String, String)>>,
 }
 
 impl Co {
@@ -75,8 +89,10 @@ impl Co {
             .to_string()
     }
 
-    /// Writes `patch` into company.toml (`null` removes a key).
-    fn save(self, patch: Value) {
+    /// Writes `patch` into company.toml (`null` removes a key), for the field at `field`: a
+    /// failure is said under that field (and noted under Activity), and a success clears
+    /// what was said there.
+    fn save_at(self, field: &'static str, patch: Value) {
         let Some(name) = self
             .view
             .with_untracked(|v| v.as_ref().map(|v| v.name.clone()))
@@ -89,10 +105,32 @@ impl Co {
             {
                 Ok(v) => {
                     self.view.set(Some(v));
+                    self.set_error(field, None);
                 }
-                Err(e) => self.c.say(e),
+                Err(e) => {
+                    self.c.log(format!("Not saved: {e}"));
+                    self.set_error(field, Some(format!("Not saved: {e}")));
+                }
             }
         });
+    }
+
+    fn set_error(self, field: &str, error: Option<String>) {
+        self.field_errors.update(|list| {
+            list.retain(|(f, _)| f != field);
+            if let Some(e) = error {
+                list.push((field.to_string(), e));
+            }
+        });
+    }
+
+    /// What is said under the field at `field`, tracked.
+    fn error(self, field: &str) -> Option<String> {
+        self.field_errors.with(|list| {
+            list.iter()
+                .find(|(f, _)| f == field)
+                .map(|(_, e)| e.clone())
+        })
     }
 
     /// Rewrites the footprint ignore list.
@@ -160,6 +198,7 @@ pub fn SettingsView() -> impl IntoView {
         view: RwSignal::new(None),
         error: RwSignal::new(None),
         ignore: RwSignal::new(Vec::new()),
+        field_errors: RwSignal::new(Vec::new()),
     };
     // The active company is loaded again when another one becomes active.
     let active = Memo::new(move |_| {
@@ -171,6 +210,7 @@ pub fn SettingsView() -> impl IntoView {
         co.view.set(None);
         co.error.set(None);
         co.ignore.set(Vec::new());
+        co.field_errors.set(Vec::new());
         if let Some(name) = name {
             spawn_local(async move {
                 match api::call::<CompanyView>("company_get", json!({ "name": name.clone() })).await
@@ -197,13 +237,15 @@ pub fn SettingsView() -> impl IntoView {
                 {move || c.info.with(|i| i.as_ref().and_then(|i| i.settings_error.clone())).map(|e| view! {
                     <p class="err-text">{format!("settings.toml could not be read, so nothing is saved until it is fixed: {e}")}</p>
                 })}
-                <div class="tabs" role="tablist" aria-label="Settings">
+                <div class="tabs" role="tablist" aria-label="Settings" on:keydown=move |ev| crate::menu::tab_keys(&ev)>
                     {Tab::ALL.into_iter().map(|t| view! {
-                        <button type="button" role="tab" aria-selected=move || (tab.get() == t).to_string()
+                        <button type="button" role="tab" id=format!("settings-tab-{}", t.key()) aria-controls="settings-panel"
+                            tabindex=move || if tab.get() == t { "0" } else { "-1" }
+                            aria-selected=move || (tab.get() == t).to_string()
                             on:click=move |_| tab.set(t)>{t.title()}</button>
                     }).collect_view()}
                 </div>
-                <div role="tabpanel" aria-label=move || tab.get().title()>
+                <div role="tabpanel" id="settings-panel" aria-labelledby=move || format!("settings-tab-{}", tab.get().key())>
                     {move || match tab.get() {
                         Tab::App => app_tab().into_any(),
                         Tab::Company => company_tab(co).into_any(),
@@ -312,23 +354,53 @@ fn app_tab() -> impl IntoView {
 fn companies() -> impl IntoView {
     let c = ctx();
     let s = move || settings(c);
-    let remove = move |name: String| {
+    let remove_now = move |name: String| {
+        let active = c
+            .info
+            .with_untracked(|i| i.as_ref().and_then(|i| i.settings.active_company.clone()));
         spawn_local(async move {
+            // Its package goes first: once the company is forgotten, nothing of it can be
+            // saved.
+            if active.as_deref() == Some(name.as_str()) {
+                c.close_package().await;
+            }
             match api::call::<Settings>("company_remove", json!({ "name": name })).await {
                 Ok(s) => {
                     c.set_settings(s);
                     c.index.set(None);
+                    c.selected.set(None);
                     c.load_index(false);
                 }
-                Err(e) => c.say(e),
+                Err(e) => c.fail(e),
             }
         });
+    };
+    let remove = move |name: String, root: String| {
+        let active = c.info.with_untracked(|i| {
+            i.as_ref()
+                .is_some_and(|i| i.settings.active_company.as_deref() == Some(name.as_str()))
+        });
+        let running = c
+            .busy()
+            .filter(|_| active)
+            .map(|what| {
+                format!(
+                    "\n\n{what} is still running; its result is then only noted under Activity."
+                )
+            })
+            .unwrap_or_default();
+        c.confirm_final(
+            format!("Remove {name}"),
+            format!("adtwrap forgets the company. Its folder {root} and the packages in it are left as they are; Add company with the same folder brings it back.{running}"),
+            "Remove",
+            move || remove_now(name.clone()),
+        );
     };
     let rows = move || {
         let s = s();
         let active = s.active_company.clone();
         s.companies.into_iter().map(|co| {
-            let (n1, n2) = (co.name.clone(), co.name.clone());
+            let (n1, n2, root) = (co.name.clone(), co.name.clone(), co.root.clone());
             let is_active = active.as_deref() == Some(co.name.as_str());
             view! {
                 <tr>
@@ -337,11 +409,11 @@ fn companies() -> impl IntoView {
                     <td style="white-space:nowrap">
                         {(!is_active).then(|| view! {
                             <button class="btn small" type="button" title="Make it the active company; its settings are shown below"
-                                on:click=move |_| c.use_company(n1.clone())>"Use"</button>
+                                on:click=move |_| c.use_company(n1.clone(), false)>"Use"</button>
                             " "
                         })}
                         <button class="btn small ghost" type="button" title="Forget the company; the folder is left alone"
-                            on:click=move |_| remove(n2.clone())>"Remove"</button>
+                            on:click=move |_| remove(n2.clone(), root.clone())>"Remove"</button>
                     </td>
                 </tr>
             }
@@ -354,7 +426,7 @@ fn companies() -> impl IntoView {
                 <thead><tr><th>"Name"</th><th>"Root folder"</th><th></th></tr></thead>
                 <tbody>{rows}</tbody>
             </table></div>
-            <div class="row-actions"><button class="btn" type="button" on:click=move |_| c.modal.set(Modal::AddCompany)>"+ Add company…"</button></div>
+            <div class="row-actions"><button class="btn" type="button" on:click=move |_| c.modal.set(Modal::AddCompany)>"+ Company…"</button></div>
         </section>
     }
 }
@@ -367,13 +439,81 @@ fn company_text(
     mono: bool,
     hint: &'static str,
 ) -> impl IntoView {
+    company_text_checked(co, path, label, mono, hint, |_| Ok(()))
+}
+
+/// Like [`company_text`]; what `check` refuses is said under the field and not saved, and
+/// the field keeps what was typed so it can be put right.
+fn company_text_checked(
+    co: Co,
+    path: &'static str,
+    label: &'static str,
+    mono: bool,
+    hint: &'static str,
+    check: fn(&str) -> Result<(), String>,
+) -> impl IntoView {
+    let id = format!("co-{}", path.replace('.', "-"));
+    let error_id = format!("{id}-error");
+    let described = error_id.clone();
+    let save = move |text: String| {
+        let t = text.trim();
+        match (t.is_empty(), check(t)) {
+            (false, Err(why)) => co.set_error(path, Some(why)),
+            _ => co.save_at(path, patch_at(path, text_or_null(&text))),
+        }
+    };
     view! {
-        <div class="field"><label>{label}</label>
-            <input type="text" class:mono=mono aria-label=label prop:value=move || co.text(path)
-                on:change=move |ev| co.save(patch_at(path, text_or_null(&event_target_value(&ev)))) />
+        <div class="field"><label for=id.clone()>{label}</label>
+            <input type="text" id=id class:mono=mono class:invalid=move || co.error(path).is_some()
+                aria-invalid=move || co.error(path).is_some().to_string()
+                aria-describedby=move || co.error(path).is_some().then(|| described.clone())
+                prop:value=move || co.text(path)
+                on:change=move |ev| save(event_target_value(&ev)) />
+            {move || co.error(path).map(|e| view! { <span class="field-error" id=error_id.clone() role="alert">{e}</span> })}
             {(!hint.is_empty()).then(|| view! { <span class="inherit">{hint}</span> })}
         </div>
     }
+}
+
+/// An Intune tenant: its directory ID (a GUID) or one of its domain names, as the
+/// sign-in takes it.
+fn check_tenant(t: &str) -> Result<(), String> {
+    if is_guid(t) || is_domain(t) {
+        Ok(())
+    } else {
+        Err("Not a tenant: give the directory ID (a GUID such as 0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0) or a domain of the tenant (contoso.onmicrosoft.com).".into())
+    }
+}
+
+/// An app registration's client ID, which is a GUID.
+fn check_client(t: &str) -> Result<(), String> {
+    if is_guid(t) {
+        Ok(())
+    } else {
+        Err("Not a client ID: the Application (client) ID on the app registration's overview page, a GUID such as 0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0.".into())
+    }
+}
+
+/// Five groups of hex digits, 8-4-4-4-12.
+fn is_guid(s: &str) -> bool {
+    let parts: Vec<&str> = s.split('-').collect();
+    parts.iter().map(|p| p.len()).eq([8, 4, 4, 4, 12])
+        && parts
+            .iter()
+            .all(|p| p.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+/// A domain name with at least one dot, as the sign-in accepts one.
+fn is_domain(s: &str) -> bool {
+    s.len() <= 253
+        && s.contains('.')
+        && s.split('.').all(|l| {
+            !l.is_empty()
+                && l.len() <= 63
+                && !l.starts_with('-')
+                && !l.ends_with('-')
+                && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
 }
 
 /// What the company tabs show without a company: why, or the error loading it.
@@ -398,7 +538,7 @@ fn company_tab(co: Co) -> impl IntoView {
     view! {
         {companies()}
         <Show when=move || co.loaded() fallback=move || no_company(co)>
-            <p class="hint" style="margin:0 0 12px">"The active company's settings, saved in "<span class="mono">{saved_in}</span>
+            <p class="hint gap-below-12">"The active company's settings, saved in "<span class="mono">{saved_in}</span>
                 " as each field is left. Passwords and tokens are never stored there. CompanyName, branding, the Active Setup prefix and what new packages start with are part of a template: see Templates."</p>
             {ignore_list(co)}
         </Show>
@@ -434,7 +574,7 @@ fn ignore_list(co: Co) -> impl IntoView {
     };
     view! {
         <section class="group"><h3>"Footprint ignore list"</h3>
-            <p class="note" style="margin:0 0 8px">"Entries a test's footprint leaves out for every package of this company: what Windows changes on its own, shared runtimes. "
+            <p class="note gap-below">"Entries a test's footprint leaves out for every package of this company: what Windows changes on its own, shared runtimes. "
                 <span class="mono">"file:"</span>", "<span class="mono">"registry:"</span>", "<span class="mono">"service:"</span>" and the like in front limit a pattern to one kind; "
                 <span class="mono">"*"</span>" is any run of characters. Kept in "<span class="mono">".adtwrap\\footprint-ignore.txt"</span>"."</p>
             <div class="tablewrap"><table class="list">
@@ -568,6 +708,8 @@ fn test_tab() -> impl IntoView {
                 <span>{label}<small>{help}</small></span></label>
         }
     };
+    // Why the memory typed was not taken; the setting keeps its last good value.
+    let memory_error = RwSignal::new(None::<String>);
     let set_sandbox = move |v: String| {
         c.patch_settings(json!({ "paths": { "sandbox": text_or_null(&v) } }));
     };
@@ -590,11 +732,11 @@ fn test_tab() -> impl IntoView {
                         {["Silent", "Interactive", "NonInteractive"].into_iter().map(|m| view! { <option value=m selected=move || t().mode == m>{m}</option> }).collect_view()}
                     </select></div>
             </div>
-            <div class="toggles" style="margin-top:12px">
+            <div class="toggles mt-12">
                 {flag("footprint", "Check for leftovers", "Records what every step changes; an uninstall that leaves something behind fails.")}
                 {flag("keep_open", "Keep the sandbox open", "Look around after the run.")}
             </div>
-            <div class="field" style="margin-top:12px">
+            <div class="field mt-12">
                 <label>"Also check"</label>
                 <div class="checks">{TEST_CHECKS.iter().map(|(v, l, help)| view! {
                     <label class="toggle"><input type="checkbox"
@@ -615,7 +757,7 @@ fn test_tab() -> impl IntoView {
             <h3>"Windows Sandbox"</h3>
             <div class="grid">
                 <div class="field wide"><label>"Work folder"</label>
-                    <div style="display:flex;gap:8px">
+                    <div class="inline-row">
                         <input type="text" class="mono" aria-label="Windows Sandbox work folder" style="flex:1"
                             placeholder=move || info(|i| i.sandbox_default.clone())
                             prop:value=move || s().paths.sandbox.unwrap_or_default()
@@ -630,14 +772,23 @@ fn test_tab() -> impl IntoView {
                     </div>
                     <span class="inherit">"Each test run copies the package here. A local folder outside AppData: Windows Sandbox cannot map folders from AppData or a network share. Empty means the default shown."</span>
                 </div>
-                <div class="field"><label>"Memory (MB)"</label>
-                    <input type="number" min="2048" step="1024" aria-label="Windows Sandbox memory (MB)"
+                <div class="field"><label for="sandbox-memory">"Memory (MB)"</label>
+                    <input type="number" id="sandbox-memory" min="2048" step="1024"
+                        class:invalid=move || memory_error.with(Option::is_some)
+                        aria-invalid=move || memory_error.with(Option::is_some).to_string()
                         prop:value=move || s().sandbox.memory_mb.to_string()
                         on:change=move |ev| {
-                            if let Ok(mb) = event_target_value(&ev).trim().parse::<u32>() {
-                                c.patch_settings(json!({ "sandbox": { "memory_mb": mb.max(2048) } }));
+                            // A number field gives no text at all for what is not a number.
+                            match event_target_value(&ev).trim().parse::<u32>() {
+                                Ok(mb) if mb >= 2048 => {
+                                    memory_error.set(None);
+                                    c.patch_settings(json!({ "sandbox": { "memory_mb": mb } }));
+                                }
+                                Ok(mb) => memory_error.set(Some(format!("Not taken: {mb} MB is too little; Windows Sandbox needs 2048 MB or more"))),
+                                Err(_) => memory_error.set(Some("Not taken: give the memory as a whole number of megabytes, 2048 or more".into())),
                             }
                         } />
+                    {move || memory_error.get().map(|e| view! { <span class="field-error" role="alert">{e}</span> })}
                     <span class="inherit">"Windows Sandbox gives 4096 MB unless told otherwise. It always uses all of this computer's processors."</span>
                 </div>
                 <div class="field wide">
@@ -792,19 +943,27 @@ fn publishing_tab(co: Co) -> impl IntoView {
                 {feature("sccm", "Configuration Manager (SCCM)", "Off hides site settings, content share, DP groups and publishing.")}
                 {feature("workspaceone", "Workspace ONE", "Off hides the zip and detection script for the UEM console.")}
             </div>
-            <p class="hint" style="margin:10px 0 0">"The PSADT package and the detection script are built either way. Workspace ONE adds a zip and a detection script to upload in the UEM console; adtwrap does not connect to Workspace ONE. With all three off, the Publish step is hidden."</p>
+            <p class="hint gap-above">"The PSADT package and the detection script are built either way. Workspace ONE adds a zip and a detection script to upload in the UEM console; adtwrap does not connect to Workspace ONE. With all three off, the Publish step is hidden."</p>
         </section>
         <section class="group" data-feature="intune"><h3>"Intune"</h3><div class="grid">
-            <div class="field"><label>"IntuneWinAppUtil.exe"</label>
-                <input type="text" class="mono" aria-label="IntuneWinAppUtil.exe"
-                    prop:value=move || s().paths.intune_win_app_util.unwrap_or_default()
-                    on:change=move |ev| c.patch_settings(json!({ "paths": { "intune_win_app_util": text_or_null(&event_target_value(&ev)) } })) />
-                <span class="inherit">"On this computer; kept in your settings."</span></div>
             <Show when=move || co.loaded()>
-                {company_text(co, "intune.tenant_id", "Tenant ID", true, "")}
-                {company_text(co, "intune.client_id", "App registration (client ID)", true, "")}
+                {company_text_checked(co, "intune.tenant_id", "Tenant ID", true, "The directory ID, or a domain of the tenant.", check_tenant)}
+                {company_text_checked(co, "intune.client_id", "App registration (client ID)", true, "", check_client)}
+                {app_registration(c)}
+                <div class="field">
+                    <label class="toggle"><input type="checkbox" aria-label="Remember the Intune sign-in"
+                        prop:checked=move || co.value("intune.remember_sign_in").and_then(|v| v.as_bool()).unwrap_or(true)
+                        on:change=move |ev| {
+                            // On is the default and is not written; off is.
+                            let on = event_target_checked(&ev);
+                            co.save_at("intune.remember_sign_in", patch_at("intune.remember_sign_in", if on { Value::Null } else { Value::Bool(false) }));
+                        } />
+                        <span>"Remember the Intune sign-in"<small>"Kept in Windows Credential Manager for each packager on this computer. Off keeps it in memory only: everyone signs in again each time adtwrap starts, and a sign-in remembered earlier is removed."</small></span></label>
+                </div>
             </Show>
-        </div></section>
+        </div>
+        <Show when=move || co.loaded()>{move || intune_sign_in(co)}</Show>
+        </section>
         <Show when=move || co.loaded() fallback=move || no_company(co)>
             <section class="group" data-feature="sccm"><h3>"Configuration Manager"</h3><div class="grid">
                 {company_text(co, "sccm.site_server", "Site server", true, "")}
@@ -818,20 +977,41 @@ fn publishing_tab(co: Co) -> impl IntoView {
                                 .map(|s| s.trim().to_string())
                                 .filter(|s| !s.is_empty())
                                 .collect();
-                            co.save(json!({ "sccm": { "dp_groups": groups } }));
+                            co.save_at("sccm.dp_groups", json!({ "sccm": { "dp_groups": groups } }));
                         } />
+                    {move || co.error("sccm.dp_groups").map(|e| view! { <span class="field-error" role="alert">{e}</span> })}
                     <span class="inherit">"Comma separated."</span></div>
             </div></section>
             <section class="group"><h3>"Code signing"</h3><div class="grid">
-                <div class="field"><label>"Method"</label>
-                    <select aria-label="Method" on:change=move |ev| co.save(json!({ "signing": { "method": event_target_value(&ev) } }))>
-                        {[("none", "Not signed"), ("thumbprint", "Certificate thumbprint"), ("pfx", "PFX file"), ("trusted-signing", "Azure Trusted Signing (not yet)")]
-                            .into_iter().map(|(v, l)| view! { <option value=v selected=move || method() == v>{l}</option> }).collect_view()}
-                    </select></div>
-                {company_text(co, "signing.thumbprint", "Thumbprint", true, "")}
-                {company_text(co, "signing.pfx_path", "PFX file", true, "")}
-                {company_text(co, "signing.timestamp_server", "Timestamp server", true, "")}
-                {company_text(co, "signing.trusted_signing_account", "Trusted Signing account", true, "")}
+                <div class="field"><label for="signing-method">"Method"</label>
+                    <select id="signing-method" prop:value=method
+                        on:change=move |ev| co.save_at("signing.method", json!({ "signing": { "method": event_target_value(&ev) } }))>
+                        <option value="none">"Not signed"</option>
+                        <option value="thumbprint">"Certificate thumbprint"</option>
+                        <option value="pfx">"PFX file"</option>
+                        // Not offered; shown only for a company.toml that already names it.
+                        <option value="trusted-signing" disabled=true hidden=move || method() != "trusted-signing">"Azure Trusted Signing (not supported yet)"</option>
+                    </select>
+                    {move || co.error("signing.method").map(|e| view! { <span class="field-error" role="alert">{e}</span> })}
+                    <span class="inherit">{move || match method().as_str() {
+                        "thumbprint" => "A code signing certificate in CurrentUser\\My or LocalMachine\\My on the computer that builds.",
+                        "pfx" => "A PFX file the builder can read; its password is kept below, in Credential Manager.",
+                        "trusted-signing" => "Azure Trusted Signing is not supported yet: a build stops until another method is chosen.",
+                        _ => "The scripts are not signed.",
+                    }}</span>
+                </div>
+                <Show when=move || method() == "thumbprint">
+                    {company_text(co, "signing.thumbprint", "Thumbprint", true, "")}
+                </Show>
+                <Show when=move || method() == "pfx">
+                    {company_text(co, "signing.pfx_path", "PFX file", true, "")}
+                </Show>
+                <Show when=move || matches!(method().as_str(), "thumbprint" | "pfx")>
+                    {company_text(co, "signing.timestamp_server", "Timestamp server", true, "")}
+                </Show>
+                <Show when=move || method() == "trusted-signing">
+                    {company_text(co, "signing.trusted_signing_account", "Trusted Signing account", true, "")}
+                </Show>
             </div></section>
             <Show when=move || method() == "pfx">
                 {move || pfx_password(company_name(), co)}
@@ -841,10 +1021,125 @@ fn publishing_tab(co: Co) -> impl IntoView {
     }
 }
 
+/// What the app registration for Publish to Intune needs, as a checklist.
+fn app_registration(c: Ctx) -> impl IntoView {
+    view! {
+        <div class="field wide">
+            <span class="field-label">"The app registration in Entra ID needs"</span>
+            <ol class="setup-list">
+                <li>"Platform: Mobile and desktop applications."</li>
+                <li>"Redirect URI: "<code>"http://localhost"</code>" "
+                    <button class="btn small" type="button" aria-label="Copy http://localhost"
+                        on:click=move |_| { crate::menu::copy("http://localhost".into()); c.say("Copied http://localhost") }>"Copy"</button></li>
+                <li>"API permission: Microsoft Graph, delegated, "<code>"DeviceManagementApps.ReadWrite.All"</code>"."</li>
+                <li>"Admin consent granted for that permission."</li>
+            </ol>
+        </div>
+    }
+}
+
+/// Who is signed in to Intune for the company, with Sign in and Sign out.
+fn intune_sign_in(co: Co) -> impl IntoView {
+    let c = co.c;
+    let name = co
+        .view
+        .with_untracked(|v| v.as_ref().map(|v| v.name.clone()))
+        .unwrap_or_default();
+    let status = RwSignal::new(None::<crate::dto::IntuneSignIn>);
+    let busy = RwSignal::new(false);
+    let error = RwSignal::new(None::<String>);
+    let name = StoredValue::new(name);
+    let load = move || {
+        let n = name.get_value();
+        spawn_local(async move {
+            match api::call::<crate::dto::IntuneSignIn>(
+                "intune_company_status",
+                json!({ "name": n }),
+            )
+            .await
+            {
+                Ok(s) => {
+                    status.try_set(Some(s));
+                }
+                Err(e) => {
+                    error.try_set(Some(e));
+                }
+            }
+        });
+    };
+    load();
+    // A changed tenant or app registration asks again.
+    Effect::new(move |prev: Option<(String, String)>| {
+        let now = (co.text("intune.tenant_id"), co.text("intune.client_id"));
+        if prev.is_some_and(|p| p != now) {
+            load();
+        }
+        now
+    });
+    let sign_in = move |_| {
+        let n = name.get_value();
+        busy.set(true);
+        error.set(None);
+        spawn_local(async move {
+            match api::call::<Option<String>>("intune_company_sign_in", json!({ "name": n })).await
+            {
+                Ok(a) => c.say(format!(
+                    "Signed in to Intune as {}",
+                    a.unwrap_or_else(|| "(unknown account)".into())
+                )),
+                Err(e) => {
+                    c.log(format!("Intune sign-in: {e}"));
+                    error.try_set(Some(e));
+                }
+            }
+            busy.try_set(false);
+            load();
+        });
+    };
+    let sign_out = move |_| {
+        let n = name.get_value();
+        error.set(None);
+        spawn_local(async move {
+            if let Err(e) = api::run("intune_company_sign_out", json!({ "name": n })).await {
+                error.try_set(Some(e));
+            }
+            load();
+        });
+    };
+    let cancel = move |_| {
+        spawn_local(async move {
+            let _ = api::run("intune_cancel", json!({ "what": "sign_in" })).await;
+        });
+    };
+    view! {
+        <div class="field mt-12">
+            <span class="field-label">"Sign-in"</span>
+            {move || match status.get() {
+                None => view! { <span class="hint">"Reading…"</span> }.into_any(),
+                Some(s) => match (s.problem, s.account) {
+                    (Some(_), _) => view! { <span class="hint">"Set the tenant and the app registration above to sign in."</span> }.into_any(),
+                    (None, Some(a)) => view! {
+                        <span>{format!("Signed in as {a}")}" "
+                            <button class="btn small" type="button" prop:disabled=busy on:click=sign_out>"Sign out"</button></span>
+                    }.into_any(),
+                    (None, None) => view! {
+                        <span>"Not signed in. "
+                            <button class="btn small" type="button" prop:disabled=busy on:click=sign_in>
+                                {move || if busy.get() { "Waiting for the browser…" } else { "Sign in" }}</button>
+                            {move || busy.get().then(|| view! { " " <button class="btn small ghost" type="button" on:click=cancel>"Cancel"</button> })}</span>
+                    }.into_any(),
+                },
+            }}
+            {move || error.get().map(|e| view! { <span class="field-error" role="alert">{e}</span> })}
+        </div>
+    }
+}
+
 /// The PFX password goes straight to Windows Credential Manager; it is never shown again.
 fn pfx_password(company: String, co: Co) -> impl IntoView {
     let c = co.c;
     let pw = RwSignal::new(String::new());
+    let pw_error = RwSignal::new(None::<String>);
     let company = StoredValue::new(company);
     let store = move |password: Option<String>| {
         let name = company.get_value();
@@ -858,6 +1153,7 @@ fn pfx_password(company: String, co: Co) -> impl IntoView {
             {
                 Ok(()) => {
                     pw.set(String::new());
+                    pw_error.set(None);
                     co.view.update(|l| {
                         if let Some(l) = l {
                             l.pfx_password_set = !clearing
@@ -869,7 +1165,10 @@ fn pfx_password(company: String, co: Co) -> impl IntoView {
                         "PFX password stored in Credential Manager"
                     });
                 }
-                Err(e) => c.say(e),
+                Err(e) => {
+                    c.log(format!("PFX password: {e}"));
+                    pw_error.try_set(Some(e));
+                }
             }
         });
     };
@@ -879,7 +1178,7 @@ fn pfx_password(company: String, co: Co) -> impl IntoView {
     };
     view! {
         <section class="group"><h3>"PFX password"</h3>
-            <p class="hint" style="margin:0 0 8px">{move || if set() {
+            <p class="hint gap-below">{move || if set() {
                 "A password is stored in Windows Credential Manager for this company."
             } else {
                 "No password is stored yet. It is kept in Windows Credential Manager, never in company.toml."
@@ -892,6 +1191,7 @@ fn pfx_password(company: String, co: Co) -> impl IntoView {
                 <button class="btn small ghost" type="button" prop:disabled=move || !set()
                     on:click=move |_| store(None)>"Remove"</button>
             </div>
+            {move || pw_error.get().map(|e| view! { <span class="field-error" role="alert">{e}</span> })}
         </section>
     }
 }

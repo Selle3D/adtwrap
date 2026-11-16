@@ -106,7 +106,9 @@ pub fn view() -> impl IntoView {
             list.into_iter().map(|(i, a)| {
                 let label = a.command.clone().unwrap_or_else(|| "Inline script".into());
                 view! {
-                    <div class="card" aria-current=move || (sel.get() == Some(i)).to_string() on:click=move |_| sel.set(Some(i))>
+                    <div class="card" role="button" tabindex="0" aria-current=move || (sel.get() == Some(i)).to_string()
+                        on:click=move |_| sel.set(Some(i))
+                        on:keydown=move |ev| if ev.key() == "Enter" || ev.key() == " " { ev.prevent_default(); sel.set(Some(i)) }>
                         <div class="row">
                             <span class="cmd">{label}</span>
                             {(!a.enabled).then(|| view! { <span class="badge">"disabled"</span> })}
@@ -450,7 +452,7 @@ fn action_editor(
     let body = move || {
         if is_script.get() {
             view! {
-                <div class="field wide" style="margin-top:10px">
+                <div class="field wide mt-10">
                     <label>"PowerShell"</label>
                     <CodeEditor
                         value=Signal::derive(move || get(c, k, i, |a| a.script.clone().unwrap_or_default()).unwrap_or_default())
@@ -461,7 +463,7 @@ fn action_editor(
             .into_any()
         } else {
             view! {
-                <div class="grid" style="margin-top:10px">
+                <div class="grid mt-10">
                     <div class="field wide">
                         <label>"Command"</label>
                         <input type="text" class="mono" list="adt-commands" aria-label="Command" placeholder="Start-ADTMsiProcess"
@@ -511,7 +513,7 @@ fn action_editor(
                         on:input=move |ev| { let v = event_target_value(&ev); set(c, k, i, "condition", |a| a.condition = (!v.trim().is_empty()).then_some(v)) } />
                 </div>
             </div>
-            <div class="toggles" style="margin-top:10px">
+            <div class="toggles mt-10">
                 <label class="toggle"><input type="checkbox" prop:checked=move || get(c, k, i, |a| a.enabled).unwrap_or(true)
                     prop:disabled=move || c.read_only()
                     on:change=move |ev| { let v = event_target_checked(&ev); set(c, k, i, "enabled", |a| a.enabled = v) } />

@@ -61,5 +61,6 @@ pub fn view() -> impl IntoView {
                 <div class="md-out" on:click=stop_links inner_html=md::to_html(&log)></div>
             </section>
         })}
+        {super::publish::next_line(crate::state::Step::Documentation)}
     }
 }

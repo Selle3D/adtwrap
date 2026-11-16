@@ -436,7 +436,7 @@ pub fn tab(
     };
     let legacy = move || company.with(|v| v.as_ref().is_some_and(|v| v.legacy_defaults));
     let move_defaults = move |_| {
-        c.confirm(
+        c.confirm_final(
             "Move the company's defaults into a template",
             "The package defaults, config.psd1 defaults, CompanyName, branding and Active Setup prefix in company.toml move into the company's default template (or a new template named standard, which becomes the default). Values the template already sets stay. Existing packages are not changed; they pick up the branding from the template when they name it.",
             "Move them",
@@ -451,10 +451,10 @@ pub fn tab(
                 None => view! { <p class="note">"Add a company first: its templates live in its folder."</p> }.into_any(),
             }}</section>
         }>
-            <p class="hint" style="margin:0 0 12px">"A template is a company standard for packages: PSADT settings, config.psd1 values, standard steps and branding. A package takes its settings when the template is chosen in General, and keeps them; changing a template later leaves existing packages alone. Templates live in "<span class="mono">".adtwrap\\templates"</span>", one folder each. Testing is not part of a template."</p>
+            <p class="hint gap-below-12">"A template is a company standard for packages: PSADT settings, config.psd1 values, standard steps and branding. A package takes its settings when the template is chosen in General, and keeps them; changing a template later leaves existing packages alone. Templates live in "<span class="mono">".adtwrap\\templates"</span>", one folder each. Testing is not part of a template."</p>
             <Show when=legacy>
                 <section class="group callout">
-                    <p style="margin:0 0 8px">"company.toml still has package defaults, config.psd1 defaults or branding from before templates. They keep working until they are moved."</p>
+                    <p class="gap-below">"company.toml still has package defaults, config.psd1 defaults or branding from before templates. They keep working until they are moved."</p>
                     <button class="btn" type="button" on:click=move_defaults>"Move them into a template…"</button>
                 </section>
             </Show>
@@ -574,7 +574,7 @@ fn editor(tp: Tp, name: String) -> impl IntoView {
     };
     let delete = move |_| {
         let n = name_of(tp);
-        c.confirm(
+        c.confirm_final(
             format!("Delete template {n}"),
             format!("The folder .adtwrap\\templates\\{n} is deleted with everything in it: its settings, branding images and files. Packages that took its settings keep them, but a build of a package that names it stops until another template is chosen."),
             "Delete",
@@ -628,10 +628,10 @@ fn editor(tp: Tp, name: String) -> impl IntoView {
                             tp.change(move |s| { s.description = crate::widgets::opt(v); Ok(()) })
                         } /></div>
             </div>
-            <label class="toggle" style="margin-top:10px"><input type="checkbox" prop:checked=is_default
+            <label class="toggle mt-10"><input type="checkbox" prop:checked=is_default
                 on:change=move |ev| set_default(event_target_checked(&ev)) />
                 <span>"Default for new packages"<small>"A new package takes this template unless another is chosen."</small></span></label>
-            <div class="row-actions" style="margin-top:10px">
+            <div class="row-actions mt-10">
                 <input type="text" placeholder="New name" aria-label="New name" prop:value=rename_to
                     on:input=move |ev| rename_to.set(event_target_value(&ev)) />
                 <button class="btn small" type="button" on:click=rename>"Rename"</button>
@@ -641,7 +641,7 @@ fn editor(tp: Tp, name: String) -> impl IntoView {
             {move || {
                 let list = problems();
                 (!list.is_empty()).then(|| view! {
-                    <ul class="diag-list" style="margin-top:10px">
+                    <ul class="diag-list mt-10">
                         {list.into_iter().map(|(k, m)| view! {
                             <li><span class="badge warn">"warning"</span>" "<span>{m}</span>" "<span class="loc">{k}</span></li>
                         }).collect_view()}
@@ -658,13 +658,13 @@ fn editor(tp: Tp, name: String) -> impl IntoView {
         <section class="group" data-feature="intune"><h3>"Company Portal"</h3><div class="grid">{fields(PORTAL)}</div>
             <p class="note">"Categories are comma separated."</p></section>
         <section class="group"><h3>"Toolkit config (config.psd1)"</h3>
-            <p class="note" style="margin:0 0 8px">"Copied into the package's config.psd1 overrides when the template is chosen."</p>
+            <p class="note gap-below">"Copied into the package's config.psd1 overrides when the template is chosen."</p>
             {config_table(config, set_config, Signal::stored(false), None, "No values: packages keep the toolkit's own.")}
         </section>
         {steps(tp)}
         {branding(tp, fields(BRANDING))}
         <section class="group"><h3>"Files"</h3>
-            <p class="note" style="margin:0 0 8px">"Everything else in the template folder is laid over Release\\PSADT at build: Strings, Assets, extensions. The toolkit's own module is never replaced."</p>
+            <p class="note gap-below">"Everything else in the template folder is laid over Release\\PSADT at build: Strings, Assets, extensions. The toolkit's own module is never replaced."</p>
             <ul class="mono files-list">{move || files().into_iter().map(|f| view! { <li>{f}</li> }).collect_view()}</ul>
             <Show when=move || files().is_empty()><p class="note">"No files: the toolkit's own are used."</p></Show>
             {script(tp)}
@@ -694,7 +694,7 @@ fn processes(tp: Tp) -> impl IntoView {
         })
     };
     view! {
-        <div class="grid" style="margin-top:12px">
+        <div class="grid mt-12">
             <div class="field wide" data-key="behaviour.processes_to_close"><label>"Processes to close"</label>
                 <input type="text" class="mono" aria-label="Processes to close" placeholder="Not set (the package's own)"
                     prop:value=current
@@ -865,7 +865,7 @@ fn steps(tp: Tp) -> impl IntoView {
     ];
     view! {
         <section class="group"><h3>"Standard steps"</h3>
-            <p class="note" style="margin:0 0 8px">"Pre steps go before the package's own steps and Post steps after them. Choosing another template takes these out again, unless the package changed them. Edit a step's parameters in a package, then take it here."</p>
+            <p class="note gap-below">"Pre steps go before the package's own steps and Post steps after them. Choosing another template takes these out again, unless the package changed them. Edit a step's parameters in a package, then take it here."</p>
             <div class="seg" role="group" aria-label="Deployment type" style="margin-bottom:10px">
                 {tabs.into_iter().map(|(k, l)| view! {
                     <button type="button" aria-pressed=move || (kind.get() == k).to_string() on:click=move |_| kind.set(k)>{l}</button>
@@ -975,7 +975,7 @@ fn branding(tp: Tp, company_name: impl IntoView) -> impl IntoView {
     };
     view! {
         <section class="group"><h3>"Branding"</h3>
-            <p class="note" style="margin:0 0 8px">"Read at build from the template a package names, so a change here reaches every package of the template at its next build. Images are copied into the template's branding folder."</p>
+            <p class="note gap-below">"Read at build from the template a package names, so a change here reaches every package of the template at its next build. Images are copied into the template's branding folder."</p>
             <div class="grid">
                 {company_name}
                 <div class="field" data-key="branding.accent_color"><label>"Fluent accent colour"</label>
@@ -1021,10 +1021,10 @@ fn script(tp: Tp) -> impl IntoView {
             }
         });
     };
-    let save = move |t: String| {
-        let (Some(company), name) = (tp.company_name(), name_of(tp)) else {
-            return;
-        };
+    // "saved", "saving…" or "not saved", as for NOTES.md.
+    let state = RwSignal::new("saved");
+    // Writes `t` as the script of template `name`; the editor may be gone by the answer.
+    let write = move |company: String, name: String, t: String| {
         spawn_local(async move {
             match api::call::<Vec<String>>(
                 "template_script_save",
@@ -1032,31 +1032,65 @@ fn script(tp: Tp) -> impl IntoView {
             )
             .await
             {
-                Ok(p) => problems.set(p),
-                Err(e) => c.say(e),
+                Ok(p) => {
+                    problems.try_set(p);
+                    state.try_set("saved");
+                }
+                Err(e) => {
+                    state.try_set("not saved");
+                    c.fail(e);
+                }
             }
         });
     };
-    // Saved a moment after typing stops.
+    let save = move |t: String| {
+        let (Some(company), name) = (tp.company_name(), name_of(tp)) else {
+            return;
+        };
+        write(company, name, t);
+    };
+    // Saved a moment after typing stops. The text waits here with the template it belongs
+    // to, so leaving the tab or Settings within that moment still saves it.
+    // In the window's state, so closing the window saves it too (`Ctx::flush`).
+    let pending = c.template_pending;
     let typed = RwSignal::new(0u32);
     let on_change = move |t: String| {
+        let (Some(company), name) = (tp.company_name(), name_of(tp)) else {
+            return;
+        };
+        pending.set_value(Some((company, name, t)));
+        state.set("saving…");
         let n = typed.get_untracked() + 1;
         typed.set(n);
         set_timeout(
             move || {
-                if typed.try_get_untracked() == Some(n) {
-                    save(t);
+                if typed.try_get_untracked() != Some(n) {
+                    return;
+                }
+                match pending.try_update_value(Option::take) {
+                    Some(Some((company, name, t))) => write(company, name, t),
+                    // Saved meanwhile with the rest (Ctrl+S); a failure was said there.
+                    _ => {
+                        state.try_set("saved");
+                    }
                 }
             },
             std::time::Duration::from_millis(800),
         );
     };
+    on_cleanup(move || {
+        if let Some(Some((company, name, t))) = pending.try_update_value(Option::take) {
+            write(company, name, t);
+        }
+    });
     let remove = move |_| {
-        c.confirm(
+        c.confirm_final(
             "Use the toolkit's script",
             "The template's own Invoke-AppDeployToolkit.ps1 is deleted; packages of the template get the toolkit's again at their next build.",
             "Delete the script",
             move || {
+                // Text still waiting would bring the script back.
+                pending.set_value(None);
                 save(String::new());
                 text.set(None);
                 tp.load(name_of(tp));
@@ -1064,8 +1098,9 @@ fn script(tp: Tp) -> impl IntoView {
         );
     };
     view! {
-        <h4 style="margin:16px 0 6px">"Script skeleton"</h4>
-        <p class="note" style="margin:0 0 8px">"adtwrap writes each package's steps into the three deployment functions and the $adtSession block of this script. Everything else in it, such as a company header or extra functions, is kept as written."</p>
+        <h4 style="margin:16px 0 6px;display:flex;gap:8px;align-items:baseline">"Script skeleton"
+            <span class="save-state" style="font-weight:400" hidden=move || text.with(Option::is_none)>{move || state.get()}</span></h4>
+        <p class="note gap-below">"adtwrap writes each package's steps into the three deployment functions and the $adtSession block of this script. Everything else in it, such as a company header or extra functions, is kept as written."</p>
         {move || match (has(), text.get()) {
             (false, _) => view! {
                 <button class="btn small" type="button" on:click=move |_| get(true)>"Customise the script…"</button>
