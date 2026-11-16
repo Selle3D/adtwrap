@@ -292,18 +292,116 @@ pub fn settings_update(state: tauri::State<'_, State>, patch: Value) -> R<Settin
     state.save_settings(s)
 }
 
+/// A folder a packager typed or picked, as a full path.
+fn full_path(text: &str) -> R<PathBuf> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Err("Choose a folder".into());
+    }
+    // A relative path would land in whatever folder adtwrap was started from.
+    if !Path::new(text).is_absolute() {
+        return Err(format!(
+            "{text} is not a full path; give the whole path, such as \\\\server\\Packaging"
+        ));
+    }
+    std::path::absolute(text).map_err(|err| format!("{text}: {err}"))
+}
+
+/// Sets up a new company in `root`. A folder that is a company already is refused: it is
+/// joined through `companies_join`, under the name it has there, the same for everyone.
 #[tauri::command(rename_all = "snake_case")]
-pub fn company_add(state: tauri::State<'_, State>, name: String, root: String) -> R<Settings> {
+pub fn company_create(state: tauri::State<'_, State>, name: String, root: String) -> R<Settings> {
     let name = name.trim();
     if name.is_empty() {
         return Err("Give the company a name".into());
     }
-    let root = PathBuf::from(root.trim());
-    Company::init(name, &root).map_err(e)?;
+    let root = full_path(&root)?;
+    if Company::is_company(&root) {
+        return Err(format!(
+            "{} is a company folder already; add it with Find companies in a folder",
+            display(&root)
+        ));
+    }
     let mut s = state.settings();
+    // Checked before anything is made in the folder.
     s.add_company(name, &root).map_err(e)?;
-    if s.active_company.is_none() {
-        s.active_company = Some(name.into());
+    let mut company = Company::init(name, &root).map_err(e)?;
+    // The name the next packager to join gets for it.
+    company.config.company_name = Some(name.into());
+    company.save().map_err(e)?;
+    state.save_settings(s)
+}
+
+/// A company folder found in a shared folder, and the company it is here already.
+#[derive(Serialize)]
+pub struct FoundCompany {
+    #[serde(flatten)]
+    found: adtwrap_workspace::company::Found,
+    root_text: String,
+    /// The name it is added under, when it is.
+    added: Option<String>,
+}
+
+fn found_in(settings: &Settings, root: &Path) -> R<Vec<FoundCompany>> {
+    Ok(adtwrap_workspace::company::discover(root)
+        .map_err(e)?
+        .into_iter()
+        .map(|found| FoundCompany {
+            added: settings.company_at(&found.root).map(|c| c.name.clone()),
+            root_text: display(&found.root),
+            found,
+        })
+        .collect())
+}
+
+/// The company folders in `root`, the folder a team keeps its companies in.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn companies_discover(
+    state: tauri::State<'_, State>,
+    root: String,
+) -> R<Vec<FoundCompany>> {
+    let root = full_path(&root)?;
+    let settings = state.settings();
+    blocking(move || found_in(&settings, &root)).await
+}
+
+/// The companies in the folders this packager has looked in before that are not added yet:
+/// the ones a colleague has set up since.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn companies_pending(state: tauri::State<'_, State>) -> R<Vec<FoundCompany>> {
+    let settings = state.settings();
+    blocking(move || {
+        Ok(settings
+            .company_roots
+            .iter()
+            .filter_map(|root| found_in(&settings, root).ok())
+            .flatten()
+            .filter(|f| f.added.is_none() && f.found.problem.is_none())
+            .collect())
+    })
+    .await
+}
+
+/// Adds the company folders `roots`, each under the name it has in its own settings, and
+/// remembers `from`, the folder they were found in. Nothing is created in them, and
+/// nothing is added unless all of them can be.
+#[tauri::command(rename_all = "snake_case")]
+pub fn companies_join(
+    state: tauri::State<'_, State>,
+    roots: Vec<String>,
+    from: Option<String>,
+) -> R<Settings> {
+    let mut s = state.settings();
+    for root in &roots {
+        let root = full_path(root)?;
+        let company = Company::join(&root).map_err(e)?;
+        s.add_company(&company.name, &root).map_err(e)?;
+    }
+    if let Some(from) = from.filter(|f| !f.trim().is_empty()) {
+        let from = full_path(&from)?;
+        if !s.company_roots.contains(&from) {
+            s.company_roots.push(from);
+        }
     }
     state.save_settings(s)
 }
@@ -340,6 +438,11 @@ pub struct CompanyView {
     /// `company.toml` still has defaults that now belong in a template.
     legacy_defaults: bool,
     pfx_password_set: bool,
+    /// Whether this packager may change the company's settings and templates: whether the
+    /// folder's permissions let them write in `.adtwrap`.
+    writable: bool,
+    /// Why the templates could not be listed, when they could not.
+    templates_problem: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -350,8 +453,13 @@ pub struct TemplateEntry {
 }
 
 fn company_view(c: &Company) -> CompanyView {
-    let templates = c.templates();
+    let (templates, templates_problem) = match c.read_templates() {
+        Ok(t) => (t, None),
+        Err(err) => (Vec::new(), Some(e(err))),
+    };
     CompanyView {
+        writable: c.writable(),
+        templates_problem,
         name: c.name.clone(),
         root: c.root.display().to_string(),
         config: c.config.clone(),

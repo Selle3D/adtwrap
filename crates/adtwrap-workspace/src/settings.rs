@@ -12,6 +12,9 @@ pub const FILE: &str = "settings.toml";
 #[serde(default, deny_unknown_fields)]
 pub struct Settings {
     pub companies: Vec<CompanyRef>,
+    /// The folders the team's companies live in, where new ones are looked for.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub company_roots: Vec<PathBuf>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub active_company: Option<String>,
     pub features: Features,
@@ -196,6 +199,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             companies: Vec::new(),
+            company_roots: Vec::new(),
             active_company: None,
             features: Features::default(),
             paths: Paths::default(),
@@ -242,9 +246,35 @@ impl Settings {
             .or_else(|| self.companies.first())
     }
 
+    /// The company registered for the folder `root`, however the path is spelled.
+    pub fn company_at(&self, root: &Path) -> Option<&CompanyRef> {
+        let key = |p: &Path| {
+            let p = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+            p.display()
+                .to_string()
+                .trim_end_matches(['\\', '/'])
+                .to_lowercase()
+        };
+        let wanted = key(root);
+        self.companies.iter().find(|c| key(&c.root) == wanted)
+    }
+
     pub fn add_company(&mut self, name: &str, root: &Path) -> Result<()> {
         if self.company(name).is_some() {
             return Err(crate::Error::Exists(format!("company `{name}`")));
+        }
+        if !root.is_absolute() {
+            return Err(crate::Error::Invalid(format!(
+                "the company folder {} is not a full path",
+                root.display()
+            )));
+        }
+        if let Some(c) = self.company_at(root) {
+            return Err(crate::Error::Invalid(format!(
+                "{} is added already, as the company {}",
+                root.display(),
+                c.name
+            )));
         }
         self.companies.push(CompanyRef {
             name: name.into(),
@@ -377,8 +407,12 @@ smart_app_control_off = true
     #[test]
     fn removing_the_active_company_moves_on() {
         let mut s = Settings::default();
-        s.add_company("A", Path::new("a")).unwrap();
-        s.add_company("B", Path::new("b")).unwrap();
+        s.add_company("A", Path::new(r"D:\a")).unwrap();
+        s.add_company("B", Path::new(r"D:\b")).unwrap();
+        // Not a full path, and a folder that is added already under another name.
+        assert!(s.add_company("C", Path::new("c")).is_err());
+        assert!(s.add_company("C", Path::new(r"d:\A\")).is_err());
+        assert_eq!(s.companies.len(), 2);
         assert!(s.remove_company("a"));
         assert_eq!(s.active_company.as_deref(), Some("B"));
     }

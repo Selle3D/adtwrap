@@ -26,6 +26,9 @@ pub struct AppInfo {
 #[serde(default)]
 pub struct Settings {
     pub companies: Vec<CompanyRef>,
+    /// The folders the team's companies live in, where new ones are looked for.
+    #[serde(default)]
+    pub company_roots: Vec<String>,
     pub active_company: Option<String>,
     pub features: Features,
     pub paths: Paths,
@@ -136,6 +139,32 @@ pub struct CompanyView {
     pub legacy_defaults: bool,
     #[serde(default)]
     pub pfx_password_set: bool,
+    /// Whether this packager may change the company's settings and templates: the folder's
+    /// permissions decide.
+    #[serde(default = "yes")]
+    pub writable: bool,
+    /// Why the templates could not be listed (the share is away), when they could not.
+    #[serde(default)]
+    pub templates_problem: Option<String>,
+}
+
+fn yes() -> bool {
+    true
+}
+
+/// A company folder found in a shared folder (`companies_discover`, `companies_pending`).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct FoundCompany {
+    /// The name it has in its own settings, which everyone who adds it gets.
+    pub name: String,
+    /// Its folder, as the window shows it.
+    pub root_text: String,
+    pub templates: usize,
+    pub writable: bool,
+    /// Why its settings cannot be read; it cannot be added then.
+    pub problem: Option<String>,
+    /// The name it is added under here, when it is added already.
+    pub added: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]

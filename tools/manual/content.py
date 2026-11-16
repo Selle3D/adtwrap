@@ -455,7 +455,7 @@ CHAPTERS = [
             {
                 "heading": "The same job from the command line",
                 "text": [
-                    "<font face='Courier' size='8.5'>adtwrap company add \"Contoso Ltd\" D:\\Packaging\\Contoso<br/>"
+                    "<font face='Courier' size='8.5'>adtwrap company add --create \"Contoso Ltd\" D:\\Packaging\\Contoso<br/>"
                     "adtwrap new --from .\\7z2409-x64.msi<br/>"
                     "adtwrap build \"D:\\Packaging\\Contoso\\Igor Pavlov\\7-Zip\\24.09\\Project\"<br/>"
                     "adtwrap test  \"D:\\Packaging\\Contoso\\Igor Pavlov\\7-Zip\\24.09\\Project\"</font>",

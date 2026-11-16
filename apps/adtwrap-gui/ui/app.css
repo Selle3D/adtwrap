@@ -113,6 +113,20 @@ table.list tr.off td { opacity: .55; }
 .next-line { margin: 4px 2px 0; font-size: 13px; color: var(--muted); }
 .next-line b { color: var(--fg); font-weight: 600; }
 
+/* Company onboarding: the companies found in a folder, and fields that the company's
+   folder does not let this packager change (a disabled fieldset that adds no box). */
+.found-list { list-style: none; margin: 12px 0 0; padding: 0; display: grid; gap: 2px; max-height: 50vh; overflow-y: auto; }
+.found-list li { padding: 6px 8px; border-radius: var(--r); }
+.found-list li:hover { background: var(--surface-2); }
+.found-list li.off b { color: var(--muted); }
+.found-list small { display: block; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+.found-list small.err-text { color: var(--danger); }
+fieldset.lock { display: contents; border: 0; margin: 0; padding: 0; min-width: 0; }
+/* A field that cannot be changed here looks it. */
+.field input:disabled, .field select:disabled, .field textarea:disabled, .tpl-new input:disabled,
+.row-actions input:disabled, .params input:disabled, .params select:disabled { opacity: .6; cursor: not-allowed; }
+.grow { flex: 1; min-width: 0; }
+
 /* Spacing used across the steps and dialogs. They win over a component's own margin, as
    the inline styles they replace did. */
 .mt-10 { margin-top: 10px !important; }

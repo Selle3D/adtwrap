@@ -296,10 +296,20 @@ enum SessionStepArg {
 
 #[derive(Subcommand)]
 enum CompanyCmd {
-    /// Register a company folder (created if missing).
+    /// Register a company folder that is set up already; with --create, set up a new one.
     Add {
         name: String,
         root: PathBuf,
+        /// Set the folder up as a new company when it is not one yet.
+        #[arg(long)]
+        create: bool,
+    },
+    /// List the company folders in a folder a team keeps them in; with --add, register them.
+    Find {
+        root: PathBuf,
+        /// Register every company found, under the name it has in its own settings.
+        #[arg(long)]
+        add: bool,
     },
     List,
     /// Make a company the active one.
@@ -736,12 +746,44 @@ fn run(cli: Cli) -> Result<ExitCode> {
 
 fn company_cmd(cmd: CompanyCmd, settings: &mut Settings, dir: &Path) -> Result<()> {
     match cmd {
-        CompanyCmd::Add { name, root } => {
+        CompanyCmd::Add { name, root, create } => {
             let root = std::path::absolute(&root)?;
-            Company::init(&name, &root)?;
+            if !Company::is_company(&root) && !create {
+                bail!(
+                    "{} is not a company folder (it has no .adtwrap\\company.toml); check the path, or set it up as a new company with --create",
+                    root.display()
+                );
+            }
+            // Checked before anything is made in the folder.
             settings.add_company(&name, &root)?;
+            Company::init(&name, &root)?;
             settings.save(dir)?;
             println!("added {name} at {}", root.display());
+        }
+        CompanyCmd::Find { root, add } => {
+            let root = std::path::absolute(&root)?;
+            let found = adtwrap_workspace::company::discover(&root)?;
+            if found.is_empty() {
+                println!("no company folders in {}", root.display());
+            }
+            for f in &found {
+                let state = match (&f.problem, settings.company_at(&f.root)) {
+                    (Some(problem), _) => format!("cannot be read: {problem}"),
+                    (None, Some(c)) => format!("added as {}", c.name),
+                    (None, None) if add => {
+                        settings.add_company(&f.name, &f.root)?;
+                        "added".to_string()
+                    }
+                    (None, None) => "not added".to_string(),
+                };
+                println!("{:<20} {}  ({state})", f.name, f.root.display());
+            }
+            if add {
+                if !settings.company_roots.contains(&root) {
+                    settings.company_roots.push(root);
+                }
+                settings.save(dir)?;
+            }
         }
         CompanyCmd::List => {
             let active = settings.active().map(|c| c.name.clone());

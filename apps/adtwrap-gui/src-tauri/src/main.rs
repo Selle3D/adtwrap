@@ -60,7 +60,10 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             commands::app_info,
             commands::settings_update,
-            commands::company_add,
+            commands::company_create,
+            commands::companies_discover,
+            commands::companies_pending,
+            commands::companies_join,
             commands::company_remove,
             commands::company_use,
             commands::company_get,
