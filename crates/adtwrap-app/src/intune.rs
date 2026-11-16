@@ -330,6 +330,9 @@ pub fn publish(
         ));
     }
     let pd = ProjectDir::open(project_dir)?;
+    // Held while it publishes and records it, so a command-line publish does not write
+    // into a package a colleague has open.
+    let _lock = crate::hold(&pd.root, env)?;
     let package = PackagePath::from_project_dir(&company.root, &pd.root).ok_or_else(|| {
         Error::Other(format!(
             "{} is not a Project folder inside {}",

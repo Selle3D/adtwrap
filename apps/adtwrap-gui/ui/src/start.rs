@@ -779,9 +779,21 @@ fn Detail() -> impl IntoView {
             let pd3 = p.project_dir.clone();
             let dir = p.dir.clone();
             let from = p.entry.version.clone();
+            let stale = p.lock_is_stale;
             let lock = p.lock.clone().filter(|_| !p.lock_is_mine).map(|l| {
                 let (ro, take) = (pd2.clone(), pd3.clone());
                 let holder = Some(l.clone());
+                if stale {
+                    // Not refreshed for long: left open, and Open package above takes it.
+                    return view! {
+                        <div class="locked">
+                            <span class="badge">"Left open"</span>
+                            <p>{format!("Left open by {} on {} since {}; opening it takes it over.", l.user, l.machine, l.since)}</p>
+                            <button class="btn small" type="button" on:click=move |_| c.open_package(ro.clone(), "readonly")>"Open read-only"</button>
+                        </div>
+                    }
+                    .into_any();
+                }
                 view! {
                     <div class="locked">
                         <span class="badge warn">"Open elsewhere"</span>
@@ -790,6 +802,7 @@ fn Detail() -> impl IntoView {
                         <button class="btn small" type="button" on:click=move |_| crate::shell::take_over(c, take.clone(), holder.clone())>"Take over lock"</button>
                     </div>
                 }
+                .into_any()
             });
             let handover = p.handover.clone().map(|h| view! {
                 <div class="handover"><h4>"Handover from the last packager"</h4><p style="white-space:pre-wrap">{h}</p></div>

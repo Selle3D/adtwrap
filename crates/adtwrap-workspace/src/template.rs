@@ -95,7 +95,31 @@ impl Company {
         })
     }
 
-    pub fn save_template(&self, name: &str, settings: &TemplateSettings) -> Result<()> {
+    /// What a template's settings file holds now, as a short mark: it changes when anyone
+    /// saves the template. Empty for a template without a settings file.
+    pub fn template_version(&self, name: &str) -> String {
+        file_mark(&self.templates_dir().join(name).join(TEMPLATE_FILE))
+    }
+
+    /// Saves a template's settings. With `read_as`, the mark the settings had when they
+    /// were read ([`Company::template_version`]), a template someone else has saved since
+    /// is left as it is and the save is refused: the settings come whole from one window,
+    /// and would take the other packager's changes with them. Returns the new mark.
+    pub fn save_template(
+        &self,
+        name: &str,
+        settings: &TemplateSettings,
+        read_as: Option<&str>,
+    ) -> Result<String> {
+        let _turn = crate::lock::company(&self.root)?;
+        if read_as.is_some_and(|mark| mark != self.template_version(name)) {
+            return Err(changed_elsewhere(name));
+        }
+        self.write_template(name, settings)?;
+        Ok(self.template_version(name))
+    }
+
+    fn write_template(&self, name: &str, settings: &TemplateSettings) -> Result<()> {
         check_name(name)?;
         write_toml(
             &self.templates_dir().join(name).join(TEMPLATE_FILE),
@@ -113,6 +137,7 @@ impl Company {
         settings: &TemplateSettings,
     ) -> Result<Template> {
         check_name(name)?;
+        let _turn = crate::lock::company(&self.root)?;
         let dir = self.templates_dir().join(name);
         if dir.exists() {
             return Err(Error::Exists(format!("template `{name}`")));
@@ -125,15 +150,24 @@ impl Company {
             None => std::fs::create_dir_all(&dir).map_err(io(&dir))?,
         }
         if from.is_none() || !settings.is_empty() {
-            self.save_template(name, settings)?;
+            self.write_template(name, settings)?;
         }
         self.template(name)
+    }
+
+    /// The company's settings as they are in the folder now, for a change made while the
+    /// company's turn is held: what was read when the window loaded them may be old.
+    fn reread(&mut self) -> Result<()> {
+        self.config = Self::open(&self.name, &self.root)?.config;
+        Ok(())
     }
 
     /// Renames a template; the company default follows it. Packages naming the old name
     /// keep it until they are changed.
     pub fn rename_template(&mut self, from: &str, to: &str) -> Result<()> {
         check_name(to)?;
+        let _turn = crate::lock::company(&self.root)?;
+        self.reread()?;
         let src = self.template(from)?.dir;
         let dest = self.templates_dir().join(to);
         if dest.exists() {
@@ -149,6 +183,8 @@ impl Company {
 
     /// Removes a template folder with everything in it.
     pub fn delete_template(&mut self, name: &str) -> Result<()> {
+        let _turn = crate::lock::company(&self.root)?;
+        self.reread()?;
         let dir = self.template(name)?.dir;
         std::fs::remove_dir_all(&dir).map_err(io(&dir))?;
         if self.config.default_template.as_deref() == Some(name) {
@@ -245,7 +281,7 @@ impl Company {
                 *target = Some(self.add_template_image(&name, &src)?);
             }
         }
-        self.save_template(&name, &t.settings)?;
+        self.save_template(&name, &t.settings, None)?;
 
         let cfg = &mut self.config;
         cfg.package_defaults = Default::default();
@@ -257,6 +293,29 @@ impl Company {
         self.save()?;
         Ok(name)
     }
+}
+
+/// The mark of what the file at `path` holds now; empty when there is no such file. A
+/// save that names the mark the file had when it was read can tell that someone else has
+/// saved it since.
+pub fn file_mark(path: &Path) -> String {
+    std::fs::read(path)
+        .map(|bytes| mark(&bytes))
+        .unwrap_or_default()
+}
+
+/// A short mark of what a file holds (FNV-1a), the same in every adtwrap.
+fn mark(bytes: &[u8]) -> String {
+    let hash = bytes.iter().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+        (h ^ u64::from(*b)).wrapping_mul(0x0000_0100_0000_01b3)
+    });
+    format!("{hash:016x}")
+}
+
+fn changed_elsewhere(name: &str) -> Error {
+    Error::Invalid(format!(
+        "the template `{name}` was changed by someone else since it was read here; reload it and make the change again"
+    ))
 }
 
 fn copy_dir(src: &Path, dest: &Path) -> Result<()> {
@@ -277,6 +336,63 @@ fn copy_dir(src: &Path, dest: &Path) -> Result<()> {
 mod tests {
     use super::*;
     use adtwrap_types::DeployMode;
+
+    #[test]
+    fn a_template_saved_by_someone_else_is_not_written_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = Company::init("Contoso", dir.path()).unwrap();
+        let mut s = TemplateSettings::default();
+        c.create_template("standard", None, &s).unwrap();
+        // Two packagers read it; the first one's save moves the mark on.
+        let read = c.template_version("standard");
+        s.description = Some("first".into());
+        let after = c.save_template("standard", &s, Some(&read)).unwrap();
+        assert_ne!(after, read);
+        s.description = Some("second".into());
+        let refused = c.save_template("standard", &s, Some(&read)).unwrap_err();
+        assert!(refused.to_string().contains("changed by someone else"));
+        assert_eq!(
+            c.template("standard")
+                .unwrap()
+                .settings
+                .description
+                .as_deref(),
+            Some("first")
+        );
+        // With what it holds now, it is saved.
+        c.save_template("standard", &s, Some(&after)).unwrap();
+    }
+
+    /// Ten packagers each make a template at the same moment: every one is there after.
+    #[test]
+    fn templates_made_at_the_same_moment_are_all_made() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = Company::init("Contoso", dir.path()).unwrap();
+        std::thread::scope(|s| {
+            for n in 0..10 {
+                let c = &c;
+                s.spawn(move || {
+                    c.create_template(&format!("t{n}"), None, &TemplateSettings::default())
+                        .unwrap();
+                });
+            }
+        });
+        assert_eq!(c.templates().len(), 10);
+        // The same name twice at the same moment: one of the two makes it.
+        let made: Vec<bool> = std::thread::scope(|s| {
+            let both: Vec<_> = (0..2)
+                .map(|_| {
+                    let c = &c;
+                    s.spawn(move || {
+                        c.create_template("same", None, &TemplateSettings::default())
+                            .is_ok()
+                    })
+                })
+                .collect();
+            both.into_iter().map(|t| t.join().unwrap()).collect()
+        });
+        assert_eq!(made.iter().filter(|m| **m).count(), 1);
+    }
 
     #[test]
     fn create_save_rename_delete() {
@@ -313,6 +429,7 @@ mod tests {
         assert!(copy.dir.join(r"branding\logo.png").is_file());
 
         c.config.default_template = Some("silent".into());
+        c.save().unwrap();
         c.rename_template("silent", "quiet").unwrap();
         assert_eq!(c.config.default_template.as_deref(), Some("quiet"));
         assert_eq!(c.templates(), ["copy", "quiet"]);
@@ -375,7 +492,7 @@ mod tests {
         std::fs::create_dir_all(c.templates_dir().join("contoso")).unwrap();
         let mut s = TemplateSettings::default();
         s.deployment.deploy_mode = Some(DeployMode::Interactive);
-        c.save_template("contoso", &s).unwrap();
+        c.save_template("contoso", &s, None).unwrap();
         c.config.default_template = Some("contoso".into());
         c.config.package_defaults.deploy_mode = Some(DeployMode::Silent);
         c.config.package_defaults.defer_times = Some(1);

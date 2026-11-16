@@ -756,7 +756,13 @@ fn company_cmd(cmd: CompanyCmd, settings: &mut Settings, dir: &Path) -> Result<(
             }
             // Checked before anything is made in the folder.
             settings.add_company(&name, &root)?;
-            Company::init(&name, &root)?;
+            let new = !Company::is_company(&root);
+            let mut company = Company::init(&name, &root)?;
+            if new {
+                // The name the next packager to find the folder gets for it.
+                company.config.company_name = Some(name.clone());
+                company.save()?;
+            }
             settings.save(dir)?;
             println!("added {name} at {}", root.display());
         }

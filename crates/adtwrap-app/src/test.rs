@@ -431,7 +431,7 @@ pub fn test(
     log: Log<'_>,
 ) -> Result<Vec<TestRun>> {
     let t = Target::open(company, project_dir, log)?;
-    let _lock = crate::hold(&t.pd.root, env)?;
+    let lock = crate::hold(&t.pd.root, env)?;
     let ignore = footprint_ignore(company, &t.pd.project);
     if opts.previous.is_some() && opts.place == Place::Local {
         return Err(Error::Other(
@@ -526,6 +526,8 @@ pub fn test(
         docs: &docs,
     };
     let runs: Vec<TestRun> = results.into_iter().map(|r| to_run(r, &rec, log)).collect();
+    // The run may have taken an hour: the package may be a colleague's by now.
+    lock.still_held()?;
     t.record(&runs)?;
     Ok(runs)
 }
@@ -781,6 +783,7 @@ pub fn ignore_for_company(company: &Company, pattern: &str) -> Result<()> {
     if pattern.is_empty() || pattern.contains(['\r', '\n']) {
         return Err(Error::Other("not an ignore pattern".into()));
     }
+    let _turn = adtwrap_workspace::lock::company(&company.root)?;
     let path = company.meta_dir().join(FOOTPRINT_IGNORE);
     let mut text = std::fs::read_to_string(&path).unwrap_or_else(|_| {
         "# Footprint entries adtwrap leaves out for every package of this company (Windows\n# noise, shared runtimes). One pattern per line; see [test] ignore in adtwrap.toml.\n".into()
@@ -810,7 +813,36 @@ pub fn company_ignore(company: &Company) -> Vec<String> {
 
 /// Rewrites the company's footprint ignore list with `patterns`, in that order. The
 /// comments stay, at the top; duplicates and blank patterns go.
-pub fn set_company_ignore(company: &Company, patterns: &[String]) -> Result<Vec<String>> {
+///
+/// `was` is the list as the packager's window read it. With it, only what the packager
+/// added and removed is applied to the list as it is in the folder now, so a pattern a
+/// colleague added meanwhile stays and one a colleague removed stays out.
+pub fn set_company_ignore(
+    company: &Company,
+    patterns: &[String],
+    was: Option<&[String]>,
+) -> Result<Vec<String>> {
+    let _turn = adtwrap_workspace::lock::company(&company.root)?;
+    let merged;
+    let patterns = match was {
+        None => patterns,
+        Some(was) => {
+            let has = |list: &[String], p: &str| {
+                list.iter().any(|x| x.trim().eq_ignore_ascii_case(p.trim()))
+            };
+            let mut now = company_ignore(company);
+            now.retain(|p| !has(was, p) || has(patterns, p));
+            // In the packager's order where it is theirs to give, the colleague's after.
+            let mut list: Vec<String> = patterns
+                .iter()
+                .filter(|p| has(&now, p) || !has(was, p))
+                .cloned()
+                .collect();
+            list.extend(now.into_iter().filter(|p| !has(patterns, p)));
+            merged = list;
+            &merged[..]
+        }
+    };
     let path = company.meta_dir().join(FOOTPRINT_IGNORE);
     let old = std::fs::read_to_string(&path).unwrap_or_default();
     let mut comments: Vec<&str> = old
@@ -1004,7 +1036,7 @@ pub fn test_runs(project_dir: &Path, company: &Company) -> Vec<TestRun> {
 }
 
 fn record(package: &PackagePath, runs: &[TestRun]) -> Result<()> {
-    let mut all = read_tests(package);
+    let mut all = crate::build::read_tests_strict(package)?;
     all.extend(runs.iter().cloned());
     let path = package.documentation().join(TEST_RUNS);
     std::fs::create_dir_all(package.documentation()).map_err(io(package.documentation()))?;
@@ -1066,13 +1098,31 @@ mod tests {
                 r"registry:HKLM\SOFTWARE\Contoso\*".into(),
                 r"FILE:c:\windows\prefetch\*".into(),
             ],
+            None,
         )
         .unwrap();
         assert_eq!(kept.len(), 2);
         assert_eq!(company_ignore(&company), kept);
         let text = std::fs::read_to_string(company.meta_dir().join(FOOTPRINT_IGNORE)).unwrap();
         assert!(text.starts_with("# Footprint entries"));
-        assert!(set_company_ignore(&company, &["a\nb".into()]).is_err());
+        assert!(set_company_ignore(&company, &["a\nb".into()], None).is_err());
+    }
+
+    /// A packager saves the list from a window that read it a while ago: what colleagues
+    /// added and removed since stays as they left it.
+    #[test]
+    fn saving_the_ignore_list_keeps_what_colleagues_changed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let company = Company::init("Contoso", tmp.path()).unwrap();
+        let list = |items: &[&str]| items.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let was = set_company_ignore(&company, &list(&["a", "b", "c"]), None).unwrap();
+        // Meanwhile a colleague removes b and adds d.
+        ignore_for_company(&company, "d").unwrap();
+        set_company_ignore(&company, &list(&["a", "c", "d"]), None).unwrap();
+        // This window removes a and adds e, on top of the list it read.
+        let kept = set_company_ignore(&company, &list(&["b", "c", "e"]), Some(&was)).unwrap();
+        assert_eq!(kept, list(&["c", "e", "d"]));
+        assert_eq!(company_ignore(&company), kept);
     }
 
     fn entry(key: &str, name: &str, version: &str) -> UninstallEntry {

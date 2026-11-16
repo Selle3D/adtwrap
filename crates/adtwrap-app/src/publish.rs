@@ -209,6 +209,7 @@ pub fn record(company: &Company, package: &PackagePath, to: &str, id: Option<Str
         id,
     };
     if adtwrap_workspace::index::record_published(package, entry).is_ok() {
+        let _turn = adtwrap_workspace::lock::company(&company.root);
         let mut idx = adtwrap_workspace::index::Index::load(&company.root).unwrap_or_default();
         if !idx.entries.is_empty() {
             idx.upsert(adtwrap_workspace::index::entry_for(package));

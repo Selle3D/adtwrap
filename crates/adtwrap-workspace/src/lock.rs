@@ -145,7 +145,7 @@ pub fn acquire(project_dir: &Path, me: &LockInfo) -> Result<()> {
         // The packager's own lock, from another window or a crash: that window finds
         // out on its next write.
         let mine = held.same_packager(me);
-        let stale = me.since_epoch - held.since_epoch > STALE_HOURS * 3600;
+        let stale = held.is_stale(me.since_epoch);
         if !mine && !stale {
             return Err(Error::Locked {
                 by: held.user,
@@ -194,11 +194,47 @@ pub fn refresh(project_dir: &Path, me: &LockInfo) -> Result<()> {
 }
 
 /// Releases the lock if it is ours; someone who took it over keeps it, and so does
-/// another window of the same packager.
+/// another window of the same packager. Looking and removing is one step, so a takeover
+/// cannot land in between and have its lock removed: the file is emptied while nobody
+/// else can open it, and an empty lock file is no lock.
 pub fn release(project_dir: &Path, me: &LockInfo) {
-    if read(project_dir).is_some_and(|h| h.is(me)) {
-        let _ = std::fs::remove_file(path(project_dir));
+    let p = path(project_dir);
+    let Ok(mut f) = open_exclusive(&p, false) else {
+        return;
+    };
+    if read_open(&mut f).ok().flatten().is_some_and(|h| h.is(me)) {
+        let _ = f.set_len(0);
+        drop(f);
+        // Tidying only: whoever opens it first now finds no lock in it either way.
+        if std::fs::metadata(&p).is_ok_and(|m| m.len() == 0) {
+            let _ = std::fs::remove_file(&p);
+        }
     }
+}
+
+/// Held while something every packager of a company may change is read, changed and
+/// written back: the company's settings, its templates, the ignore list, the index. One
+/// packager at a time gets it, the others wait their turn, so no change is written over
+/// by one made from an older reading. It is held for moments, never while someone edits.
+#[derive(Debug)]
+pub struct CompanyGuard {
+    _file: std::fs::File,
+}
+
+/// Waits for the company's turn to change its shared files, for up to about ten seconds.
+pub fn company(root: &Path) -> Result<CompanyGuard> {
+    let dir = root.join(crate::company::DIR);
+    std::fs::create_dir_all(&dir).map_err(io(&dir))?;
+    let p = dir.join(".write.lock");
+    let file = adtwrap_core::busy_retry(400, || {
+        let mut o = std::fs::OpenOptions::new();
+        o.write(true).create(true).truncate(false);
+        #[cfg(windows)]
+        std::os::windows::fs::OpenOptionsExt::share_mode(&mut o, 0);
+        o.open(&p)
+    })
+    .map_err(io(&p))?;
+    Ok(CompanyGuard { _file: file })
 }
 
 /// The lock an operation that ends by itself (a command-line build) holds while it
@@ -223,6 +259,51 @@ pub fn hold(project_dir: &Path, me: &LockInfo) -> Result<Hold> {
         me: me.clone(),
         taken,
     })
+}
+
+#[cfg(test)]
+mod company_turn {
+    use super::company;
+
+    /// Ten packagers each add a line to the same file from what they read: with the
+    /// company's turn, every line is there after.
+    #[test]
+    fn changes_made_in_turn_are_all_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("shared.txt");
+        std::thread::scope(|s| {
+            for n in 0..10 {
+                let (root, file) = (dir.path(), &file);
+                s.spawn(move || {
+                    let _turn = company(root).unwrap();
+                    let mut text = std::fs::read_to_string(file).unwrap_or_default();
+                    text.push_str(&format!("{n}\n"));
+                    adtwrap_core::write_atomic(file, text.as_bytes()).unwrap();
+                });
+            }
+        });
+        assert_eq!(std::fs::read_to_string(&file).unwrap().lines().count(), 10);
+    }
+}
+
+impl Hold {
+    /// Checks, before the result of a long run is written, that the package is still this
+    /// packager's: a colleague who took it over meanwhile keeps it, and the run's result is
+    /// not written into what they are working on.
+    pub fn still_held(&self) -> Result<()> {
+        match read_checked(&self.dir)? {
+            Some(held) if held.same_packager(&self.me) => Ok(()),
+            held => Err(Error::LockLost(held.map(Box::new))),
+        }
+    }
+}
+
+impl LockInfo {
+    /// Whether the lock was last refreshed so long before `now` (seconds since 1970) that
+    /// the package counts as left open: anyone may open it then.
+    pub fn is_stale(&self, now: i64) -> bool {
+        now - self.since_epoch > STALE_HOURS * 3600
+    }
 }
 
 impl Drop for Hold {

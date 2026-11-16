@@ -127,6 +127,15 @@ fieldset.lock { display: contents; border: 0; margin: 0; padding: 0; min-width: 
 .row-actions input:disabled, .params input:disabled, .params select:disabled { opacity: .6; cursor: not-allowed; }
 .grow { flex: 1; min-width: 0; }
 
+/* A save refused because a colleague saved first: the line and its Reload. */
+.conflict-line { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin: 0 0 10px; }
+/* The template's line stays in sight while its long form is scrolled. */
+.tpl-edit > .conflict-line { padding: 6px 0; position: sticky; top: 0; z-index: 2; background: var(--bg); }
+.conflict-line .btn { color: var(--fg); }
+.field-note { font-size: 12px; }
+.script-head { margin: 16px 0 6px; display: flex; gap: 8px; align-items: baseline; }
+.script-head .save-state { font-weight: 400; }
+
 /* Spacing used across the steps and dialogs. They win over a component's own margin, as
    the inline styles they replace did. */
 .mt-10 { margin-top: 10px !important; }

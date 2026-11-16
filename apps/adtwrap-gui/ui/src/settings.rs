@@ -140,6 +140,9 @@ impl Co {
     }
 
     /// Rewrites the footprint ignore list.
+    /// Saves `patterns` as the change to the list as this window read it (`was`): what was
+    /// added and removed here goes onto the list as it is now, so a colleague's edit at the
+    /// same time stays. The answer is the list as it is now, and the next `was`.
     fn save_ignore(self, patterns: Vec<String>) {
         let Some(name) = self
             .view
@@ -147,10 +150,11 @@ impl Co {
         else {
             return;
         };
+        let was = self.ignore.get_untracked();
         spawn_local(async move {
             match api::call::<Vec<String>>(
                 "company_ignore_set",
-                json!({ "name": name, "patterns": patterns }),
+                json!({ "name": name, "patterns": patterns, "was": was }),
             )
             .await
             {
@@ -989,6 +993,13 @@ fn toolkit_tab() -> impl IntoView {
                         prop:value=move || s().paths.psadt_cache.unwrap_or_default()
                         on:change=move |ev| c.patch_settings(json!({ "paths": { "psadt_cache": text_or_null(&event_target_value(&ev)) } })) />
                     <span class="inherit">{move || info(|i| format!("Verified toolkit versions are kept here. Empty means {}.", i.cache_dir))}</span>
+                    // A mapped drive cannot be told from a local one here; a UNC path can.
+                    {move || {
+                        let p = s().paths.psadt_cache.unwrap_or_default();
+                        (p.starts_with("\\\\") || p.starts_with("//")).then(|| view! {
+                            <span class="warn-text field-note" role="note">"The cache is meant to be each packager's own. On a share, one packager fetching the toolkit can break a build someone else is running."</span>
+                        })
+                    }}
                 </div>
             </div>
         </section>

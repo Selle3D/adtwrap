@@ -99,10 +99,25 @@ impl PackagePath {
     }
 
     /// Creates the folders and writes the project. Refuses to touch an existing package.
-    pub fn create(&self, project: Project, notes_template: &str) -> Result<ProjectDir> {
-        if self.dir().exists() {
-            return Err(Error::Exists(self.dir().display().to_string()));
+    /// Makes the version folder, which must not be there: of two packagers who make the
+    /// same version at the same moment, one gets the folder and the other is told it
+    /// exists. Looking first and making it after would let both through.
+    fn claim(&self) -> Result<()> {
+        let dir = self.dir();
+        if let Some(app) = dir.parent() {
+            std::fs::create_dir_all(app).map_err(io(app))?;
         }
+        match std::fs::create_dir(&dir) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                Err(Error::Exists(dir.display().to_string()))
+            }
+            Err(e) => Err(io(&dir)(e)),
+        }
+    }
+
+    pub fn create(&self, project: Project, notes_template: &str) -> Result<ProjectDir> {
+        self.claim()?;
         for d in [self.documentation(), self.release()] {
             std::fs::create_dir_all(&d).map_err(io(&d))?;
         }
@@ -200,6 +215,9 @@ pub fn new_version_from(previous: &PackagePath, version: &str) -> Result<Package
     for dir in [previous.dir(), previous.project(), previous.documentation()] {
         refuse_link(&dir)?;
     }
+    // From here the folder is this packager's: a colleague making the same version at the
+    // same moment was refused, so removing it after a failure removes nothing of theirs.
+    next.claim()?;
     let made = copy_version(previous, &next, version);
     if made.is_err() {
         // Nothing of a half-made version stays behind to block the next try.
@@ -254,6 +272,48 @@ fn copy_version(previous: &PackagePath, next: &PackagePath, version: &str) -> Re
 mod tests {
     use super::*;
     use adtwrap_types::App;
+
+    /// Two packagers make the same package at the same moment: one gets it, the other is
+    /// told it exists, and nothing of the two is mixed.
+    #[test]
+    fn the_same_package_made_twice_at_once_is_made_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let made: Vec<bool> = std::thread::scope(|s| {
+            let both: Vec<_> = ["first", "second"]
+                .into_iter()
+                .map(|who| {
+                    let root = dir.path();
+                    s.spawn(move || {
+                        let p = PackagePath::new(root, "Igor Pavlov", "7-Zip", "24.09").unwrap();
+                        let project = Project::new(App::new("Igor Pavlov", "7-Zip", "24.09"));
+                        p.create(project, who).is_ok()
+                    })
+                })
+                .collect();
+            both.into_iter().map(|t| t.join().unwrap()).collect()
+        });
+        assert_eq!(made.iter().filter(|m| **m).count(), 1, "{made:?}");
+    }
+
+    /// A new version that is there already is left alone, whatever goes wrong after.
+    #[test]
+    fn a_version_someone_else_made_is_not_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = PackagePath::new(dir.path(), "Igor Pavlov", "7-Zip", "24.09").unwrap();
+        p.create(
+            Project::new(App::new("Igor Pavlov", "7-Zip", "24.09")),
+            "notes",
+        )
+        .unwrap();
+        let theirs = PackagePath::new(dir.path(), "Igor Pavlov", "7-Zip", "25.01").unwrap();
+        std::fs::create_dir_all(theirs.project()).unwrap();
+        std::fs::write(theirs.project().join("kept.txt"), "theirs").unwrap();
+        assert!(matches!(
+            new_version_from(&p, "25.01"),
+            Err(Error::Exists(_))
+        ));
+        assert!(theirs.project().join("kept.txt").is_file());
+    }
 
     #[test]
     fn create_and_new_version() {
