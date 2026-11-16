@@ -10,6 +10,9 @@ use adtwrap_types::{PROJECT_FILE, Project};
 
 pub mod edit;
 pub mod validate;
+mod write;
+
+pub use write::{busy_retry, write_atomic};
 
 pub const FILES_DIR: &str = "Files";
 pub const SUPPORT_FILES_DIR: &str = "SupportFiles";
@@ -115,7 +118,7 @@ impl ProjectDir {
     pub fn write_fresh(&self) -> Result<()> {
         let path = self.file();
         let text = to_toml(&self.project);
-        std::fs::write(&path, text).map_err(|source| Error::Write { path, source })
+        write_atomic(&path, text.as_bytes()).map_err(|source| Error::Write { path, source })
     }
 
     /// Re-reads the project file after an in-place edit.

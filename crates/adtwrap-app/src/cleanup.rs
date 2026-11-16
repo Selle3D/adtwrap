@@ -82,6 +82,7 @@ pub fn apply_cleanup(
 ) -> Result<Vec<String>> {
     let cleanup = cleanup_suggestions(company, project_dir, psadt_version)?;
     let pd = adtwrap_core::ProjectDir::open(project_dir)?;
+    let _lock = crate::hold(&pd.root, &crate::Env::current())?;
     let mut project = pd.project.clone();
     let mut added = Vec::new();
     for s in cleanup.suggestions {

@@ -325,7 +325,9 @@ fn EditorView() -> impl IntoView {
                     aria-labelledby=move || format!("step-{}", c.step.get().key())>
                     {move || c.open.with(|o| o.as_ref().filter(|o| o.read_only).map(|o| {
                         let who = o.held_by.as_ref().map(|h| format!("{} on {} since {}", h.user, h.machine, h.since))
-                            .unwrap_or_else(|| "nobody holds the lock".into());
+                            // None: opened read-only by choice, no lock to read, or its file was
+                            // busy a moment ago (a share that is slow to let go of it).
+                            .unwrap_or_else(|| "Opened without the lock; Take over lock opens it for editing here".into());
                         let dir = o.project_dir.clone();
                         let holder = o.held_by.clone();
                         view! {

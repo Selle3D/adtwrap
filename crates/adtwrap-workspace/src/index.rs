@@ -132,18 +132,23 @@ pub fn published(p: &PackagePath) -> Vec<Published> {
         .unwrap_or_default()
 }
 
-/// Adds a publication to `published.json`.
+/// Adds a publication to `published.json`. A file that is there but cannot be read is an
+/// error: written over, the publications in it would be gone.
 pub fn record_published(p: &PackagePath, entry: Published) -> Result<()> {
-    let mut all = published(p);
-    all.push(entry);
     let dir = p.documentation();
-    std::fs::create_dir_all(&dir).map_err(io(&dir))?;
     let file = dir.join(PUBLISHED);
-    std::fs::write(
+    let mut all: Vec<Published> = match std::fs::read_to_string(&file) {
+        Ok(text) => serde_json::from_str(&text)
+            .map_err(|e| crate::Error::Parse(file.display().to_string(), e.to_string()))?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => return Err(io(&file)(e)),
+    };
+    all.push(entry);
+    std::fs::create_dir_all(&dir).map_err(io(&dir))?;
+    crate::write_file(
         &file,
-        serde_json::to_string_pretty(&all).expect("publications serialise"),
+        &serde_json::to_string_pretty(&all).expect("publications serialise"),
     )
-    .map_err(io(&file))
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -170,11 +175,10 @@ impl Index {
     pub fn save(&self, root: &Path) -> Result<()> {
         let dir = root.join(DIR);
         std::fs::create_dir_all(&dir).map_err(io(&dir))?;
-        // Write next to it and rename, so a reader never sees half a file.
-        let tmp = dir.join(format!("{FILE}.{}.tmp", std::process::id()));
-        std::fs::write(&tmp, serde_json::to_string(self).expect("index serialises"))
-            .map_err(io(&tmp))?;
-        std::fs::rename(&tmp, dir.join(FILE)).map_err(io(dir.join(FILE)))
+        crate::write_file(
+            &dir.join(FILE),
+            &serde_json::to_string(self).expect("index serialises"),
+        )
     }
 
     pub fn upsert(&mut self, entry: Entry) {

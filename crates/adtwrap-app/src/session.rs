@@ -183,6 +183,9 @@ pub fn session_step(
         ));
     }
     let t = Target::open(company, &session.project_dir, log)?;
+    // Held while the step runs and is recorded, so a command-line step does not write
+    // into a package a colleague has open.
+    let lock = crate::hold(&t.pd.root, &crate::Env::current())?;
     let ignore = footprint_ignore(company, &t.pd.project);
     let r = session.sandbox.run_step(&step.step(mode), log)?;
     save(settings, &session)?;
@@ -198,6 +201,7 @@ pub fn session_step(
         docs: &docs,
     };
     let run = to_run(r, &rec, log);
+    lock.still_held()?;
     t.record(std::slice::from_ref(&run))?;
     Ok(run)
 }

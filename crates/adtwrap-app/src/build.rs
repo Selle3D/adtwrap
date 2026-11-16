@@ -393,8 +393,25 @@ pub fn build(
     })
 }
 
+/// Writes a file whole or not at all, so that nobody reading it sees half of it.
 pub(crate) fn write_text(path: &Path, text: &str) -> Result<()> {
-    std::fs::write(path, text).map_err(io(path))
+    adtwrap_core::write_atomic(path, text.as_bytes()).map_err(io(path))
+}
+
+/// The test runs recorded for a package. A file that is there but cannot be read is an
+/// error: this is for adding to it, and written over, the runs in it would be gone.
+pub(crate) fn read_tests_strict(package: &PackagePath) -> Result<Vec<docs::TestRun>> {
+    let path = package.documentation().join("test-runs.json");
+    match std::fs::read_to_string(&path) {
+        Ok(text) => serde_json::from_str(&text).map_err(|e| {
+            Error::Other(format!(
+                "{} cannot be read ({e}); the runs in it are left as they are",
+                path.display()
+            ))
+        }),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(io(&path)(e)),
+    }
 }
 
 fn copy_tree(from: &Path, to: &Path) -> Result<()> {

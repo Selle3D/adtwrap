@@ -77,7 +77,13 @@ pub(crate) fn write_toml<T: serde::Serialize>(path: &Path, value: &T, header: &s
         std::fs::create_dir_all(parent).map_err(io(parent))?;
     }
     let body = toml::to_string_pretty(value).expect("settings serialise");
-    std::fs::write(path, format!("{header}\n\n{body}")).map_err(io(path))
+    write_file(path, &format!("{header}\n\n{body}"))
+}
+
+/// Writes a file others read and write too, whole or not at all
+/// ([`adtwrap_core::write_atomic`]).
+pub(crate) fn write_file(path: &Path, text: &str) -> Result<()> {
+    adtwrap_core::write_atomic(path, text.as_bytes()).map_err(io(path))
 }
 
 /// A Vendor, Application or Version folder name. Characters Windows does not allow

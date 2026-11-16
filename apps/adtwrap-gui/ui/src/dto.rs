@@ -184,6 +184,24 @@ pub struct TemplateView {
     pub problems: Vec<(String, String)>,
     pub images: std::collections::BTreeMap<String, String>,
     pub has_script: bool,
+    /// The mark of the settings as read; a save names it, and is refused when someone else
+    /// has saved the template since.
+    #[serde(default)]
+    pub version: String,
+}
+
+/// A template's own script with the mark it had when read (`template_script_get`).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct TemplateScript {
+    pub text: String,
+    pub mark: String,
+}
+
+/// What saving a template's script gave (`template_script_save`).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct ScriptSaved {
+    pub problems: Vec<String>,
+    pub mark: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -239,6 +257,10 @@ pub struct PackageView {
     pub handover: Option<String>,
     pub lock: Option<LockInfo>,
     pub lock_is_mine: bool,
+    /// The lock was not refreshed for so long that the package counts as left open; a
+    /// normal open takes it.
+    #[serde(default)]
+    pub lock_is_stale: bool,
     pub documentation: Vec<String>,
     pub documentation_dir: String,
     pub project: Vec<String>,

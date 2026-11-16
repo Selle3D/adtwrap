@@ -442,6 +442,14 @@ pub struct Ctx {
     notes_pending: StoredValue<Option<(String, String)>>,
     /// A template script typed in Settings and not saved yet: company, template, text.
     pub template_pending: StoredValue<Option<(String, String, String)>>,
+    /// The mark of the template script in the editor, as read or last saved here; a save
+    /// names it, so a colleague's save since is not written over.
+    pub template_mark: StoredValue<Option<String>>,
+    /// A save of the template script was refused for a colleague's save since.
+    pub template_conflict: RwSignal<bool>,
+    /// A save of the template script is on its way; the next waits for it, so it names
+    /// the mark that save gives.
+    pub template_saving: StoredValue<bool>,
     toast_gen: StoredValue<u64>,
     /// The step each package was left on, by project folder (lower case), for this
     /// session.
@@ -520,6 +528,9 @@ impl Ctx {
             notes_gen: StoredValue::new(0),
             notes_pending: StoredValue::new(None),
             template_pending: StoredValue::new(None),
+            template_mark: StoredValue::new(None),
+            template_conflict: RwSignal::new(false),
+            template_saving: StoredValue::new(false),
             toast_gen: StoredValue::new(0),
             last_steps: StoredValue::new(Vec::new()),
         }
@@ -913,15 +924,36 @@ impl Ctx {
         }
         let mut script = None;
         self.template_pending.update_value(|p| script = p.take());
-        if let Some((company, name, text)) = script
-            && let Err(e) = api::call::<Vec<String>>(
+        if let Some((company, name, text)) = script {
+            while self.template_saving.get_value() {
+                pause(25).await;
+            }
+            if self.template_conflict.get_untracked() {
+                return self.flush_project().await;
+            }
+            self.template_saving.set_value(true);
+            let read_as = self.template_mark.get_value();
+            let saved = api::call::<ScriptSaved>(
                 "template_script_save",
-                json!({ "company": company, "name": name, "text": text }),
+                json!({ "company": company, "name": name, "text": text, "read_as": read_as }),
             )
-            .await
-        {
-            self.fail(format!("The template script was not saved: {e}"));
+            .await;
+            self.template_saving.set_value(false);
+            match saved {
+                Ok(s) => self.template_mark.set_value(Some(s.mark)),
+                Err(e) => {
+                    if e.contains("was changed by someone else") {
+                        self.template_conflict.set(true);
+                    }
+                    self.fail(format!("The template script was not saved: {e}"));
+                }
+            }
         }
+        self.flush_project().await;
+    }
+
+    /// Saves the project's last edits now, if any wait.
+    async fn flush_project(self) {
         if self.save.get_untracked() == Save::Pending {
             // The debounce timer finds a newer generation and does nothing.
             self.generation.update_value(|n| *n += 1);
@@ -1976,7 +2008,7 @@ fn focus_field(location: &str) {
 
 /// Adds `p` to a history, dropping the oldest beyond [`HISTORY`].
 /// Waits `ms` milliseconds without blocking the window.
-async fn pause(ms: i32) {
+pub(crate) async fn pause(ms: i32) {
     let wait = js_sys::Promise::new(&mut |resolve, _| {
         if let Some(w) = web_sys::window() {
             let _ = w.set_timeout_with_callback_and_timeout_and_arguments_0(&resolve, ms);

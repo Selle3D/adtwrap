@@ -487,6 +487,10 @@ pub fn company_get(state: tauri::State<'_, State>, name: String) -> R<CompanyVie
 
 #[tauri::command(rename_all = "snake_case")]
 pub fn company_save(state: tauri::State<'_, State>, name: String, patch: Value) -> R<CompanyView> {
+    // Read, changed and written back in the company's turn, so a colleague's change to
+    // another field at the same moment is not written over.
+    let root = state.named(&name)?.root;
+    let _turn = adtwrap_workspace::lock::company(&root).map_err(e)?;
     let mut company = state.named(&name)?;
     company.config = patched(&company.config, patch)?;
     company.save().map_err(e)?;
@@ -506,8 +510,9 @@ pub fn company_ignore_set(
     state: tauri::State<'_, State>,
     name: String,
     patterns: Vec<String>,
+    was: Option<Vec<String>>,
 ) -> R<Vec<String>> {
-    adtwrap_app::set_company_ignore(&state.named(&name)?, &patterns).map_err(e)
+    adtwrap_app::set_company_ignore(&state.named(&name)?, &patterns, was.as_deref()).map_err(e)
 }
 
 // ---------------------------------------------------------------- templates
@@ -525,6 +530,23 @@ pub struct TemplateView {
     images: std::collections::BTreeMap<String, String>,
     /// The template has its own `Invoke-AppDeployToolkit.ps1`.
     has_script: bool,
+    /// The mark of the settings as read; a save names it (`read_as`), and is refused when
+    /// someone else has saved the template since.
+    version: String,
+}
+
+/// A template's script with the mark it had when read.
+#[derive(Serialize)]
+pub struct TemplateScript {
+    text: String,
+    mark: String,
+}
+
+/// What saving a template's script gave: what the script lacks, and its new mark.
+#[derive(Serialize)]
+pub struct ScriptSaved {
+    problems: Vec<String>,
+    mark: String,
 }
 
 const SCRIPT: &str = "Invoke-AppDeployToolkit.ps1";
@@ -568,6 +590,9 @@ fn template_view(t: adtwrap_workspace::Template) -> TemplateView {
         problems,
         images,
         has_script: script.is_file(),
+        version: adtwrap_workspace::template::file_mark(
+            &t.dir.join(adtwrap_types::template::TEMPLATE_FILE),
+        ),
         settings: t.settings,
     }
 }
@@ -588,10 +613,12 @@ pub fn template_save(
     company: String,
     name: String,
     settings: adtwrap_types::TemplateSettings,
+    read_as: Option<String>,
 ) -> R<TemplateView> {
     let c = state.named(&company)?;
     c.template(&name).map_err(e)?;
-    c.save_template(&name, &settings).map_err(e)?;
+    c.save_template(&name, &settings, read_as.as_deref())
+        .map_err(e)?;
     Ok(template_view(c.template(&name).map_err(e)?))
 }
 
@@ -669,7 +696,7 @@ pub fn template_script_get(
     company: String,
     name: String,
     create: bool,
-) -> R<Option<String>> {
+) -> R<Option<TemplateScript>> {
     let c = state.named(&company)?;
     let path = c.template(&name).map_err(e)?.dir.join(SCRIPT);
     if !path.is_file() {
@@ -688,9 +715,17 @@ pub fn template_script_get(
                         "PSAppDeployToolkit {version} is not downloaded and verified yet; build a package or fetch it in Settings > Toolkit first"
                     )
                 })?;
-        std::fs::write(&path, script).map_err(e)?;
+        // In the company's turn: a colleague may be adding the script at the same moment.
+        let _turn = adtwrap_workspace::lock::company(&c.root).map_err(e)?;
+        if !path.is_file() {
+            adtwrap_core::write_atomic(&path, &script).map_err(e)?;
+        }
     }
-    std::fs::read_to_string(&path).map(Some).map_err(e)
+    let text = std::fs::read_to_string(&path).map_err(e)?;
+    Ok(Some(TemplateScript {
+        mark: adtwrap_workspace::template::file_mark(&path),
+        text,
+    }))
 }
 
 /// Writes the template's script and says what it lacks; an empty text removes it, so the
@@ -701,17 +736,32 @@ pub fn template_script_save(
     company: String,
     name: String,
     text: String,
-) -> R<Vec<String>> {
+    read_as: Option<String>,
+) -> R<ScriptSaved> {
     let c = state.named(&company)?;
     let path = c.template(&name).map_err(e)?.dir.join(SCRIPT);
+    let _turn = adtwrap_workspace::lock::company(&c.root).map_err(e)?;
+    // The whole text comes from one window: a script someone else has saved since it was
+    // read here is left as it is.
+    if read_as.is_some_and(|mark| mark != adtwrap_workspace::template::file_mark(&path)) {
+        return Err(format!(
+            "The script of the template {name} was changed by someone else since it was read here; reload it and make the change again"
+        ));
+    }
     if text.trim().is_empty() {
         if path.is_file() {
             std::fs::remove_file(&path).map_err(e)?;
         }
-        return Ok(Vec::new());
+        return Ok(ScriptSaved {
+            problems: Vec::new(),
+            mark: String::new(),
+        });
     }
-    std::fs::write(&path, &text).map_err(e)?;
-    Ok(adtwrap_gen::script::skeleton_problems(&text))
+    adtwrap_core::write_atomic(&path, text.as_bytes()).map_err(e)?;
+    Ok(ScriptSaved {
+        problems: adtwrap_gen::script::skeleton_problems(&text),
+        mark: adtwrap_workspace::template::file_mark(&path),
+    })
 }
 
 /// The keys of the toolkit's `config.psd1`, with their defaults and comments, for the
@@ -824,6 +874,9 @@ pub struct PackageView {
     handover: Option<String>,
     lock: Option<LockInfo>,
     lock_is_mine: bool,
+    /// The lock has not been refreshed for so long that the package counts as left open:
+    /// opening it takes it, without a takeover.
+    lock_is_stale: bool,
     documentation: Vec<String>,
     documentation_dir: String,
     project: Vec<String>,
@@ -899,6 +952,9 @@ pub async fn package(
         icon,
         revision: project.as_ref().map(|pd| pd.project.app.revision.clone()),
         handover: handover(&notes),
+        lock_is_stale: held
+            .as_ref()
+            .is_some_and(|h| h.is_stale(me.lock_info().since_epoch)),
         lock_is_mine: held
             .as_ref()
             .is_some_and(|h| h.same_packager(&me.lock_info())),
@@ -1020,6 +1076,13 @@ pub async fn open_project(
         _ => match lock::acquire(&dir, &me) {
             Ok(()) => (false, None),
             Err(adtwrap_workspace::Error::Locked { .. }) => (true, lock::read(&dir)),
+            // The lock file was in use for longer than the wait, on a slow share: someone
+            // is opening the package right now, so it is opened read-only here.
+            Err(adtwrap_workspace::Error::Io(_, ref io))
+                if matches!(io.raw_os_error(), Some(32 | 33)) =>
+            {
+                (true, lock::read(&dir))
+            }
             Err(err) => return Err(e(err)),
         },
     };

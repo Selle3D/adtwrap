@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 use crate::api;
 use crate::config_table::{config_table, with_key};
-use crate::dto::{CompanyView, Snippets, TemplateView};
+use crate::dto::{CompanyView, ScriptSaved, Snippets, TemplateScript, TemplateView};
 use crate::editor::CodeEditor;
 use crate::settings::{Kind, ON_OFF, Spec, parsed, shown};
 use crate::state::{Ctx, View, ctx};
@@ -274,6 +274,24 @@ struct Tp {
     company: RwSignal<Option<CompanyView>>,
     /// The template being edited.
     open: RwSignal<Option<TemplateView>>,
+    /// A save of the open template was refused: someone else saved it since it was read
+    /// here. Nothing more is saved until it is read again.
+    conflict: RwSignal<bool>,
+}
+
+/// What a save refused for a colleague's save since says (the backend's words).
+fn changed_elsewhere(e: &str) -> bool {
+    e.contains("was changed by someone else")
+}
+
+/// The line in an editor whose save was refused, with Reload.
+fn conflict_line(reload: impl Fn() + 'static) -> impl IntoView {
+    view! {
+        <p class="err-text conflict-line" role="alert">
+            <span>"Changed by someone else. Reload to see their version; your unsaved change here is not saved."</span>
+            <button class="btn small" type="button" on:click=move |_| reload()>"Reload"</button>
+        </p>
+    }
 }
 
 impl Tp {
@@ -293,13 +311,18 @@ impl Tp {
             )
             .await
             {
-                Ok(t) => self.open.set(Some(t)),
+                Ok(t) => {
+                    self.conflict.set(false);
+                    self.open.set(Some(t));
+                }
                 Err(e) => self.c.say(e),
             }
         });
     }
 
-    /// Saves the open template with `f` applied.
+    /// Saves the open template with `f` applied. The save names the version it was read as;
+    /// when someone else saved the template since, it is refused and no more is saved
+    /// until the template is read again (Reload).
     fn change(self, f: impl FnOnce(&mut TemplateSettings) -> Result<(), String>) {
         let Some(company) = self.company_name() else {
             return;
@@ -312,19 +335,22 @@ impl Tp {
             self.c.say(e);
             return;
         }
-        if settings == open.settings {
+        if settings == open.settings || self.conflict.get_untracked() {
             return;
         }
         spawn_local(async move {
             match api::call::<TemplateView>(
                 "template_save",
-                json!({ "company": company, "name": open.name, "settings": settings }),
+                json!({ "company": company, "name": open.name, "settings": settings, "read_as": open.version }),
             )
             .await
             {
                 Ok(t) => {
                     self.open.set(Some(t));
                     self.refresh_list();
+                }
+                Err(e) if changed_elsewhere(&e) => {
+                    self.conflict.set(true);
                 }
                 Err(e) => self.c.say(e),
             }
@@ -373,6 +399,7 @@ pub fn tab(
         c,
         company,
         open: RwSignal::new(None),
+        conflict: RwSignal::new(false),
     };
     // The default template first, else the first one.
     Effect::new(move |_| {
@@ -487,7 +514,13 @@ pub fn tab(
                     </fieldset>
                 </aside>
                 // Another template can still be looked at; nothing in it can be changed.
-                <div class="tpl-edit"><fieldset class="lock" prop:disabled=move || !writable()>
+                <div class="tpl-edit">
+                {move || tp.conflict.get().then(|| conflict_line(move || {
+                    if let Some(n) = open_name.get_untracked() {
+                        tp.load(n);
+                    }
+                }))}
+                <fieldset class="lock" prop:disabled=move || !writable()>
                     {move || open_name.get().map(|n| editor(tp, n))}
                 </fieldset></div>
             </div>
@@ -1007,20 +1040,33 @@ fn script(tp: Tp) -> impl IntoView {
     let c = tp.c;
     let text = RwSignal::new(None::<String>);
     let problems = RwSignal::new(Vec::<String>::new());
+    // The mark of the script as read or last saved here; a save names it. In the window's
+    // state, as a save on Ctrl+S or on closing the window (`Ctx::flush`) moves it on too.
+    let mark = c.template_mark;
+    // A save was refused: someone else saved the script since it was read here.
+    let conflict = c.template_conflict;
+    conflict.set(false);
+    // A save is on its way; the next one waits for it, so it names the newest mark.
+    let saving = c.template_saving;
+    // "saved", "saving…" or "not saved", as for NOTES.md.
+    let state = RwSignal::new("saved");
     let has = move || tp.open.with(|o| o.as_ref().is_some_and(|o| o.has_script));
     let get = move |create: bool| {
         let (Some(company), name) = (tp.company_name(), name_of(tp)) else {
             return;
         };
         spawn_local(async move {
-            match api::call::<Option<String>>(
+            match api::call::<Option<TemplateScript>>(
                 "template_script_get",
                 json!({ "company": company, "name": name, "create": create }),
             )
             .await
             {
-                Ok(t) => {
-                    text.set(t);
+                Ok(s) => {
+                    mark.try_set_value(s.as_ref().map(|s| s.mark.clone()));
+                    conflict.try_set(false);
+                    state.try_set("saved");
+                    text.try_set(s.map(|s| s.text));
                     if create {
                         tp.load(name);
                     }
@@ -1029,20 +1075,32 @@ fn script(tp: Tp) -> impl IntoView {
             }
         });
     };
-    // "saved", "saving…" or "not saved", as for NOTES.md.
-    let state = RwSignal::new("saved");
     // Writes `t` as the script of template `name`; the editor may be gone by the answer.
     let write = move |company: String, name: String, t: String| {
         spawn_local(async move {
-            match api::call::<Vec<String>>(
+            while saving.try_get_value() == Some(true) {
+                crate::state::pause(25).await;
+            }
+            if conflict.try_get_untracked() == Some(true) {
+                return;
+            }
+            saving.try_set_value(true);
+            let read_as = mark.try_get_value().flatten();
+            let r = api::call::<ScriptSaved>(
                 "template_script_save",
-                json!({ "company": company, "name": name, "text": t }),
+                json!({ "company": company, "name": name, "text": t, "read_as": read_as }),
             )
-            .await
-            {
-                Ok(p) => {
-                    problems.try_set(p);
+            .await;
+            saving.try_set_value(false);
+            match r {
+                Ok(s) => {
+                    mark.try_set_value(Some(s.mark));
+                    problems.try_set(s.problems);
                     state.try_set("saved");
+                }
+                Err(e) if changed_elsewhere(&e) => {
+                    conflict.try_set(true);
+                    state.try_set("not saved");
                 }
                 Err(e) => {
                     state.try_set("not saved");
@@ -1063,6 +1121,12 @@ fn script(tp: Tp) -> impl IntoView {
     let pending = c.template_pending;
     let typed = RwSignal::new(0u32);
     let on_change = move |t: String| {
+        // After a refused save nothing more is saved: the text stays on screen until Reload.
+        if conflict.get_untracked() {
+            pending.set_value(None);
+            state.set("not saved");
+            return;
+        }
         let (Some(company), name) = (tp.company_name(), name_of(tp)) else {
             return;
         };
@@ -1079,7 +1143,9 @@ fn script(tp: Tp) -> impl IntoView {
                     Some(Some((company, name, t))) => write(company, name, t),
                     // Saved meanwhile with the rest (Ctrl+S); a failure was said there.
                     _ => {
-                        state.try_set("saved");
+                        if conflict.try_get_untracked() != Some(true) {
+                            state.try_set("saved");
+                        }
                     }
                 }
             },
@@ -1106,9 +1172,12 @@ fn script(tp: Tp) -> impl IntoView {
         );
     };
     view! {
-        <h4 style="margin:16px 0 6px;display:flex;gap:8px;align-items:baseline">"Script skeleton"
-            <span class="save-state" style="font-weight:400" hidden=move || text.with(Option::is_none)>{move || state.get()}</span></h4>
+        <h4 class="script-head">"Script skeleton"
+            <span class="save-state" hidden=move || text.with(Option::is_none)>
+                // A refused save (here or on Ctrl+S) leaves the text unsaved whatever was said.
+                {move || if conflict.get() { "not saved" } else { state.get() }}</span></h4>
         <p class="note gap-below">"adtwrap writes each package's steps into the three deployment functions and the $adtSession block of this script. Everything else in it, such as a company header or extra functions, is kept as written."</p>
+        {move || conflict.get().then(|| conflict_line(move || get(false)))}
         {move || match (has(), text.get()) {
             (false, _) => view! {
                 <button class="btn small" type="button" on:click=move |_| get(true)>"Customise the script…"</button>
