@@ -38,23 +38,30 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
     ));
-    let written = std::fs::write(&tmp, bytes).and_then(|()| {
-        // The file in place may be open in someone's reader for a moment. Access denied
-        // is what replacing it gives then, as well as the sharing violations.
-        let mut tries = 0;
-        busy_retry(40, || match std::fs::rename(&tmp, path) {
-            Err(e) if e.raw_os_error() == Some(5) && tries < 40 => {
-                tries += 1;
-                std::thread::sleep(Duration::from_millis(25));
-                std::fs::rename(&tmp, path)
-            }
-            other => other,
-        })
-    });
+    let written = std::fs::write(&tmp, bytes).and_then(|()| replace(&tmp, path));
     if written.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
     written
+}
+
+/// Moves `tmp` into the place of `path`, waiting while the file in place is in use. On a
+/// share, replacing a file someone is reading or replacing at that moment is refused with
+/// access denied (5) rather than a sharing violation, so that counts as in use here too:
+/// the folder was just written to, so it is not a matter of permissions. The wait is a few
+/// seconds at most, and uneven, so that two writers do not keep meeting.
+fn replace(tmp: &Path, path: &Path) -> std::io::Result<()> {
+    let in_use = |e: &std::io::Error| matches!(e.raw_os_error(), Some(5 | 32 | 33));
+    for attempt in 0..120_u64 {
+        match std::fs::rename(tmp, path) {
+            Err(e) if in_use(&e) => {
+                let uneven = u64::from(std::process::id()).wrapping_add(attempt * 7) % 20;
+                std::thread::sleep(Duration::from_millis(10 + uneven));
+            }
+            other => return other,
+        }
+    }
+    std::fs::rename(tmp, path)
 }
 
 #[cfg(test)]
