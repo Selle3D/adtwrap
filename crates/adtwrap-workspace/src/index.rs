@@ -304,9 +304,7 @@ pub fn entry_for(p: &PackagePath) -> Entry {
 }
 
 fn date_of(t: std::time::SystemTime) -> String {
-    chrono::DateTime::<chrono::Local>::from(t)
-        .format("%Y-%m-%d")
-        .to_string()
+    crate::clock::date_of(t)
 }
 
 /// Rebuilds the index by walking `<root>\<Vendor>\<App>\<Version>\Project`. Only three
@@ -490,10 +488,7 @@ mod tests {
     #[test]
     fn dates_are_local() {
         let now = std::time::SystemTime::now();
-        assert_eq!(
-            date_of(now),
-            chrono::Local::now().format("%Y-%m-%d").to_string()
-        );
+        assert_eq!(date_of(now), crate::clock::LocalTime::now().date());
     }
 
     /// A thousand applications with three versions each: the index must load fast.

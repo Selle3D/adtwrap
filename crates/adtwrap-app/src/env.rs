@@ -15,15 +15,15 @@ pub struct Env {
 
 impl Env {
     pub fn current() -> Self {
-        let now = chrono::Local::now();
+        let now = adtwrap_workspace::clock::LocalTime::now();
         Self {
             user: std::env::var("USERNAME")
                 .or_else(|_| std::env::var("USER"))
                 .unwrap_or_else(|_| "unknown".into()),
             machine: std::env::var("COMPUTERNAME").unwrap_or_else(|_| "unknown".into()),
-            date: now.format("%Y-%m-%d").to_string(),
-            datetime: now.to_rfc3339_opts(chrono::SecondsFormat::Secs, false),
-            epoch: now.timestamp(),
+            date: now.date(),
+            datetime: now.rfc3339(),
+            epoch: now.epoch,
             generator: format!("adtwrap {}", env!("CARGO_PKG_VERSION")),
         }
     }
