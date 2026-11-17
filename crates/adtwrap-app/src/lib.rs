@@ -19,6 +19,7 @@ pub mod publish;
 pub mod session;
 pub mod sign;
 pub mod test;
+pub mod tools;
 
 pub use adtwrap_gen::docs::{CheckResult, TestRun};
 pub use adtwrap_runner::Step;

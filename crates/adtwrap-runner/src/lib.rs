@@ -511,6 +511,71 @@ pub fn prepare_sandbox(
     })
 }
 
+/// A setup run in Windows Sandbox for what it leaves behind rather than to deploy it: the
+/// MSI an EXE carries, unpacked, or an answer file recorded on the sandbox desktop. What
+/// it writes to `{out}` (in `arguments`) comes back in `out\result`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Tool {
+    /// What it does, for the log: `Unpacking the MSI`.
+    pub what: String,
+    /// The setup's file name in the package's Files folder.
+    pub installer: String,
+    /// Its arguments, with `{out}` for the folder whose contents come back.
+    pub arguments: String,
+    /// It needs someone at the sandbox desktop: it runs as the signed-in user, with that
+    /// user's administrator rights, and the sandbox window is shown.
+    pub interactive: bool,
+}
+
+/// Lays out a sandbox run of `tool` in `work`: the files of `files` (a package's Files
+/// folder) read-only, the setup run from there, nothing deployed and nothing recorded.
+pub fn prepare_tool(
+    files: &Path,
+    tool: &Tool,
+    work: &Path,
+    machine: Machine,
+) -> Result<SandboxPlan> {
+    let name = tool.installer.as_str();
+    if name.is_empty() || name.contains(['\\', '/', ':']) || name == "." || name == ".." {
+        return Err(Error::Other(format!(
+            "`{name}` is not a file name in Files"
+        )));
+    }
+    if !files.join(name).is_file() {
+        return Err(Error::Other(format!(
+            "{} is not there; the setup must be in the package's Files folder",
+            files.join(name).display()
+        )));
+    }
+    let package = work.join("package");
+    let run = work.join("run");
+    let out = work.join("out");
+    copy_tree(files, &package)?;
+    std::fs::create_dir_all(&run).map_err(io(&run))?;
+    std::fs::create_dir_all(out.join("logs")).map_err(io(&out))?;
+    write(&run.join("run.ps1"), &crlf(RUN_PS1))?;
+    if machine.smart_app_control_off {
+        write(&run.join("smart-app-control-off"), "")?;
+    }
+    write(
+        &run.join("steps.json"),
+        &serde_json::to_string_pretty(&[Step::new("Tool", "Silent")]).expect("steps serialise"),
+    )?;
+    write(
+        &run.join("tool.json"),
+        &serde_json::to_string_pretty(tool).expect("tool serialises"),
+    )?;
+    let wsb = work.join("adtwrap.wsb");
+    write(&wsb, &wsb_xml(&package, &run, &out, None, machine, true))?;
+    Ok(SandboxPlan {
+        work: work.into(),
+        wsb,
+        config: wsb_xml(&package, &run, &out, None, machine, false),
+        run,
+        out,
+    })
+}
+
 /// Windows PowerShell 5.1 reads scripts with Windows line ends most reliably.
 fn crlf(text: &str) -> String {
     text.replace('\n', "\r\n").replace("\r\r\n", "\r\n")
@@ -1101,6 +1166,49 @@ mod tests {
         std::fs::write(&f, "one\r\ntwo\r\n").unwrap();
         tail.poll(&mut |l| got.push(l.to_string()));
         assert_eq!(got, ["one", "two"]);
+    }
+
+    #[test]
+    fn a_tool_run_maps_the_files_and_runs_one_tool_step() {
+        let tmp = tempfile::tempdir().unwrap();
+        let files = tmp.path().join("Files");
+        std::fs::create_dir_all(&files).unwrap();
+        std::fs::write(files.join("setup.exe"), "MZ").unwrap();
+        let tool = Tool {
+            what: "Unpacking the setup".into(),
+            installer: "setup.exe".into(),
+            arguments: r#"/extract:"{out}""#.into(),
+            interactive: false,
+        };
+        let plan =
+            prepare_tool(&files, &tool, &tmp.path().join("work"), Machine::default()).unwrap();
+        assert!(plan.work.join(r"package\setup.exe").is_file());
+        let steps = std::fs::read_to_string(plan.run.join("steps.json")).unwrap();
+        assert!(steps.contains(r#""kind": "Tool""#), "{steps}");
+        let json = std::fs::read_to_string(plan.run.join("tool.json")).unwrap();
+        assert!(
+            json.contains("{out}") && json.contains("setup.exe"),
+            "{json}"
+        );
+        assert!(plan.config.contains("<ReadOnly>true</ReadOnly>"));
+
+        // Only a file in Files, by its name.
+        for bad in [r"..\setup.exe", "C:setup.exe", "missing.exe", ""] {
+            let t = Tool {
+                installer: bad.into(),
+                ..tool.clone()
+            };
+            assert!(
+                prepare_tool(
+                    &files,
+                    &t,
+                    &tmp.path().join(format!("w{}", bad.len())),
+                    Machine::default()
+                )
+                .is_err(),
+                "{bad}"
+            );
+        }
     }
 
     #[test]

@@ -104,6 +104,8 @@ fn main() {
             commands::catalog,
             commands::framework_options,
             commands::framework_args,
+            commands::sandbox_tool,
+            commands::framework_tools,
             commands::complete,
             commands::show_in_explorer,
             commands::open_default,

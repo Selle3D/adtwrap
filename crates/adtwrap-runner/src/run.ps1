@@ -185,22 +185,24 @@ function Get-SignedInUser {
     return $user
 }
 
-function Start-AsUser([string]$Exe, [string]$Arguments, [string]$WorkingDirectory) {
+function Start-AsUser([string]$Exe, [string]$Arguments, [string]$WorkingDirectory, [switch]$Highest) {
     $user = Get-SignedInUser
     $name = "adtwrap-$([guid]::NewGuid().ToString('N'))"
     $how = @{ Execute = $Exe }
     if ($Arguments) { $how.Argument = $Arguments }
     if ($WorkingDirectory) { $how.WorkingDirectory = $WorkingDirectory }
     $action = New-ScheduledTaskAction @how
-    $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
+    # Highest: with the user's administrator rights, as a setup someone runs by hand has.
+    $level = if ($Highest) { 'Highest' } else { 'Limited' }
+    $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel $level
     Register-ScheduledTask -TaskName $name -Action $action -Principal $principal -Force | Out-Null
     Start-ScheduledTask -TaskName $name
     return $name
 }
 
 # Runs a program as the signed-in user and waits for that program alone; its exit code.
-function Invoke-AsUser([string]$Exe, [string]$Arguments, [string]$WorkingDirectory) {
-    $name = Start-AsUser $Exe $Arguments $WorkingDirectory
+function Invoke-AsUser([string]$Exe, [string]$Arguments, [string]$WorkingDirectory, [switch]$Highest) {
+    $name = Start-AsUser $Exe $Arguments $WorkingDirectory -Highest:$Highest
     try {
         # 267011: not run yet; 267009: running. Anything else is how the program ended.
         do {
@@ -314,7 +316,39 @@ foreach ($step in $list) {
     # snapshot also records what differs from the start, such as after starting the app.
     # `Launch` starts the app's main program instead of deploying.
     # `NewLogon` runs the per-user part again as the signed-in user.
-    $deploy = $step.kind -notin @('Detect', 'Snapshot', 'Launch', 'NewLogon')
+    # `Tool` runs the installer in Files with arguments from run\tool.json instead: to unpack
+    # the MSI it carries, or to record an answer file on the sandbox desktop.
+    $deploy = $step.kind -notin @('Detect', 'Snapshot', 'Launch', 'NewLogon', 'Tool')
+    if ($step.kind -eq 'Tool') {
+        $tool = Get-Content -LiteralPath 'C:\adtwrap\run\tool.json' -Raw | ConvertFrom-Json
+        $result = Join-Path $out 'result'
+        New-Item -ItemType Directory -Force -Path $result | Out-Null
+        $exe = Join-Path 'C:\adtwrap\package' ([string]$tool.installer)
+        $arguments = ([string]$tool.arguments).Replace('{out}', $result)
+        Write-Output "adtwrap: $($tool.what): $([string]$tool.installer) $arguments"
+        $clock = [Diagnostics.Stopwatch]::StartNew()
+        $code = -1
+        if ($tool.interactive) {
+            Write-Output 'adtwrap: the setup runs on the sandbox desktop; go through it there as for the deployment'
+            $code = Invoke-AsUser $exe $arguments 'C:\adtwrap\package' -Highest
+        } else {
+            $p = Start-Process -FilePath $exe -ArgumentList $arguments -WorkingDirectory 'C:\adtwrap\package' -PassThru
+            if ($p) {
+                $null = $p.Handle
+                $p.WaitForExit()
+                $code = [long]$p.ExitCode
+            }
+        }
+        $seconds = [math]::Round($clock.Elapsed.TotalSeconds, 1)
+        $files = @(Get-ChildItem -LiteralPath $result -Recurse -File -ErrorAction SilentlyContinue)
+        $passed = $files.Count -gt 0
+        $detail = if ($passed) {
+            "$($files.Count) file(s): " + (($files | Select-Object -First 8 | ForEach-Object { $_.FullName.Substring($result.Length + 1) }) -join ', ')
+        } else {
+            'the setup left nothing in the result folder'
+        }
+        Write-Output "adtwrap: exit code $code after $seconds s; $detail"
+    }
     $code = 0
     $seconds = $null
     $check = [string]$step.check
