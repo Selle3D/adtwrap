@@ -1071,7 +1071,9 @@ fn script(tp: Tp) -> impl IntoView {
                         tp.load(name);
                     }
                 }
-                Err(e) => c.say(e),
+                // It stays until it is closed: the usual reason is that the toolkit has not
+                // been fetched yet, and a note gone in three seconds reads as nothing happening.
+                Err(e) => c.fail(e),
             }
         });
     };
