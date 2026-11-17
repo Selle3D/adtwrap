@@ -8,6 +8,7 @@ use std::sync::OnceLock;
 use adtwrap_types::{Action, Catalog, CommandInfo, Diagnostic, ParamInfo, ParamValue};
 
 mod complete;
+pub mod extensions;
 
 pub use complete::{Completion, CompletionKind, complete};
 
@@ -221,10 +222,13 @@ fn first_variable(value: &ParamValue) -> Option<String> {
 /// The mandatory parameters the action is missing, judged against the parameter set it
 /// fits best. `None` when some set is satisfied.
 fn missing_mandatory(cmd: &CommandInfo, action: &Action) -> Option<Vec<String>> {
+    // Given with nothing in it (`-Name ''`, an empty list) is as good as not given:
+    // PowerShell refuses an empty string or list for a mandatory parameter.
     let has = |name: &str| {
-        action.params.keys().any(|k| {
+        action.params.iter().any(|(k, v)| {
             cmd.param(k)
                 .is_some_and(|p| p.name.eq_ignore_ascii_case(name))
+                && !is_empty(v)
         })
     };
     let mut best: Option<Vec<String>> = None;
@@ -243,6 +247,15 @@ fn missing_mandatory(cmd: &CommandInfo, action: &Action) -> Option<Vec<String>> 
         }
     }
     best
+}
+
+/// A value with nothing in it: a blank string, or a list of nothing but blank strings.
+fn is_empty(v: &ParamValue) -> bool {
+    match v {
+        ParamValue::String(s) => s.trim().is_empty(),
+        ParamValue::Array(items) => items.iter().all(is_empty),
+        _ => false,
+    }
 }
 
 /// The mandatory parameters of a command's default parameter set, for a new action.
@@ -319,6 +332,24 @@ mod tests {
             .with("Action", "Install")
             .with("FilePath", "a.msi");
         assert!(validate_action(cat(), "install[0]", &a).is_empty());
+    }
+
+    #[test]
+    fn a_mandatory_parameter_with_nothing_in_it_is_missing() {
+        let needs = |a: &Action| {
+            validate_action(cat(), "install[0]", a)
+                .iter()
+                .any(|d| d.message.contains("needs `-Path`"))
+        };
+        let a = Action::command(Phase::Main, "Remove-ADTFile", "x");
+        assert!(needs(&a));
+        assert!(needs(&a.clone().with("Path", "  ")));
+        assert!(!needs(&a.clone().with("Path", r"C:\x")));
+        let mut empty_list = a.clone();
+        empty_list
+            .params
+            .insert("Path".into(), ParamValue::Array(vec!["".into()]));
+        assert!(needs(&empty_list));
     }
 
     #[test]

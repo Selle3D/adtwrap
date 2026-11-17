@@ -56,6 +56,26 @@ fn param_info(c: Ctx, command: &str, name: &str) -> Option<ParamInfo> {
     })
 }
 
+/// Whether `command` is a function of the company's (or its template's) extension module.
+fn from_company(c: Ctx, command: &str) -> bool {
+    c.catalog.with(|cat| {
+        cat.as_ref().is_some_and(|cat| {
+            cat.commands
+                .iter()
+                .any(|k| k.name.eq_ignore_ascii_case(command) && is_company(k))
+        })
+    })
+}
+
+fn is_company(k: &adtwrap_types::CommandInfo) -> bool {
+    k.origin.as_deref() == Some("extensions")
+}
+
+/// The badge of a company function.
+fn company_badge() -> impl IntoView {
+    view! { <span class="badge from" title="A function of the company's PSAppDeployToolkit.Extensions module">"Company"</span> }
+}
+
 pub fn view() -> impl IntoView {
     let c = ctx();
     let kind = RwSignal::new(DeploymentKind::Install);
@@ -110,7 +130,8 @@ pub fn view() -> impl IntoView {
                         on:click=move |_| sel.set(Some(i))
                         on:keydown=move |ev| if ev.key() == "Enter" || ev.key() == " " { ev.prevent_default(); sel.set(Some(i)) }>
                         <div class="row">
-                            <span class="cmd">{label}</span>
+                            <span class="cmd">{label.clone()}</span>
+                            {from_company(c, &label).then(company_badge)}
                             {(!a.enabled).then(|| view! { <span class="badge">"disabled"</span> })}
                             {a.condition.is_some().then(|| view! { <span class="badge kind">"if"</span> })}
                             {a.continue_on_error.then(|| view! { <span class="badge">"continue on error"</span> })}
@@ -229,7 +250,14 @@ pub fn view() -> impl IntoView {
     };
     let pick_snippet = move |ev: leptos::ev::Event| {
         let v = event_target_value(&ev);
-        if let Ok(i) = v.parse::<usize>()
+        // The picker shows its prompt again, ready for the next one.
+        event_target::<web_sys::HtmlSelectElement>(&ev).set_value("");
+        if let Some(name) = v.strip_prefix("fn:") {
+            insert(Action {
+                command: Some(name.to_string()),
+                ..Action::default()
+            });
+        } else if let Ok(i) = v.parse::<usize>()
             && let Some(s) = snippets.with_untracked(|l| l.get(i).cloned())
         {
             insert(s.action);
@@ -349,6 +377,29 @@ pub fn view() -> impl IntoView {
             })
         })
     };
+    // The company's functions first, as steps of their own.
+    let company_group = move || {
+        let names: Vec<(String, String)> = c.catalog.with(|cat| {
+            cat.as_ref()
+                .map(|cat| {
+                    cat.commands
+                        .iter()
+                        .filter(|k| is_company(k))
+                        .map(|k| (k.name.clone(), k.synopsis.clone().unwrap_or_default()))
+                        .collect()
+                })
+                .unwrap_or_default()
+        });
+        (!names.is_empty()).then(|| {
+            view! {
+                <optgroup label="Company functions">
+                    {names.into_iter().map(|(n, syn)| view! {
+                        <option value=format!("fn:{n}") title=syn>{n.clone()}</option>
+                    }).collect_view()}
+                </optgroup>
+            }
+        })
+    };
     let groups = move || {
         snippets.with(|list| {
             let mut names: Vec<String> = Vec::new();
@@ -384,15 +435,24 @@ pub fn view() -> impl IntoView {
             <span class="spacer"></span>
             <select aria-label="Insert a snippet" prop:disabled=move || c.read_only() prop:value="" on:change=pick_snippet>
                 <option value="" selected=true>"Insert snippet…"</option>
+                {company_group}
                 {groups}
             </select>
             <button class="btn" type="button" prop:disabled=move || c.read_only() on:click=import_reg>"Import .reg…"</button>
         </div>
         {reg_question}
         <datalist id="adt-commands">
-            {move || c.catalog.with(|cat| cat.as_ref().map(|cat| cat.commands.iter().map(|k| {
-                view! { <option value=k.name.clone()>{k.synopsis.clone()}</option> }
-            }).collect_view()))}
+            {move || c.catalog.with(|cat| cat.as_ref().map(|cat| {
+                let (company, toolkit): (Vec<_>, Vec<_>) = cat.commands.iter().partition(|k| is_company(k));
+                company.into_iter().chain(toolkit).map(|k| {
+                    let label = match (is_company(k), k.synopsis.clone()) {
+                        (true, Some(s)) => format!("Company · {s}"),
+                        (true, None) => "Company".to_string(),
+                        (false, s) => s.unwrap_or_default(),
+                    };
+                    view! { <option value=k.name.clone()>{label}</option> }
+                }).collect_view()
+            }))}
         </datalist>
         <div class="lanes">
             {LANES.iter().map(|(ph, t)| lane(*ph, t)).collect_view()}
@@ -470,7 +530,7 @@ fn action_editor(
                             prop:value=move || command.get()
                             prop:readOnly=move || c.read_only()
                             on:input=move |ev| { let v = event_target_value(&ev); set(c, k, i, "command", |a| a.command = (!v.trim().is_empty()).then_some(v)) } />
-                        <span class="inherit">{synopsis}</span>
+                        <span class="inherit">{move || from_company(c, &command.get()).then(company_badge)}" "{synopsis}</span>
                     </div>
                 </div>
                 {move || params(c, k, i, command.get())}

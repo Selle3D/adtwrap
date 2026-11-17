@@ -77,16 +77,65 @@ pub(crate) fn hold(project_root: &Path, env: &Env) -> Result<adtwrap_workspace::
 /// Receives one line of progress at a time.
 pub type Log<'a> = &'a mut dyn FnMut(&str);
 
-/// Validates a project folder against the catalog of the PSADT version it builds with.
-pub fn validate(project_dir: &Path, psadt_version: &str) -> Result<Vec<Diagnostic>> {
+/// Validates a project folder against the catalog of the PSADT version it builds with,
+/// and, inside a company, the functions of the company's extension module.
+pub fn validate(
+    settings: &adtwrap_workspace::Settings,
+    project_dir: &Path,
+) -> Result<Vec<Diagnostic>> {
     let pd = adtwrap_core::ProjectDir::open(project_dir)?;
-    let catalog = adtwrap_catalog::get_or_latest(psadt_version);
+    let company = company_for(settings, &pd.root)
+        .and_then(|c| adtwrap_workspace::Company::open(&c.name, &c.root).ok());
+    let catalog = match &company {
+        Some(c) => catalog_for(settings, c, Some(&pd.project)),
+        None => adtwrap_catalog::get_or_latest(&settings.psadt.default_version).clone(),
+    };
     Ok(adtwrap_core::validate::validate(
         &pd.project,
-        catalog,
+        &catalog,
         &pd.root,
         &pd.package_files(),
     ))
+}
+
+/// The template a package is built with: its own choice, else the company's default.
+/// `None` for the built-in one.
+pub fn template_of(
+    company: &adtwrap_workspace::Company,
+    project: &adtwrap_types::Project,
+) -> Option<String> {
+    project
+        .template
+        .clone()
+        .or_else(|| company.config.default_template.clone())
+        .filter(|t| t != adtwrap_workspace::template::BUILTIN)
+}
+
+/// The commands a package of `company` can use as steps: the toolkit's, for the version
+/// the company builds with, and the functions of the extension module the package gets
+/// (its template's, else the company's). Without `project`, the company's default
+/// template decides.
+pub fn catalog_for(
+    settings: &adtwrap_workspace::Settings,
+    company: &adtwrap_workspace::Company,
+    project: Option<&adtwrap_types::Project>,
+) -> adtwrap_types::Catalog {
+    let settings = effective(settings, company);
+    let base = adtwrap_catalog::get_or_latest(&settings.psadt.default_version);
+    let template = match project {
+        Some(p) => template_of(company, p),
+        None => company
+            .config
+            .default_template
+            .clone()
+            .filter(|t| t != adtwrap_workspace::template::BUILTIN),
+    };
+    let extra = company
+        .extensions_in_use(template.as_deref())
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .map(|text| adtwrap_catalog::extensions::commands_in(&text))
+        .unwrap_or_default();
+    adtwrap_catalog::extensions::with(base, extra)
 }
 
 /// The packager's settings with what the company has decided for everyone laid over them:

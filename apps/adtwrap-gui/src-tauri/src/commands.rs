@@ -541,6 +541,9 @@ pub struct TemplateView {
     images: std::collections::BTreeMap<String, String>,
     /// The template has its own `Invoke-AppDeployToolkit.ps1`.
     has_script: bool,
+    /// The mark of that script as read with the template, so it can be removed without
+    /// opening it, and not over a colleague's newer one.
+    script_mark: String,
     /// The mark of the settings as read; a save names it (`read_as`), and is refused when
     /// someone else has saved the template since.
     version: String,
@@ -601,6 +604,7 @@ fn template_view(t: adtwrap_workspace::Template) -> TemplateView {
         problems,
         images,
         has_script: script.is_file(),
+        script_mark: adtwrap_workspace::template::file_mark(&script),
         version: adtwrap_workspace::template::file_mark(
             &t.dir.join(adtwrap_types::template::TEMPLATE_FILE),
         ),
@@ -739,6 +743,118 @@ pub fn template_script_get(
     }))
 }
 
+/// A company's or a template's extension module, with the mark it had when read and the
+/// functions in it.
+#[derive(Serialize)]
+pub struct Extensions {
+    text: String,
+    mark: String,
+    /// The functions read from it, as steps and the editors will offer them.
+    functions: Vec<adtwrap_types::CommandInfo>,
+    path: String,
+}
+
+fn extensions_file(c: &Company, template: Option<&str>) -> R<PathBuf> {
+    c.extensions_module(template).ok_or_else(|| {
+        format!(
+            "There is no template named {}",
+            template.unwrap_or_default()
+        )
+    })
+}
+
+fn extensions_view(path: &Path, text: String) -> Extensions {
+    Extensions {
+        mark: adtwrap_workspace::template::file_mark(path),
+        functions: adtwrap_catalog::extensions::commands_in(&text),
+        path: display(path),
+        text,
+    }
+}
+
+/// The extension module of `template`, or the company's own without one. With `create`, a
+/// missing one starts as the toolkit's example module, checked as a build checks it.
+#[tauri::command(rename_all = "snake_case")]
+pub fn extensions_get(
+    state: tauri::State<'_, State>,
+    company: String,
+    template: Option<String>,
+    create: bool,
+) -> R<Option<Extensions>> {
+    let c = state.named(&company)?;
+    let path = extensions_file(&c, template.as_deref())?;
+    if !path.is_file() {
+        if !create {
+            return Ok(None);
+        }
+        let settings = adtwrap_app::effective(&state.settings(), &c);
+        let version = &settings.psadt.default_version;
+        let rel = Path::new(adtwrap_workspace::extensions::DIR)
+            .join(adtwrap_workspace::extensions::MODULE);
+        let example = adtwrap_psadt::verified_file(
+            &adtwrap_app::cache_dir(&settings),
+            version,
+            &rel.to_string_lossy(),
+        )
+        .map_err(e)?
+        .ok_or_else(|| {
+            format!(
+                "PSAppDeployToolkit {version} is not downloaded and verified yet; fetch it in Settings > Toolkit first"
+            )
+        })?;
+        // In the company's turn: a colleague may be adding it at the same moment.
+        let _turn = adtwrap_workspace::lock::company(&c.root).map_err(e)?;
+        if !path.is_file() {
+            let dir = path.parent().expect("a file in a folder");
+            std::fs::create_dir_all(dir).map_err(e)?;
+            adtwrap_core::write_atomic(&path, &example).map_err(e)?;
+        }
+    }
+    let text = std::fs::read_to_string(&path).map_err(e)?;
+    Ok(Some(extensions_view(&path, text)))
+}
+
+/// Writes an extension module. `read_as` is the mark it had when read: one someone else
+/// has saved since is left as it is. An empty text removes it, so the company's (for a
+/// template) or the toolkit's example (for the company) is used again.
+#[tauri::command(rename_all = "snake_case")]
+pub fn extensions_save(
+    state: tauri::State<'_, State>,
+    company: String,
+    template: Option<String>,
+    text: String,
+    read_as: Option<String>,
+) -> R<Option<Extensions>> {
+    let c = state.named(&company)?;
+    let path = extensions_file(&c, template.as_deref())?;
+    let _turn = adtwrap_workspace::lock::company(&c.root).map_err(e)?;
+    if read_as
+        .as_ref()
+        .is_some_and(|mark| *mark != adtwrap_workspace::template::file_mark(&path))
+    {
+        return Err(
+            "The extension module was changed by someone else since it was read here; reload it and make the change again"
+                .into(),
+        );
+    }
+    if text.trim().is_empty() {
+        if path.is_file() {
+            if read_as.is_none() {
+                return Err(
+                    "Not removed: it was not read here first, so a colleague's newer one could be lost; reload and remove it again"
+                        .into(),
+                );
+            }
+            std::fs::remove_file(&path).map_err(e)?;
+        }
+        return Ok(None);
+    }
+    let dir = path.parent().expect("a file in a folder");
+    std::fs::create_dir_all(dir).map_err(e)?;
+    adtwrap_core::write_atomic(&path, text.as_bytes()).map_err(e)?;
+    Ok(Some(extensions_view(&path, text)))
+}
+
 /// Writes the template's script and says what it lacks; an empty text removes it, so the
 /// toolkit's is used.
 #[tauri::command(rename_all = "snake_case")]
@@ -754,13 +870,22 @@ pub fn template_script_save(
     let _turn = adtwrap_workspace::lock::company(&c.root).map_err(e)?;
     // The whole text comes from one window: a script someone else has saved since it was
     // read here is left as it is.
-    if read_as.is_some_and(|mark| mark != adtwrap_workspace::template::file_mark(&path)) {
+    if read_as
+        .as_ref()
+        .is_some_and(|mark| *mark != adtwrap_workspace::template::file_mark(&path))
+    {
         return Err(format!(
             "The script of the template {name} was changed by someone else since it was read here; reload it and make the change again"
         ));
     }
     if text.trim().is_empty() {
         if path.is_file() {
+            if read_as.is_none() {
+                return Err(
+                    "Not removed: it was not read here first, so a colleague's newer one could be lost; reload and remove it again"
+                        .into(),
+                );
+            }
             std::fs::remove_file(&path).map_err(e)?;
         }
         return Ok(ScriptSaved {
@@ -1408,9 +1533,21 @@ pub async fn notes_save(
 
 // ---------------------------------------------------------------- catalog and tools
 
+/// The commands the package open (or, with none open, the company in use) can use as
+/// steps: the toolkit's and the functions of the extension module it gets.
+fn catalog_here(state: &State) -> Catalog {
+    let settings = state.settings();
+    let Ok(company) = state.active() else {
+        return adtwrap_catalog::get_or_latest(&settings.psadt.default_version).clone();
+    };
+    let open = state.open.lock().expect("open lock").clone();
+    let project = open.and_then(|dir| ProjectDir::open(&dir).ok().map(|pd| pd.project));
+    adtwrap_app::catalog_for(&settings, &company, project.as_ref())
+}
+
 #[tauri::command(rename_all = "snake_case")]
 pub async fn catalog(state: tauri::State<'_, State>) -> R<Catalog> {
-    Ok(adtwrap_catalog::get_or_latest(&state.effective().psadt.default_version).clone())
+    Ok(catalog_here(&state))
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -1420,8 +1557,8 @@ pub async fn complete(
     col: usize,
     files: Vec<String>,
 ) -> R<Vec<adtwrap_catalog::Completion>> {
-    let cat = adtwrap_catalog::get_or_latest(&state.effective().psadt.default_version);
-    Ok(adtwrap_catalog::complete(cat, &line, col, &files))
+    let cat = catalog_here(&state);
+    Ok(adtwrap_catalog::complete(&cat, &line, col, &files))
 }
 
 fn explorer() -> PathBuf {

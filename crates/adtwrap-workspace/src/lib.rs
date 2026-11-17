@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 pub mod clock;
 pub mod company;
 pub mod defaults;
+pub mod extensions;
 pub mod index;
 pub mod lock;
 pub mod package;

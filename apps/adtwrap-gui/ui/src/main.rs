@@ -3,6 +3,7 @@
 
 mod api;
 mod config_table;
+mod docfile;
 mod dto;
 mod editor;
 mod files;

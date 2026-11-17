@@ -36,6 +36,11 @@ All notable changes to adtwrap are listed here. The format follows
   `company.toml`, set in Settings); what it leaves open stays each packager's choice.
 - The window brings the package tree, who has a package open, templates and company settings
   up to date when it gets focus.
+- The company's own toolkit functions: a `PSAppDeployToolkit.Extensions.psm1` kept in the company
+  folder (`.adtwrap\extensions\`, edited under Settings → Templates), or a template's own, is
+  laid over the toolkit's in every release, so a function one packager adds reaches every
+  package. Its functions are steps like the toolkit's, with a field per parameter, checks and
+  completion.
 
 ### Changed
 

@@ -62,7 +62,7 @@ fn msi_to_release_to_next_version() {
             .join("7z2409-x64.msi")
             .is_file()
     );
-    assert!(validate(&made.project_dir, "4.1.8").unwrap().is_empty());
+    assert!(validate(&settings, &made.project_dir).unwrap().is_empty());
 
     // A colleague has the package open: a build from the command line must not write.
     let colleague = adtwrap_workspace::lock::LockInfo {
@@ -254,7 +254,7 @@ fn msi_to_release_to_next_version() {
     let per_user_dir = made.project_dir.join("SupportFiles").join("PerUser");
     std::fs::create_dir_all(&per_user_dir).unwrap();
     std::fs::write(per_user_dir.join("7zFM.ini"), "[FM]\r\n").unwrap();
-    assert!(validate(&made.project_dir, "4.1.8").unwrap().is_empty());
+    assert!(validate(&settings, &made.project_dir).unwrap().is_empty());
     build(
         &settings,
         &company,

@@ -252,24 +252,25 @@ pub struct TemplateView {
     pub problems: Vec<(String, String)>,
     pub images: std::collections::BTreeMap<String, String>,
     pub has_script: bool,
+    /// The mark of the template's script as read with it, for a removal before the editor
+    /// is opened.
+    #[serde(default)]
+    pub script_mark: String,
     /// The mark of the settings as read; a save names it, and is refused when someone else
     /// has saved the template since.
     #[serde(default)]
     pub version: String,
 }
 
-/// A template's own script with the mark it had when read (`template_script_get`).
-#[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct TemplateScript {
-    pub text: String,
+/// A company's or a template's extension module (`extensions_get`, `extensions_save`),
+/// as the function list reads it; the editor reads its text and mark itself.
+#[derive(Debug, Clone, Deserialize)]
+pub struct ExtensionsView {
     pub mark: String,
-}
-
-/// What saving a template's script gave (`template_script_save`).
-#[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct ScriptSaved {
-    pub problems: Vec<String>,
-    pub mark: String,
+    /// The functions in it, as steps offer them.
+    #[serde(default)]
+    pub functions: Vec<adtwrap_types::CommandInfo>,
+    pub path: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]

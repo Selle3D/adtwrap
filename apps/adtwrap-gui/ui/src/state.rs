@@ -19,9 +19,6 @@ const HISTORY: usize = 100;
 /// word is undone as a whole.
 const TYPING_MS: f64 = 1500.0;
 
-/// Why a template script was not saved when a colleague saved it first.
-const CHANGED_ELSEWHERE: &str = "someone else saved it since it was read here. Reload in Settings › Templates shows their version.";
-
 /// The window reads again what colleagues may have changed at most this often when it gets
 /// the focus back (ms).
 const REFRESH_MS: f64 = 30_000.0;
@@ -471,16 +468,14 @@ pub struct Ctx {
     notes_gen: StoredValue<u64>,
     /// NOTES.md text waiting to be saved, with the package it belongs to.
     notes_pending: StoredValue<Option<(String, String)>>,
-    /// A template script typed in Settings and not saved yet: company, template, text.
-    pub template_pending: StoredValue<Option<(String, String, String)>>,
-    /// The mark of the template script in the editor, as read or last saved here; a save
-    /// names it, so a colleague's save since is not written over.
-    pub template_mark: StoredValue<Option<String>>,
-    /// A save of the template script was refused for a colleague's save since.
-    pub template_conflict: RwSignal<bool>,
-    /// A save of the template script is on its way; the next waits for it, so it names
-    /// the mark that save gives.
-    pub template_saving: StoredValue<bool>,
+    /// The editors of the company's files on screen (a template script, an extension
+    /// module); Ctrl+S and closing save what waits in each ([`crate::docfile`]).
+    pub docs: StoredValue<Vec<crate::docfile::Doc>>,
+    /// Bumped by each reading of the catalog; an older answer is dropped.
+    catalog_gen: StoredValue<u64>,
+    /// The package and template the catalog on screen was read for: the steps can use the
+    /// functions of the extension module that package gets.
+    catalog_for: StoredValue<(Option<String>, Option<String>)>,
     toast_gen: StoredValue<u64>,
     /// The step each package was left on, by project folder (lower case), for this
     /// session.
@@ -569,10 +564,9 @@ impl Ctx {
             saving: StoredValue::new(false),
             notes_gen: StoredValue::new(0),
             notes_pending: StoredValue::new(None),
-            template_pending: StoredValue::new(None),
-            template_mark: StoredValue::new(None),
-            template_conflict: RwSignal::new(false),
-            template_saving: StoredValue::new(false),
+            docs: StoredValue::new(Vec::new()),
+            catalog_gen: StoredValue::new(0),
+            catalog_for: StoredValue::new((None, None)),
             toast_gen: StoredValue::new(0),
             last_steps: StoredValue::new(Vec::new()),
         }
@@ -984,43 +978,26 @@ impl Ctx {
     /// Saves what is still waiting: the project's last edits and NOTES.md. Everything that
     /// replaces the open package (close, open, company switch, reload, quit) awaits it.
     pub async fn flush(self) {
-        if let Some(e) = self.flush_quiet().await {
-            self.fail(format!("The template script was not saved: {e}"));
+        for (what, why) in self.flush_quiet().await {
+            self.fail(format!(
+                "{} was not saved: {why}",
+                crate::docfile::capital(&what)
+            ));
         }
     }
 
-    /// Like [`Ctx::flush`]; why the template script waiting was not saved is returned
-    /// instead of said.
-    async fn flush_quiet(self) -> Option<String> {
+    /// Like [`Ctx::flush`]; what of the company's files waiting was not saved, and why, is
+    /// returned instead of said.
+    async fn flush_quiet(self) -> Vec<(String, String)> {
         if let Some((dir, text)) = self.take_notes() {
             self.save_notes(dir, text).await;
         }
-        let mut script = None;
-        self.template_pending.update_value(|p| script = p.take());
-        let mut unsaved = None;
-        if let Some((company, name, text)) = script {
-            while self.template_saving.get_value() {
-                pause(25).await;
-            }
-            if self.template_conflict.get_untracked() {
-                unsaved = Some(CHANGED_ELSEWHERE.to_string());
-            } else {
-                self.template_saving.set_value(true);
-                let read_as = self.template_mark.get_value();
-                let saved = api::call::<ScriptSaved>(
-                    "template_script_save",
-                    json!({ "company": company, "name": name, "text": text, "read_as": read_as }),
-                )
-                .await;
-                self.template_saving.set_value(false);
-                match saved {
-                    Ok(s) => self.template_mark.set_value(Some(s.mark)),
-                    Err(e) if e.contains("was changed by someone else") => {
-                        self.template_conflict.set(true);
-                        unsaved = Some(CHANGED_ELSEWHERE.to_string());
-                    }
-                    Err(e) => unsaved = Some(e),
-                }
+        let mut unsaved = Vec::new();
+        for doc in self.docs.get_value() {
+            if let Some(text) = doc.take_pending()
+                && let Err(why) = doc.write(text).await
+            {
+                unsaved.push((doc.what(), why));
             }
         }
         self.flush_project().await;
@@ -1055,22 +1032,31 @@ impl Ctx {
                 self.generation.update_value(|n| *n += 1);
                 self.save_now().await;
             }
-            let mut script = self.flush_quiet().await;
-            // A script whose save was refused before is not waiting any more, and is still
-            // not saved: the editor keeps it until Reload.
-            if script.is_none() && self.template_conflict.get_untracked() {
-                script = Some(CHANGED_ELSEWHERE.to_string());
+            let mut files = self.flush_quiet().await;
+            // A file whose save was refused before is not waiting any more, and is still
+            // not saved: its editor keeps the text until Reload.
+            for doc in self.docs.get_value() {
+                let what = doc.what();
+                if doc.conflict.try_get_untracked() == Some(true)
+                    && !files.iter().any(|(w, _)| *w == what)
+                {
+                    files.push((what, crate::docfile::CHANGED_ELSEWHERE.to_string()));
+                }
             }
-            match (self.save.get_untracked(), script) {
-                (Save::Failed(e), None) => self.fail(format!("Not saved: {e}")),
-                (Save::Failed(e), Some(s)) => self.fail(format!(
-                    "Not saved: {e}\nThe template script was not saved either: {s}"
+            let files = files
+                .into_iter()
+                .map(|(what, why)| format!("{what} is not: {why}"))
+                .collect::<Vec<_>>()
+                .join("\n");
+            match (self.save.get_untracked(), files.is_empty()) {
+                (Save::Failed(e), true) => self.fail(format!("Not saved: {e}")),
+                (Save::Failed(e), false) => self.fail(format!(
+                    "Not saved: {e}\nNor saved: {}",
+                    files.replace(" is not: ", ": ")
                 )),
-                (_, Some(s)) if package => self.fail(format!(
-                    "The package is saved; the template script is not: {s}"
-                )),
-                (_, Some(s)) => self.fail(format!("The template script was not saved: {s}")),
-                (_, None) => self.say("Saved"),
+                (_, false) if package => self.fail(format!("The package is saved; {files}")),
+                (_, false) => self.fail(format!("Not saved: {}", files.replace(" is not: ", ": "))),
+                (_, true) => self.say("Saved"),
             }
         });
     }
@@ -1173,7 +1159,11 @@ impl Ctx {
             .await;
             self.saving.set_value(false);
             match saved {
-                Ok(_) => self.save.set(Save::Saved),
+                Ok(_) => {
+                    self.save.set(Save::Saved);
+                    // A template chosen: its functions are the steps' now.
+                    self.catalog_follows();
+                }
                 Err(e) => self.save.set(Save::Failed(e)),
             }
         }
@@ -1236,6 +1226,37 @@ impl Ctx {
         }
     }
 
+    /// Reads the commands the steps can use: the toolkit's and the functions of the
+    /// extension module the package open gets (its template's, else the company's; with
+    /// none open, the company's default template's). Read again when either may change.
+    pub fn load_catalog(self) {
+        let n = self.catalog_gen.get_value() + 1;
+        self.catalog_gen.set_value(n);
+        self.catalog_for.set_value(self.catalog_key());
+        spawn_local(async move {
+            if let Ok(cat) = api::call::<Catalog>("catalog", api::None {}).await
+                && self.catalog_gen.try_get_value() == Some(n)
+            {
+                self.catalog.try_set(Some(Arc::new(cat)));
+            }
+        });
+    }
+
+    /// The package open and the template it names, which decide the catalog.
+    fn catalog_key(self) -> (Option<String>, Option<String>) {
+        let template = self
+            .project
+            .with_untracked(|p| p.as_ref().and_then(|p| p.template.clone()));
+        (self.project_dir(), template)
+    }
+
+    /// The catalog again when the package open or its template changed since it was read.
+    fn catalog_follows(self) {
+        if self.catalog_for.get_value() != self.catalog_key() {
+            self.load_catalog();
+        }
+    }
+
     pub fn load_info(self) {
         spawn_local(async move {
             match api::call::<AppInfo>("app_info", api::None {}).await {
@@ -1258,9 +1279,7 @@ impl Ctx {
                 }
                 Err(e) => self.error.set(Some(e)),
             }
-            if let Ok(c) = api::call::<Catalog>("catalog", api::None {}).await {
-                self.catalog.set(Some(Arc::new(c)));
-            }
+            self.load_catalog();
         });
     }
 
@@ -1560,6 +1579,8 @@ impl Ctx {
         }
         self.last_refresh.set_value(now);
         self.load_company(true);
+        // A colleague may have added a function to the company's extension module.
+        self.load_catalog();
         spawn_local(async move {
             // A reading under way already answers for the folders.
             if !self.index_loading.get_untracked() {
@@ -1662,6 +1683,7 @@ impl Ctx {
                             .unwrap_or(Step::General),
                     );
                     self.view.set(View::Editor);
+                    self.catalog_follows();
                     self.load_tests();
                     self.load_release(true);
                     self.refresh_preview(Refresh::Open).await;
@@ -1816,6 +1838,7 @@ impl Ctx {
         self.project.set(None);
         self.preview.set(None);
         self.clear_history();
+        self.catalog_follows();
     }
 
     /// Re-reads the test runs of the open package and the sandbox session.

@@ -422,7 +422,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             }
         }
         Command::Validate { project, strict } => {
-            let diags = adtwrap_app::validate(&project, &settings.psadt.default_version)?;
+            let diags = adtwrap_app::validate(&settings, &project)?;
             for d in &diags {
                 println!("{d}");
             }
