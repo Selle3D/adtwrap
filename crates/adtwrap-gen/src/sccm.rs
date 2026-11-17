@@ -42,19 +42,33 @@ pub fn render(p: &Project, info: &SccmInfo<'_>) -> String {
     };
     let description = a.description.as_deref().unwrap_or_default();
     let d = &p.deployment;
-    // Configuration Manager knows 0 and 1707 as success, 3010 and 1641 as restarts; the
-    // cmdlets cannot add others, so the script names them for the console.
+    // Configuration Manager knows 0 and 1707 as success, 3010 as a soft and 1641 as a hard
+    // restart and 1618 as a fast retry; the cmdlets cannot add others, so the script names
+    // them for the console.
+    use adtwrap_types::ReturnCodeKind as K;
     let extra: Vec<String> = d
-        .success_exit_codes
-        .iter()
-        .filter(|c| ![0, 1707].contains(*c))
-        .map(|c| format!("{c} (success)"))
-        .chain(
-            d.reboot_exit_codes
-                .iter()
-                .filter(|c| ![3010, 1641].contains(*c))
-                .map(|c| format!("{c} (soft reboot)")),
-        )
+        .return_codes()
+        .into_iter()
+        .filter(|(code, kind)| {
+            !matches!(
+                (code, kind),
+                (0 | 1707, K::Success)
+                    | (3010, K::SoftReboot)
+                    | (1641, K::HardReboot)
+                    // The toolkit's own deferral code: the console has always been left to it.
+                    | (1618 | 1602, K::Retry)
+            )
+        })
+        .map(|(code, kind)| {
+            let what = match kind {
+                K::Success => "success",
+                K::SoftReboot => "soft reboot",
+                K::HardReboot => "hard reboot",
+                K::Retry => "fast retry",
+                K::Failed => "failure",
+            };
+            format!("{code} ({what})")
+        })
         .collect();
     let return_codes = if extra.is_empty() {
         String::new()
@@ -282,6 +296,14 @@ mod tests {
         assert!(s.contains(
             "Write-Warning 'Add these return codes to the deployment type in the console: 5 (success), 42 (soft reboot).'"
         ));
+        p.deployment.reboot_exit_codes.push(194);
+        p.deployment.hard_reboot_exit_codes.push(194);
+        p.deployment.failure_exit_codes = vec![1];
+        let s = render_for(&p);
+        assert!(
+            s.contains("42 (soft reboot), 194 (hard reboot), 1 (failure)."),
+            "{s}"
+        );
         p.deployment.deploy_mode = DeployMode::NonInteractive;
         assert!(render_for(&p).contains("-DeploymentType Install -DeployMode NonInteractive'"));
         if let Some(parsed) = crate::ps::parsed::parse(&render_for(&p)) {

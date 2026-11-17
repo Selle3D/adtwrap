@@ -34,16 +34,9 @@ The package installs for the machine and runs as SYSTEM.
 
 | Code | Meaning | Action |
 |---|---|---|
-{% for c in app_success %}
-| {{ c }} | Success | Success |
+{% for r in return_rows %}
+| {{ r.code }} | {{ r.meaning }} | {{ r.action }} |
 {% endfor %}
-{% for c in app_reboot %}
-| {{ c }} | Restart required | Success, restart |
-{% endfor %}
-| 1618 | Another installation is in progress, or the welcome prompt timed out (`UI.DefaultExitCode`) | Retry |
-| 1602 | The user deferred the installation (`UI.DeferExitCode`) | Retry later |
-| 60001 | Unhandled error in the deployment script; read the log | Fail |
-| 60008 | The toolkit could not load or open its session | Fail |
 
 Codes 60000–68999 are reserved by PSAppDeployToolkit for toolkit outcomes, not application failures.
 

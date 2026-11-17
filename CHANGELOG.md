@@ -13,6 +13,16 @@ All notable changes to adtwrap are listed here. The format follows
   app is published. A dependency is another package of the company, found in its newest
   version published to Intune, or an Intune app id. Detection can go to Intune as its own
   MSI, file and registry rules. The app is still assigned in the admin center.
+- Return codes by type: besides success and restart codes, a package names its hard restart
+  codes, retry codes (the install did not run) and failure codes (`hard_reboot_exit_codes`,
+  `retry_exit_codes`, `failure_exit_codes`). Intune gets each code with its type, Configuration
+  Manager's script names the ones its console needs, the deploy notes list them, and General
+  shows every code with its meaning. 1641 stays a hard and 3010 a soft restart, 1618 and 1602
+  retries, as before.
+- Snippets to add a folder to the machine PATH and remove it, turn off an app's own updater,
+  disable a scheduled task, and import a certificate for the machine and remove it.
+- Validation warns when a package installed as SYSTEM detects through HKCU or the user's
+  profile, which detection running as SYSTEM never finds.
 
 ## [0.5.0] - 2026-11-17
 

@@ -95,6 +95,24 @@ const DEPLOYMENT: &[Spec] = &[
         built_in: "1641, 3010",
     },
     Spec {
+        key: "deployment.hard_reboot_exit_codes",
+        label: "Hard restart codes",
+        kind: Kind::Ints,
+        built_in: "1641",
+    },
+    Spec {
+        key: "deployment.retry_exit_codes",
+        label: "Retry codes",
+        kind: Kind::Ints,
+        built_in: "1618, 1602",
+    },
+    Spec {
+        key: "deployment.failure_exit_codes",
+        label: "Failure codes",
+        kind: Kind::Ints,
+        built_in: "none",
+    },
+    Spec {
         key: "deployment.oobe_detection",
         label: "OOBE detection",
         kind: Kind::Choice(ON_OFF),

@@ -466,6 +466,7 @@ fn win32_app(
                         R::SoftReboot => "softReboot",
                         R::HardReboot => "hardReboot",
                         R::Retry => "retry",
+                        R::Failed => "failed",
                     }
                     .to_string(),
                 )
