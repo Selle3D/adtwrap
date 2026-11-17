@@ -8,6 +8,7 @@ use std::sync::OnceLock;
 use adtwrap_types::{Action, Catalog, CommandInfo, Diagnostic, ParamInfo, ParamValue};
 
 mod complete;
+pub mod extensions;
 
 pub use complete::{Completion, CompletionKind, complete};
 

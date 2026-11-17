@@ -79,6 +79,8 @@ fn main() {
             commands::template_pick_image,
             commands::template_script_get,
             commands::template_script_save,
+            commands::extensions_get,
+            commands::extensions_save,
             commands::config_keys,
             commands::recent_open,
             commands::recent_note,

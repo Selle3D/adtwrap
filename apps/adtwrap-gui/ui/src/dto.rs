@@ -258,18 +258,15 @@ pub struct TemplateView {
     pub version: String,
 }
 
-/// A template's own script with the mark it had when read (`template_script_get`).
-#[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct TemplateScript {
-    pub text: String,
+/// A company's or a template's extension module (`extensions_get`, `extensions_save`),
+/// as the function list reads it; the editor reads its text and mark itself.
+#[derive(Debug, Clone, Deserialize)]
+pub struct ExtensionsView {
     pub mark: String,
-}
-
-/// What saving a template's script gave (`template_script_save`).
-#[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct ScriptSaved {
-    pub problems: Vec<String>,
-    pub mark: String,
+    /// The functions in it, as steps offer them.
+    #[serde(default)]
+    pub functions: Vec<adtwrap_types::CommandInfo>,
+    pub path: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]

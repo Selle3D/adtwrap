@@ -21,6 +21,10 @@ pub struct CommandInfo {
     pub parameter_sets: Vec<ParameterSet>,
     #[serde(default)]
     pub parameters: Vec<ParamInfo>,
+    /// Where the command comes from when it is not the toolkit's own: `extensions` for a
+    /// function in the company's `PSAppDeployToolkit.Extensions` module.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -82,6 +82,10 @@ pub fn App() -> impl IntoView {
             c.company_error.set(None);
             c.company_field_errors.set(Vec::new());
             c.company_newer.set(false);
+            // Another company: its extension module's functions are the steps' now.
+            if name.is_some() {
+                c.load_catalog();
+            }
         }
         c.load_company(false);
     });
@@ -94,13 +98,7 @@ pub fn App() -> impl IntoView {
             && was != now
         {
             if was.1 != now.1 {
-                leptos::task::spawn_local(async move {
-                    if let Ok(cat) =
-                        api::call::<adtwrap_types::Catalog>("catalog", api::None {}).await
-                    {
-                        c.catalog.set(Some(std::sync::Arc::new(cat)));
-                    }
-                });
+                c.load_catalog();
             }
             if c.project_dir().is_some() {
                 c.load_release(false);

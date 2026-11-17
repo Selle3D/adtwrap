@@ -12,10 +12,10 @@ use serde_json::{Value, json};
 
 use crate::api;
 use crate::config_table::{config_table, with_key};
-use crate::dto::{CompanyView, ScriptSaved, Snippets, TemplateScript, TemplateView};
-use crate::editor::CodeEditor;
+use crate::docfile::{self, DocFile, changed_elsewhere, conflict_line};
+use crate::dto::{CompanyView, ExtensionsView, Snippets, TemplateView};
 use crate::settings::{Kind, ON_OFF, Spec, parsed, shown};
-use crate::state::{Ctx, View, ctx};
+use crate::state::{Ctx, Refresh, View, ctx};
 
 /// What a package without a template of its own gets: nothing beyond the toolkit.
 const BUILTIN: &str = "builtin";
@@ -279,21 +279,6 @@ struct Tp {
     conflict: RwSignal<bool>,
 }
 
-/// What a save refused for a colleague's save since says (the backend's words).
-fn changed_elsewhere(e: &str) -> bool {
-    e.contains("was changed by someone else")
-}
-
-/// The line in an editor whose save was refused, with Reload.
-fn conflict_line(reload: impl Fn() + 'static) -> impl IntoView {
-    view! {
-        <p class="err-text conflict-line" role="alert">
-            <span>"Changed by someone else. Reload to see their version; your unsaved change here is not saved."</span>
-            <button class="btn small" type="button" on:click=move |_| reload()>"Reload"</button>
-        </p>
-    }
-}
-
 impl Tp {
     fn company_name(&self) -> Option<String> {
         self.company
@@ -482,6 +467,7 @@ pub fn tab(
             }}</section>
         }>
             {crate::settings::read_only_note(company)}
+            {company_functions(c, company)}
             <p class="hint gap-below-12">"A template is a company standard for packages: PSADT settings, config.psd1 values, standard steps and branding. A package takes its settings when the template is chosen in General, and keeps them; changing a template later leaves existing packages alone. Templates live in "<span class="mono">".adtwrap\\templates"</span>", one folder each. Testing is not part of a template."</p>
             <Show when=move || legacy() && writable()>
                 <section class="group callout">
@@ -709,6 +695,7 @@ fn editor(tp: Tp, name: String) -> impl IntoView {
             <ul class="mono files-list">{move || files().into_iter().map(|f| view! { <li>{f}</li> }).collect_view()}</ul>
             <Show when=move || files().is_empty()><p class="note">"No files: the toolkit's own are used."</p></Show>
             {script(tp)}
+            {template_functions(tp)}
         </section>
     }
 }
@@ -1038,169 +1025,203 @@ fn branding(tp: Tp, company_name: impl IntoView) -> impl IntoView {
 /// The template's own `Invoke-AppDeployToolkit.ps1`, in the editor.
 fn script(tp: Tp) -> impl IntoView {
     let c = tp.c;
-    let text = RwSignal::new(None::<String>);
-    let problems = RwSignal::new(Vec::<String>::new());
-    // The mark of the script as read or last saved here; a save names it. In the window's
-    // state, as a save on Ctrl+S or on closing the window (`Ctx::flush`) moves it on too.
-    let mark = c.template_mark;
-    // A save was refused: someone else saved the script since it was read here.
-    let conflict = c.template_conflict;
-    conflict.set(false);
-    // A save is on its way; the next one waits for it, so it names the newest mark.
-    let saving = c.template_saving;
-    // "saved", "saving…" or "not saved", as for NOTES.md.
-    let state = RwSignal::new("saved");
-    let has = move || tp.open.with(|o| o.as_ref().is_some_and(|o| o.has_script));
-    let get = move |create: bool| {
-        let (Some(company), name) = (tp.company_name(), name_of(tp)) else {
-            return;
-        };
+    let Some(company) = tp.company_name() else {
+        return ().into_any();
+    };
+    let has = Signal::derive(move || tp.open.with(|o| o.as_ref().is_some_and(|o| o.has_script)));
+    let file = DocFile::Script {
+        company,
+        template: name_of(tp),
+    };
+    let spec = docfile::Spec {
+        title: "Script skeleton",
+        note: "adtwrap writes each package's steps into the three deployment functions and the $adtSession block of this script. Everything else in it, such as a company header or extra functions, is kept as written.",
+        create: "Customise the script…",
+        edit: "Edit the script",
+        remove: "Use the toolkit's…",
+        remove_title: "Use the toolkit's script",
+        remove_text: "The template's own Invoke-AppDeployToolkit.ps1 is deleted; packages of the template get the toolkit's again at their next build.",
+        remove_ok: "Delete the script",
+    };
+    // Created or removed: the template's file list and its script flag change.
+    let after = move |_| tp.load(name_of(tp));
+    docfile::editor(
+        c,
+        file,
+        spec,
+        has,
+        writable(tp.company),
+        Signal::stored(None),
+        (),
+        after,
+    )
+    .into_any()
+}
+
+/// Whether this packager may change the company's files; true until the company is read.
+fn writable(company: RwSignal<Option<CompanyView>>) -> Signal<bool> {
+    Signal::derive(move || company.with(|v| v.as_ref().is_none_or(|v| v.writable)))
+}
+
+/// A template's own extension module, below its script: laid over the company's for the
+/// packages of the template.
+fn template_functions(tp: Tp) -> impl IntoView {
+    let Some(company) = tp.company_name() else {
+        return ().into_any();
+    };
+    functions(
+        tp.c,
+        company,
+        Some(name_of(tp)),
+        writable(tp.company),
+        docfile::Spec {
+            title: "Functions for this template",
+            note: "Laid over the company's functions for packages that use this template; leave it out to use the company's.",
+            create: "Start from the toolkit's example…",
+            edit: "Edit",
+            remove: "Remove…",
+            remove_title: "Remove the template's functions",
+            remove_text: "The template's own PSAppDeployToolkit.Extensions.psm1 is deleted. Packages of the template get the company's functions again at their next build (or the toolkit's example when the company has none); steps that call a function only this file had are then reported as unknown commands.",
+            remove_ok: "Remove",
+        },
+    )
+    .into_any()
+}
+
+/// The company's own extension module, above the templates: the functions every package of
+/// the company gets as steps.
+fn company_functions(c: Ctx, company: RwSignal<Option<CompanyView>>) -> impl IntoView {
+    let name = Memo::new(move |_| company.with(|v| v.as_ref().map(|v| v.name.clone())));
+    let writable = writable(company);
+    move || {
+        name.get().map(|n| {
+            view! {
+                <section class="group">
+                    <h3>"Company functions"</h3>
+                    {functions(c, n, None, writable, docfile::Spec {
+                            title: "PSAppDeployToolkit.Extensions",
+                            note: "Functions every package of this company gets: each build lays this module over the toolkit's, and each function can be used as a step.",
+                            create: "Start from the toolkit's example…",
+                            edit: "Edit",
+                            remove: "Remove…",
+                            remove_title: "Remove the company functions",
+                            remove_text: "The company's PSAppDeployToolkit.Extensions.psm1 is deleted. Packages get the toolkit's example module again at their next build, unless their template has its own; steps that call one of the company's functions are then reported as unknown commands.",
+                            remove_ok: "Remove",
+                        })}
+                </section>
+            }
+        })
+    }
+}
+
+/// An extension module: the functions found in it, where it is, and its editor. A change
+/// reads the steps' catalog and the preview again, so a new function is a step at once.
+fn functions(
+    c: Ctx,
+    company: String,
+    template: Option<String>,
+    writable: Signal<bool>,
+    spec: docfile::Spec,
+) -> impl IntoView {
+    let module = RwSignal::new(None::<ExtensionsView>);
+    // For a template: whether the company has a module of its own, which the template's
+    // packages get without one.
+    let company_has = RwSignal::new(false);
+    let file = DocFile::Extensions {
+        company: company.clone(),
+        template: template.clone(),
+    };
+    let (co, tpl) = (StoredValue::new(company), StoredValue::new(template));
+    let peek = move || {
         spawn_local(async move {
-            match api::call::<Option<TemplateScript>>(
-                "template_script_get",
-                json!({ "company": company, "name": name, "create": create }),
+            let (Some(company), Some(template)) = (co.try_get_value(), tpl.try_get_value()) else {
+                return;
+            };
+            if let Ok(m) = api::call::<Option<ExtensionsView>>(
+                "extensions_get",
+                json!({ "company": company, "template": template, "create": false }),
             )
             .await
             {
-                Ok(s) => {
-                    mark.try_set_value(s.as_ref().map(|s| s.mark.clone()));
-                    conflict.try_set(false);
-                    state.try_set("saved");
-                    text.try_set(s.map(|s| s.text));
-                    if create {
-                        tp.load(name);
-                    }
-                }
-                // It stays until it is closed: the usual reason is that the toolkit has not
-                // been fetched yet, and a note gone in three seconds reads as nothing happening.
-                Err(e) => c.fail(e),
+                module.try_set(m);
+            }
+            if template.is_some()
+                && let Ok(m) = api::call::<Option<ExtensionsView>>(
+                    "extensions_get",
+                    json!({ "company": company, "template": None::<String>, "create": false }),
+                )
+                .await
+            {
+                company_has.try_set(m.is_some());
             }
         });
     };
-    // Writes `t` as the script of template `name`; the editor may be gone by the answer.
-    let write = move |company: String, name: String, t: String| {
-        spawn_local(async move {
-            while saving.try_get_value() == Some(true) {
-                crate::state::pause(25).await;
+    // Read now, and again when the window comes back: a colleague may have changed it.
+    Effect::new(move |_| {
+        c.refreshed.track();
+        peek();
+    });
+    let after = move |v: Option<Value>| {
+        let m = v.and_then(|v| serde_json::from_value::<ExtensionsView>(v).ok());
+        let changed = module
+            .with_untracked(|old| old.as_ref().map(|o| &o.mark) != m.as_ref().map(|m| &m.mark));
+        module.set(m);
+        if changed {
+            c.load_catalog();
+            spawn_local(async move { c.refresh_preview(Refresh::External).await });
+        }
+    };
+    let exists = Signal::derive(move || module.with(Option::is_some));
+    let for_template = tpl.with_value(Option::is_some);
+    let list = move || {
+        module.with(|m| match m {
+            None if for_template => {
+                view! { <p class="note">"None of its own."</p> }.into_any()
             }
-            if conflict.try_get_untracked() == Some(true) {
-                return;
+            None => view! { <p class="note">"None yet: packages get the toolkit's example module, which has no functions of its own."</p> }.into_any(),
+            Some(m) if m.functions.is_empty() => {
+                view! { <p class="note">"No functions in it yet."</p> }.into_any()
             }
-            saving.try_set_value(true);
-            let read_as = mark.try_get_value().flatten();
-            let r = api::call::<ScriptSaved>(
-                "template_script_save",
-                json!({ "company": company, "name": name, "text": t, "read_as": read_as }),
-            )
-            .await;
-            saving.try_set_value(false);
-            match r {
-                Ok(s) => {
-                    mark.try_set_value(Some(s.mark));
-                    problems.try_set(s.problems);
-                    state.try_set("saved");
-                }
-                Err(e) if changed_elsewhere(&e) => {
-                    conflict.try_set(true);
-                    state.try_set("not saved");
-                }
-                Err(e) => {
-                    state.try_set("not saved");
+            Some(m) => view! {
+                <ul class="fn-list">{m.functions.iter().map(|f| view! {
+                    <li><span class="mono">{f.name.clone()}</span>
+                        {f.synopsis.clone().map(|s| view! { <small>{s}</small> })}</li>
+                }).collect_view()}</ul>
+            }
+            .into_any(),
+        })
+    };
+    // Which module a package of the template gets.
+    let gets = move || {
+        for_template.then(|| {
+            let text = match (module.with(Option::is_some), company_has.get()) {
+                (true, _) => "Packages of this template get these functions.",
+                (false, true) => "Packages of this template get the company's functions.",
+                (false, false) => "Packages of this template get the toolkit's example module: neither the template nor the company has functions.",
+            };
+            view! { <p class="hint">{text}</p> }
+        })
+    };
+    let path = move || module.with(|m| m.as_ref().map(|m| m.path.clone()));
+    let show = move |_| {
+        if let Some(p) = path() {
+            spawn_local(async move {
+                if let Err(e) = api::run("show_in_explorer", json!({ "path": p })).await {
                     c.fail(e);
                 }
-            }
-        });
-    };
-    let save = move |t: String| {
-        let (Some(company), name) = (tp.company_name(), name_of(tp)) else {
-            return;
-        };
-        write(company, name, t);
-    };
-    // Saved a moment after typing stops. The text waits here with the template it belongs
-    // to, so leaving the tab or Settings within that moment still saves it.
-    // In the window's state, so closing the window saves it too (`Ctx::flush`).
-    let pending = c.template_pending;
-    let typed = RwSignal::new(0u32);
-    let on_change = move |t: String| {
-        // After a refused save nothing more is saved: the text stays on screen until Reload.
-        if conflict.get_untracked() {
-            pending.set_value(None);
-            state.set("not saved");
-            return;
+            });
         }
-        let (Some(company), name) = (tp.company_name(), name_of(tp)) else {
-            return;
-        };
-        pending.set_value(Some((company, name, t)));
-        state.set("saving…");
-        let n = typed.get_untracked() + 1;
-        typed.set(n);
-        set_timeout(
-            move || {
-                if typed.try_get_untracked() != Some(n) {
-                    return;
-                }
-                match pending.try_update_value(Option::take) {
-                    Some(Some((company, name, t))) => write(company, name, t),
-                    // Saved meanwhile with the rest (Ctrl+S); a failure was said there.
-                    _ => {
-                        if conflict.try_get_untracked() != Some(true) {
-                            state.try_set("saved");
-                        }
-                    }
-                }
-            },
-            std::time::Duration::from_millis(800),
-        );
     };
-    on_cleanup(move || {
-        if let Some(Some((company, name, t))) = pending.try_update_value(Option::take) {
-            write(company, name, t);
-        }
-        // The refused text goes with the editor; Ctrl+S no longer has it to report.
-        conflict.try_set(false);
-    });
-    let remove = move |_| {
-        c.confirm_final(
-            "Use the toolkit's script",
-            "The template's own Invoke-AppDeployToolkit.ps1 is deleted; packages of the template get the toolkit's again at their next build.",
-            "Delete the script",
-            move || {
-                // Text still waiting would bring the script back.
-                pending.set_value(None);
-                save(String::new());
-                text.set(None);
-                tp.load(name_of(tp));
-            },
-        );
+    let seen = Signal::derive(move || module.with(|m| m.as_ref().map(|m| m.mark.clone())));
+    let info = view! {
+        {gets}
+        {list}
+        {move || path().map(|p| view! {
+            <p class="hint inline-row fn-path"><span class="mono grow">{p}</span>
+                <button class="btn small" type="button" on:click=show>"Show in Explorer"</button></p>
+        })}
     };
-    view! {
-        <h4 class="script-head">"Script skeleton"
-            <span class="save-state" hidden=move || text.with(Option::is_none)>
-                // A refused save (here or on Ctrl+S) leaves the text unsaved whatever was said.
-                {move || if conflict.get() { "not saved" } else { state.get() }}</span></h4>
-        <p class="note gap-below">"adtwrap writes each package's steps into the three deployment functions and the $adtSession block of this script. Everything else in it, such as a company header or extra functions, is kept as written."</p>
-        {move || conflict.get().then(|| conflict_line(move || get(false)))}
-        {move || match (has(), text.get()) {
-            (false, _) => view! {
-                <button class="btn small" type="button" on:click=move |_| get(true)>"Customise the script…"</button>
-            }.into_any(),
-            (true, None) => view! {
-                <button class="btn small" type="button" on:click=move |_| get(false)>"Edit the script"</button>
-                " "
-                <button class="btn small ghost" type="button" on:click=remove>"Use the toolkit's…"</button>
-            }.into_any(),
-            (true, Some(t)) => view! {
-                <CodeEditor value=Signal::stored(t) read_only=Signal::stored(false) on_change=on_change height="420px" />
-                {move || problems.get().into_iter().map(|p| view! { <p class="warn-text">{p}</p> }).collect_view()}
-                <div class="row-actions">
-                    <button class="btn small" type="button" on:click=move |_| text.set(None)>"Close the editor"</button>
-                    <button class="btn small ghost" type="button" on:click=remove>"Use the toolkit's…"</button>
-                </div>
-            }.into_any(),
-        }}
-    }
+    docfile::editor(c, file, spec, exists, writable, seen, info, after)
 }
 
 // ------------------------------------------------------------------------------ General

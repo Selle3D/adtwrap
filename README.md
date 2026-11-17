@@ -324,8 +324,20 @@ A template is a folder, `.adtwrap\templates\<name>`, so it travels with the comp
 ├── template.toml                  the settings (not copied into a release)
 ├── branding\                      logos and banner the build writes into Assets
 ├── Invoke-AppDeployToolkit.ps1    optional: the script skeleton
+├── PSAppDeployToolkit.Extensions\ optional: the template's own functions
 └── Strings\, Assets\, ...          optional: laid over Release\PSADT
 ```
+
+**The company's own functions.** Functions a company adds to the toolkit go in its own
+`PSAppDeployToolkit.Extensions.psm1`, kept in the company folder:
+`.adtwrap\extensions\PSAppDeployToolkit.Extensions.psm1` (Settings → Templates → Company
+functions), or in a template's `PSAppDeployToolkit.Extensions\` folder for the packages that use
+that template, which then replaces the company's. Every build lays it over the toolkit's own
+example module, so a function one packager adds is in every package built after, whoever builds
+it. The functions are read from the file (never run) and become steps like the toolkit's: a
+field for each parameter, choices from `ValidateSet`, help from the comment-based help, the
+same checks and completion in the editors. Never change the module in the toolkit cache: it is
+checked against the toolkit as it was verified, and a build refuses a changed cache.
 
 A folder without `template.toml` is still a template: files only, as before. A `company.toml`
 with package defaults, `config.psd1` defaults, CompanyName, branding or an Active Setup prefix
@@ -412,6 +424,10 @@ leaves open is each packager's own choice.
 - The window brings itself up to date when it gets focus (the package tree, who has a package
   open, templates and company settings), and "Rescan" reads every package again when the
   folders were changed outside adtwrap.
+
+**The company's own toolkit functions** live in the company folder
+(`.adtwrap\extensions\PSAppDeployToolkit.Extensions.psm1`), not in anyone's toolkit cache, so
+they reach every packager's builds; see Templates above.
 
 **Keep to yourself:** the PSAppDeployToolkit cache (Settings → Toolkit) and the Windows
 Sandbox folder are each packager's own. A cache on a share lets one packager's fetch break

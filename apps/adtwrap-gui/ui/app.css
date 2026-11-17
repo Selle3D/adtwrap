@@ -143,6 +143,12 @@ fieldset.lock { display: contents; border: 0; margin: 0; padding: 0; min-width: 
 .field > label .badge { margin-left: 4px; }
 .script-head { margin: 16px 0 6px; display: flex; gap: 8px; align-items: baseline; }
 .script-head .save-state { font-weight: 400; }
+/* The functions of an extension module: name and synopsis, one per line. */
+.fn-list { list-style: none; margin: 0 0 8px; padding: 0; display: grid; gap: 4px; font-size: 13px; }
+.fn-list li { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
+.fn-list small { color: var(--muted); font-size: 12px; }
+.fn-path { align-items: center; margin: 4px 0 8px; }
+.fn-path .mono { min-width: 0; overflow-wrap: anywhere; }
 
 /* Spacing used across the steps and dialogs. They win over a component's own margin, as
    the inline styles they replace did. */

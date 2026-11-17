@@ -111,7 +111,8 @@ pub fn build(
         .psadt_version
         .clone()
         .unwrap_or_else(|| settings.psadt.default_version.clone());
-    let catalog = adtwrap_catalog::get_or_latest(&version);
+    // The toolkit's commands and the company's own functions, as the build will have them.
+    let catalog = &crate::catalog_for(settings, company, Some(project));
     let mut diags =
         adtwrap_core::validate::validate(project, catalog, &pd.root, &pd.package_files());
     let errors: Vec<Diagnostic> = diags.iter().filter(|d| d.is_error()).cloned().collect();
@@ -144,7 +145,12 @@ pub fn build(
     }
     copy_toolkit(&toolkit, &release)?;
 
-    // 3. The company template, overlaid.
+    // 3. The company's extension module, then its template, laid over the toolkit; a
+    // template's own extension module wins over the company's.
+    if company.extensions_dir().is_dir() {
+        overlay_company_extensions(&company.extensions_dir(), &release)?;
+        log("company extensions laid over the toolkit's");
+    }
     let template_name = project
         .template
         .clone()
@@ -542,6 +548,24 @@ pub(crate) fn is_verified_toolkit_file(rel: &Path) -> bool {
     } else {
         first.eq_ignore_ascii_case("Invoke-AppDeployToolkit.exe")
     }
+}
+
+/// Copies the company's `.adtwrap\extensions` into the toolkit's extension folder in
+/// `release`. Only files that are really there are taken, as from a template.
+fn overlay_company_extensions(dir: &Path, release: &Path) -> Result<()> {
+    let to = release.join(adtwrap_workspace::extensions::DIR);
+    for entry in walkdir::WalkDir::new(dir) {
+        let entry = entry.map_err(|e| Error::Other(e.to_string()))?;
+        refuse_link(&entry)?;
+        let rel = entry.path().strip_prefix(dir).expect("under the walk root");
+        let dest = to.join(rel);
+        if entry.file_type().is_dir() {
+            std::fs::create_dir_all(&dest).map_err(io(&dest))?;
+        } else if !is_bookkeeping(rel) {
+            std::fs::copy(entry.path(), &dest).map_err(io(entry.path()))?;
+        }
+    }
+    Ok(())
 }
 
 /// Copies a company template over the toolkit in `release`. Files of the verified toolkit
@@ -1052,6 +1076,46 @@ mod tests {
         let e = copy_tree(&support, &tmp.path().join("Release")).unwrap_err();
         assert!(e.to_string().contains("is a link"), "{e}");
         assert!(!tmp.path().join(r"Release\linked\secret.txt").exists());
+    }
+
+    /// The company's extension module goes into every release, and a template's own is laid
+    /// over it after.
+    #[test]
+    fn the_company_extensions_go_in_and_a_template_wins_over_them() {
+        let (tmp, toolkit, release, template) = setup();
+        let ext = |rel: &str| release.join(adtwrap_workspace::extensions::DIR).join(rel);
+        write(
+            &ext("PSAppDeployToolkit.Extensions.psm1"),
+            "toolkit example",
+        );
+        write(
+            &ext("PSAppDeployToolkit.Extensions.psd1"),
+            "toolkit manifest",
+        );
+        let company = tmp.path().join("company-extensions");
+        write(
+            &company.join("PSAppDeployToolkit.Extensions.psm1"),
+            "company",
+        );
+        write(&company.join(r"Private\Helpers.ps1"), "helpers");
+
+        overlay_company_extensions(&company, &release).unwrap();
+        let read = |rel: &str| std::fs::read_to_string(ext(rel)).unwrap();
+        assert_eq!(read("PSAppDeployToolkit.Extensions.psm1"), "company");
+        assert_eq!(read(r"Private\Helpers.ps1"), "helpers");
+        // What the company does not carry stays the toolkit's.
+        assert_eq!(
+            read("PSAppDeployToolkit.Extensions.psd1"),
+            "toolkit manifest"
+        );
+
+        write(
+            &template.join(r"PSAppDeployToolkit.Extensions\PSAppDeployToolkit.Extensions.psm1"),
+            "template",
+        );
+        overlay_template("contoso", &template, &toolkit, &release).unwrap();
+        assert_eq!(read("PSAppDeployToolkit.Extensions.psm1"), "template");
+        assert_eq!(read(r"Private\Helpers.ps1"), "helpers");
     }
 
     #[test]
