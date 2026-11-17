@@ -731,6 +731,26 @@ fn apply_findings(project: &mut Project, entries: &[UninstallEntry], when: &str)
             .params
             .insert("Name".into(), ParamValue::String(name));
     }
+
+    // The installer registers a quiet uninstall of its own: Uninstall-ADTApplication runs it
+    // as it is, and an ArgumentList (the framework's guess) would replace its arguments.
+    if let Some(quiet) = entry
+        .quiet_uninstall_string
+        .as_deref()
+        .filter(|q| !q.trim().is_empty())
+    {
+        for action in project
+            .uninstall
+            .iter_mut()
+            .filter(|a| a.command.as_deref() == Some("Uninstall-ADTApplication"))
+        {
+            if action.params.shift_remove("ArgumentList").is_some() {
+                notes.push(format!(
+                    "The uninstall runs the installer's own quiet uninstall ({quiet}) instead of guessed switches"
+                ));
+            }
+        }
+    }
     notes
 }
 
@@ -1234,6 +1254,33 @@ mod tests {
         let again = p.clone();
         apply_findings(&mut p, &entries, "later");
         assert_eq!(p, again);
+    }
+
+    /// An installer that registers a quiet uninstall gets it run as it is.
+    #[test]
+    fn a_registered_quiet_uninstall_wins_over_guessed_switches() {
+        let with_switches = || {
+            let mut p = exe_project("WinSCP");
+            p.uninstall[0]
+                .params
+                .insert("ArgumentList".into(), ParamValue::String("/S".into()));
+            p
+        };
+        let mut e = entry("winscp3_is1", "WinSCP 6.5.6", "6.5.6");
+        e.quiet_uninstall_string = Some(r#""C:\Program Files\WinSCP\unins000.exe" /SILENT"#.into());
+        let mut p = with_switches();
+        let notes = apply_findings(&mut p, std::slice::from_ref(&e), "now");
+        assert!(!p.uninstall[0].params.contains_key("ArgumentList"));
+        assert!(
+            notes.iter().any(|n| n.contains("own quiet uninstall")),
+            "{notes:?}"
+        );
+
+        // Without one, the switches stay.
+        e.quiet_uninstall_string = None;
+        let mut q = with_switches();
+        apply_findings(&mut q, &[e], "now");
+        assert!(q.uninstall[0].params.contains_key("ArgumentList"));
     }
 
     #[test]
