@@ -846,6 +846,13 @@ mod tests {
             upgrade_code: Some("{Y}".into()),
             product_version: Some("24.09".into()),
             signer: None,
+            shortcuts: vec![adtwrap_types::SourceShortcut {
+                name: "7-Zip File Manager".into(),
+                location: "Start menu\\7-Zip".into(),
+                target: "7zFM.exe".into(),
+                advertised: true,
+            }],
+            properties: Default::default(),
         });
         let r = packaging_report(&p, &info(false, false, false)).unwrap();
         assert!(
@@ -854,6 +861,10 @@ mod tests {
         );
         assert!(
             r.contains("| ProductVersion | 24.09 |\n| Signer | not signed |\n"),
+            "{r}"
+        );
+        assert!(
+            r.contains("| 7-Zip File Manager | Start menu\\7-Zip | `7zFM.exe` | yes |\n"),
             "{r}"
         );
         assert_table_rows_on_own_lines(&r);

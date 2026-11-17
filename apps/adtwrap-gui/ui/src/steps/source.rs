@@ -93,6 +93,50 @@ pub fn view() -> impl IntoView {
             })
         })
     };
+    // The shortcuts the MSI creates, read from its Shortcut table on import.
+    let shortcuts = move || {
+        let list = c.project.with(|p| {
+            p.as_ref()
+                .and_then(|p| p.source.as_ref())
+                .map(|s| s.shortcuts.clone())
+                .unwrap_or_default()
+        });
+        if list.is_empty() {
+            return None;
+        }
+        let advertised = list.iter().filter(|s| s.advertised).count();
+        let desktop = list.iter().any(|s| s.location == "Desktop");
+        let rows = list
+            .into_iter()
+            .map(|s| {
+                view! {
+                    <tr>
+                        <td>{s.name}</td>
+                        <td class="mono">{s.location}</td>
+                        <td class="mono">{s.target}</td>
+                        <td>{if s.advertised { "Yes" } else { "No" }}</td>
+                    </tr>
+                }
+            })
+            .collect_view();
+        Some(view! {
+            <section class="group">
+                <h3>"Shortcuts"</h3>
+                <p class="note">"The shortcuts the MSI creates."</p>
+                <div class="tablewrap"><table class="list">
+                    <thead><tr><th>"Name"</th><th>"Location"</th><th>"Starts"</th><th>"Advertised"</th></tr></thead>
+                    <tbody>{rows}</tbody>
+                </table></div>
+                {(advertised > 0).then(|| view! {
+                    <p class="note">"Advertised shortcuts check the MSI's feature when started and can start a Windows Installer repair as the user. "
+                        <code>"DISABLEADVTSHORTCUTS=1"</code>" in the install's AdditionalArgumentList makes them ordinary shortcuts."</p>
+                })}
+                {desktop.then(|| view! {
+                    <p class="note">"The MSI puts a shortcut on the public desktop. The snippet \"Remove a public desktop shortcut\" removes it after the install."</p>
+                })}
+            </section>
+        })
+    };
     view! {
         {head("Source", "The installer and everything else the package carries. Files land in the package's Files folder, SupportFiles next to it.")}
         {diagnostics(Step::Source)}
@@ -110,5 +154,6 @@ pub fn view() -> impl IntoView {
             <h3>"Installer"</h3>
             {move || source().unwrap_or_else(|| view! { <p class="note">"No installer has been read into this package."</p> }.into_any())}
         </section>
+        {shortcuts}
     }
 }

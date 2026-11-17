@@ -28,6 +28,24 @@ fn seven_zip_msi() {
         info.executables
     );
     assert_eq!(info.sha256.len(), 64);
+    // Two ordinary Start menu shortcuts, none advertised.
+    let names: Vec<_> = info
+        .shortcuts
+        .iter()
+        .map(|s| (s.name.as_str(), s.target.as_str(), s.advertised))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            ("7-Zip File Manager", "7zFM.exe", false),
+            ("7-Zip Help", "7-zip.chm", false)
+        ]
+    );
+    assert!(
+        info.shortcuts
+            .iter()
+            .all(|s| s.location.starts_with("Start menu"))
+    );
     // No Icon table: the icon comes from 7zFM.exe in the embedded cabinet.
     assert_eq!(info.icon_source.as_deref(), Some("7zFM.exe in the MSI"));
     let png = info.icon_png.as_deref().unwrap();
@@ -108,4 +126,23 @@ fn extra_installers_from_environment() {
         );
         assert!(!p.project.install.is_empty());
     }
+}
+
+/// Transforms made from the 7-Zip MSI with Windows Installer's GenerateTransform: one
+/// gives the product a new ProductCode, one only changes ARPHELPLINK.
+#[test]
+fn seven_zip_transforms() {
+    let code = "{23170F69-40C1-2702-2409-000001000000}";
+    let t = adtwrap_inspect::read_transform(&testdata("7z-newcode.mst")).unwrap();
+    assert_eq!(t.from_product_code, code);
+    assert_eq!(t.to_product_code, "{AAAAAAAA-40C1-2702-2409-000001000000}");
+    assert_eq!(t.from_version, "24.09.00.0");
+    assert!(t.changes_product_code());
+    assert!(t.upgrade_code.is_some());
+
+    let t = adtwrap_inspect::read_transform(&testdata("7z-props.mst")).unwrap();
+    assert_eq!(t.to_product_code, code);
+    assert!(!t.changes_product_code());
+
+    assert!(adtwrap_inspect::read_transform(&testdata("7z2409-x64.msi")).is_err());
 }

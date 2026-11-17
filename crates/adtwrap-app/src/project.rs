@@ -161,7 +161,7 @@ pub fn preview(
     let files = ProjectDir::open(project_dir)
         .map(|pd| pd.package_files())
         .unwrap_or_default();
-    let mut diagnostics = adtwrap_core::validate::validate(project, catalog, project_dir, &files);
+    let mut diagnostics = crate::msi_checks::validate_all(project, catalog, project_dir, &files);
     let template = project
         .template
         .clone()

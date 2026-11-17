@@ -248,6 +248,8 @@ mod tests {
             upgrade_code: None,
             product_version: None,
             signer: None,
+            shortcuts: Vec::new(),
+            properties: Default::default(),
         });
         let pd = p.create(project, "").unwrap();
         std::fs::create_dir_all(pd.files_dir()).unwrap();

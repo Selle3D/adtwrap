@@ -50,6 +50,17 @@ pub fn read(path: &Path, info: &mut InstallerInfo) -> Result<(), String> {
         info.executables = exes;
     }
 
+    info.properties = public_properties(&props);
+    if !matches!(get("ALLUSERS").as_deref(), Some("1" | "2")) {
+        info.notes.push(
+            "The MSI does not set ALLUSERS to 1 or 2, so it installs for the user who runs \
+             it: in the system context that is SYSTEM. ALLUSERS=1 installs it for all users."
+                .into(),
+        );
+    }
+    info.shortcuts = shortcuts(&mut pkg, get("DISABLEADVTSHORTCUTS").is_some());
+    shortcut_notes(info);
+
     // The ARP icon names a row in the Icon table; its binary lives in stream `Icon.<name>`.
     let icon_name = get("ARPPRODUCTICON").or_else(|| first_icon(&mut pkg));
     if let Some(name) = icon_name {
@@ -184,6 +195,193 @@ fn program_icon<F: std::io::Read + std::io::Seek>(
     None
 }
 
+/// Directory keys of the standard folders a shortcut is put in, and how they are shown.
+const KNOWN_FOLDERS: &[(&str, &str)] = &[
+    ("DesktopFolder", "Desktop"),
+    ("ProgramMenuFolder", "Start menu"),
+    ("StartMenuFolder", "Start menu (top level)"),
+    ("StartupFolder", "Startup"),
+    ("SendToFolder", "Send to"),
+    ("ProgramFilesFolder", "Program Files (x86)"),
+    ("ProgramFiles64Folder", "Program Files"),
+    ("CommonFilesFolder", "Common Files (x86)"),
+    ("CommonFiles64Folder", "Common Files"),
+    ("AppDataFolder", "AppData"),
+    ("LocalAppDataFolder", "LocalAppData"),
+    ("CommonAppDataFolder", "ProgramData"),
+    ("WindowsFolder", "Windows"),
+    ("SystemFolder", "System32"),
+];
+
+/// The shortcuts in the Shortcut table. A target without `[` names a feature: the shortcut
+/// is advertised, unless `DISABLEADVTSHORTCUTS` is set in the MSI itself.
+fn shortcuts<F: std::io::Read + std::io::Seek>(
+    pkg: &mut Package<F>,
+    advertising_disabled: bool,
+) -> Vec<adtwrap_types::SourceShortcut> {
+    if !pkg.has_table("Shortcut") {
+        return Vec::new();
+    }
+    let Ok(rows) = pkg.select_rows(Select::table("Shortcut").columns(&[
+        "Directory_",
+        "Name",
+        "Component_",
+        "Target",
+    ])) else {
+        return Vec::new();
+    };
+    let rows: Vec<[String; 4]> = rows
+        .map(|r| std::array::from_fn(|i| r[i].as_str().unwrap_or_default().to_string()))
+        .collect();
+    let dirs = table_map(
+        pkg,
+        "Directory",
+        &["Directory", "Directory_Parent", "DefaultDir"],
+    );
+    let files = table_map(pkg, "File", &["File", "FileName"]);
+    let components = table_map(pkg, "Component", &["Component", "KeyPath"]);
+    let file_name = |key: &str| files.get(key).map(|f| long_name(&f[0]));
+
+    let mut out: Vec<adtwrap_types::SourceShortcut> = rows
+        .into_iter()
+        .map(|[dir, name, component, target]| {
+            let feature = !target.contains('[');
+            let target = if feature {
+                components
+                    .get(&component)
+                    .and_then(|c| file_name(&c[0]))
+                    .unwrap_or_else(|| format!("feature {target}"))
+            } else {
+                resolve_file_refs(&target, &file_name)
+            };
+            adtwrap_types::SourceShortcut {
+                name: long_name(&name),
+                location: location(&dir, &dirs),
+                target,
+                advertised: feature && !advertising_disabled,
+            }
+        })
+        .collect();
+    out.sort_by(|a, b| (&a.location, &a.name).cmp(&(&b.location, &b.name)));
+    out
+}
+
+/// A table's rows keyed by their first column, the other columns as values.
+fn table_map<F: std::io::Read + std::io::Seek>(
+    pkg: &mut Package<F>,
+    table: &str,
+    columns: &[&str],
+) -> HashMap<String, Vec<String>> {
+    if !pkg.has_table(table) {
+        return HashMap::new();
+    }
+    pkg.select_rows(Select::table(table).columns(columns))
+        .map(|rows| {
+            rows.filter_map(|r| {
+                let key = r[0].as_str()?.to_string();
+                let rest = (1..columns.len())
+                    .map(|i| r[i].as_str().unwrap_or_default().to_string())
+                    .collect();
+                Some((key, rest))
+            })
+            .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// `[#7zFM.exe]` and `[!key]` name a file by its File key; show the file's name instead.
+fn resolve_file_refs(target: &str, file_name: &dyn Fn(&str) -> Option<String>) -> String {
+    let mut out = String::new();
+    let mut rest = target;
+    while let Some(start) = rest.find("[#").or_else(|| rest.find("[!")) {
+        let Some(end) = rest[start..].find(']') else {
+            break;
+        };
+        out.push_str(&rest[..start]);
+        let key = &rest[start + 2..start + end];
+        match file_name(key) {
+            Some(name) => out.push_str(&name),
+            None => out.push_str(&rest[start..=start + end]),
+        }
+        rest = &rest[start + end + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// A Directory key as a readable path: `Start menu\7-Zip`, `Desktop`, or
+/// `[INSTALLDIR]` style when it does not reach a standard folder.
+fn location(dir: &str, dirs: &HashMap<String, Vec<String>>) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    let mut key = dir.to_string();
+    for _ in 0..32 {
+        if let Some((_, label)) = KNOWN_FOLDERS.iter().find(|(k, _)| *k == key) {
+            parts.push((*label).to_string());
+            break;
+        }
+        let Some(row) = dirs.get(&key) else {
+            parts.push(format!("[{key}]"));
+            break;
+        };
+        let (parent, default_dir) = (&row[0], &row[1]);
+        let target = default_dir.split(':').next().unwrap_or_default();
+        let name = long_name(target);
+        if parent.is_empty() || *parent == key {
+            parts.push(format!("[{key}]"));
+            break;
+        }
+        if !name.is_empty() && name != "." {
+            parts.push(name);
+        }
+        key = parent.clone();
+    }
+    parts.reverse();
+    parts.join("\\")
+}
+
+/// Notes for the packager about advertised and desktop shortcuts.
+fn shortcut_notes(info: &mut InstallerInfo) {
+    let advertised: Vec<&str> = info
+        .shortcuts
+        .iter()
+        .filter(|s| s.advertised)
+        .map(|s| s.name.as_str())
+        .collect();
+    if !advertised.is_empty() {
+        info.notes.push(format!(
+            "{} advertised shortcut(s) ({}): starting one checks the feature and can start a \
+             Windows Installer repair as the user. DISABLEADVTSHORTCUTS=1 makes them ordinary \
+             shortcuts.",
+            advertised.len(),
+            advertised.join(", ")
+        ));
+    }
+    let desktop: Vec<&str> = info
+        .shortcuts
+        .iter()
+        .filter(|s| s.location == "Desktop")
+        .map(|s| s.name.as_str())
+        .collect();
+    if !desktop.is_empty() {
+        info.notes.push(format!(
+            "The MSI puts {} on the public desktop. If the company does not want desktop \
+             shortcuts, add the snippet \"Remove a public desktop shortcut\" after the install.",
+            desktop.join(", ")
+        ));
+    }
+}
+
+/// The public properties: names without lower-case letters, which the command line can set.
+fn public_properties(
+    props: &HashMap<String, String>,
+) -> std::collections::BTreeMap<String, String> {
+    props
+        .iter()
+        .filter(|(k, _)| !k.is_empty() && !k.chars().any(|c| c.is_ascii_lowercase()))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect()
+}
+
 fn properties<F: std::io::Read + std::io::Seek>(
     pkg: &mut Package<F>,
 ) -> Result<HashMap<String, String>, String> {
@@ -249,5 +447,67 @@ mod tests {
     fn file_table_long_names() {
         assert_eq!(long_name("7ZFM~1.EXE|7zFM.exe"), "7zFM.exe");
         assert_eq!(long_name("7z.exe"), "7z.exe");
+    }
+
+    fn dirs(rows: &[(&str, &str, &str)]) -> HashMap<String, Vec<String>> {
+        rows.iter()
+            .map(|(k, p, d)| (k.to_string(), vec![p.to_string(), d.to_string()]))
+            .collect()
+    }
+
+    #[test]
+    fn shortcut_locations() {
+        let d = dirs(&[
+            ("TARGETDIR", "", "SourceDir"),
+            ("ProgramMenuFolder", "TARGETDIR", "."),
+            ("ProgMenu7z", "ProgramMenuFolder", "7-ZIP~1|7-Zip"),
+            ("Sub", "ProgMenu7z", "Tools:src"),
+            ("DesktopFolder", "TARGETDIR", "Desktop"),
+            ("INSTALLDIR", "TARGETDIR", "App"),
+        ]);
+        assert_eq!(location("ProgMenu7z", &d), "Start menu\\7-Zip");
+        assert_eq!(location("Sub", &d), "Start menu\\7-Zip\\Tools");
+        assert_eq!(location("DesktopFolder", &d), "Desktop");
+        assert_eq!(location("INSTALLDIR", &d), "[TARGETDIR]\\App");
+        assert_eq!(location("Missing", &d), "[Missing]");
+    }
+
+    #[test]
+    fn file_references_in_a_target_become_file_names() {
+        let name = |k: &str| (k == "f1").then(|| "app.exe".to_string());
+        assert_eq!(resolve_file_refs("[#f1]", &name), "app.exe");
+        assert_eq!(
+            resolve_file_refs("[INSTALLDIR][!f1] x", &name),
+            "[INSTALLDIR]app.exe x"
+        );
+        assert_eq!(resolve_file_refs("[#nope]", &name), "[#nope]");
+        assert_eq!(resolve_file_refs("[#broken", &name), "[#broken");
+    }
+
+    #[test]
+    fn advertised_and_desktop_shortcuts_get_notes() {
+        let mut info = InstallerInfo::new(
+            crate::InstallerKind::Msi,
+            Path::new("a.msi"),
+            0,
+            String::new(),
+        );
+        let sc = |name: &str, location: &str, advertised| adtwrap_types::SourceShortcut {
+            name: name.into(),
+            location: location.into(),
+            target: "app.exe".into(),
+            advertised,
+        };
+        info.shortcuts = vec![sc("App", "Desktop", true), sc("Help", "Start menu", false)];
+        shortcut_notes(&mut info);
+        assert_eq!(info.notes.len(), 2, "{:?}", info.notes);
+        assert!(info.notes[0].contains("1 advertised shortcut(s) (App)"));
+        assert!(info.notes[0].contains("DISABLEADVTSHORTCUTS=1"));
+        assert!(info.notes[1].contains("Remove a public desktop shortcut"));
+
+        info.notes.clear();
+        info.shortcuts = vec![sc("Help", "Start menu", false)];
+        shortcut_notes(&mut info);
+        assert!(info.notes.is_empty());
     }
 }

@@ -926,6 +926,36 @@ pub struct SourceInfo {
     pub product_version: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub signer: Option<String>,
+    /// MSI only: the shortcuts the Shortcut table creates.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub shortcuts: Vec<SourceShortcut>,
+    /// MSI only: the public properties (upper-case names) in its Property table, with the
+    /// values the MSI sets them to. What can be set on the command line.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub properties: std::collections::BTreeMap<String, String>,
+}
+
+/// A shortcut an MSI creates, read from its Shortcut table.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct SourceShortcut {
+    /// The shortcut's name, without `.lnk`.
+    pub name: String,
+    /// Where it is created, e.g. `Desktop` or `Start menu\7-Zip`.
+    pub location: String,
+    /// What it starts: a file name, or the formatted target as the MSI writes it.
+    pub target: String,
+    /// An advertised shortcut points at a feature: starting it checks the feature's
+    /// components and can start a Windows Installer repair.
+    #[serde(skip_serializing_if = "is_false")]
+    pub advertised: bool,
+}
+
+impl SourceInfo {
+    /// The advertised shortcuts among the ones the MSI creates.
+    pub fn advertised_shortcuts(&self) -> impl Iterator<Item = &SourceShortcut> {
+        self.shortcuts.iter().filter(|s| s.advertised)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]

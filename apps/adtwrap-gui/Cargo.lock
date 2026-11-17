@@ -96,6 +96,7 @@ version = "0.5.0"
 dependencies = [
  "adtwrap-types",
  "cab",
+ "cfb",
  "ico 0.6.0",
  "msi",
  "object",

@@ -832,6 +832,8 @@ mod tests {
             upgrade_code: None,
             product_version: None,
             signer: None,
+            shortcuts: Vec::new(),
+            properties: Default::default(),
         });
         p.install = vec![
             Action::command(Phase::Pre, "Show-ADTInstallationWelcome", "Close the app"),
