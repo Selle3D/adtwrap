@@ -1329,6 +1329,9 @@ impl Ctx {
     }
 
     fn use_company_now(self, name: String) {
+        // A dialog left open was about the company being left (a new version of one of its
+        // packages, say), with whatever it last answered still in it.
+        self.modal.set(Modal::None);
         spawn_local(async move {
             self.close_package().await;
             match api::call::<Settings>("company_use", json!({ "name": name })).await {
