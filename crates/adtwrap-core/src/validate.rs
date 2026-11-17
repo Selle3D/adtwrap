@@ -115,7 +115,40 @@ pub fn validate(
     validate_upgrade(project, &mut out);
     validate_per_user(project, package_files, &mut out);
     validate_intune(project, &mut out);
+    validate_return_codes(project, &mut out);
     out
+}
+
+/// A code means one thing, and a hard restart is a restart.
+fn validate_return_codes(project: &Project, out: &mut Vec<Diagnostic>) {
+    let d = &project.deployment;
+    for code in &d.hard_reboot_exit_codes {
+        if !d.reboot_exit_codes.contains(code) {
+            out.push(Diagnostic::error(
+                "deployment.hard_reboot_exit_codes",
+                format!("{code} is not a restart code; add it to the restart codes too"),
+            ));
+        }
+    }
+    let lists: [(&str, &[i64]); 4] = [
+        ("deployment.success_exit_codes", &d.success_exit_codes),
+        ("deployment.reboot_exit_codes", &d.reboot_exit_codes),
+        ("deployment.retry_exit_codes", &d.retry_exit_codes),
+        ("deployment.failure_exit_codes", &d.failure_exit_codes),
+    ];
+    for (i, (at, codes)) in lists.iter().enumerate() {
+        for code in codes.iter() {
+            if let Some((other, _)) = lists[..i].iter().find(|(_, c)| c.contains(code)) {
+                out.push(Diagnostic::error(
+                    *at,
+                    format!(
+                        "{code} is also in {}; a code means one thing",
+                        other.trim_start_matches("deployment.").replace('_', " ")
+                    ),
+                ));
+            }
+        }
+    }
 }
 
 /// The Intune delivery settings: what Intune would refuse, or what cannot be meant.
@@ -614,6 +647,35 @@ mod tests {
             op: VersionOp::GreaterThanOrEqual,
         });
         p
+    }
+
+    #[test]
+    fn a_return_code_means_one_thing_and_a_hard_restart_is_a_restart() {
+        let errors = |p: &Project| {
+            run(p, &["7z.msi"])
+                .into_iter()
+                .filter(|d| {
+                    d.location.starts_with("deployment.")
+                        && d.severity == adtwrap_types::Severity::Error
+                })
+                .map(|d| d.message)
+                .collect::<Vec<_>>()
+        };
+        let mut p = project();
+        assert!(errors(&p).is_empty());
+        p.deployment.hard_reboot_exit_codes.push(194);
+        assert!(
+            errors(&p)
+                .iter()
+                .any(|m| m.contains("194 is not a restart code"))
+        );
+        p.deployment.hard_reboot_exit_codes.pop();
+        p.deployment.failure_exit_codes = vec![3010];
+        assert!(
+            errors(&p)
+                .iter()
+                .any(|m| m.contains("3010 is also in reboot exit codes"))
+        );
     }
 
     #[test]

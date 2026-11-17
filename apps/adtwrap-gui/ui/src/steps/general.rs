@@ -18,6 +18,29 @@ enum For {
     User,
 }
 
+/// Every return code with what it means to Intune and Configuration Manager, from the lists
+/// above it.
+fn return_code_table() -> impl IntoView {
+    let c = ctx();
+    let rows = move || {
+        c.project.with(|p| {
+            p.as_ref()
+                .map(|p| p.deployment.return_codes())
+                .unwrap_or_default()
+        })
+    };
+    view! {
+        <table class="list mt-10" aria-label="Return codes">
+            <thead><tr><th>"Code"</th><th>"Intune and Configuration Manager"</th></tr></thead>
+            <tbody>
+                {move || rows().into_iter().map(|(code, kind)| view! {
+                    <tr><td class="mono">{code.to_string()}</td><td>{kind.label()}</td></tr>
+                }).collect_view()}
+            </tbody>
+        </table>
+    }
+}
+
 /// The fields behind More options, by key.
 const MORE: &[&str] = &[
     "app.author",
@@ -26,6 +49,9 @@ const MORE: &[&str] = &[
     "deployment.install_title",
     "deployment.success_exit_codes",
     "deployment.reboot_exit_codes",
+    "deployment.hard_reboot_exit_codes",
+    "deployment.retry_exit_codes",
+    "deployment.failure_exit_codes",
     "deployment.oobe_detection",
     "deployment.session_detection",
     "deployment.terminal_server_mode",
@@ -170,7 +196,12 @@ pub fn view() -> impl IntoView {
                     {text_opt("Install title", "deployment.install_title", |p| p.deployment.install_title.clone(), |p, v| p.deployment.install_title = v)}
                     {ints("Success exit codes", "deployment.success_exit_codes", |p| p.deployment.success_exit_codes.clone(), |p, v| p.deployment.success_exit_codes = v)}
                     {ints("Restart exit codes", "deployment.reboot_exit_codes", |p| p.deployment.reboot_exit_codes.clone(), |p, v| p.deployment.reboot_exit_codes = v)}
+                    {ints("Hard restart codes", "deployment.hard_reboot_exit_codes", |p| p.deployment.hard_reboot_exit_codes.clone(), |p, v| p.deployment.hard_reboot_exit_codes = v)}
+                    {ints("Retry codes", "deployment.retry_exit_codes", |p| p.deployment.retry_exit_codes.clone(), |p, v| p.deployment.retry_exit_codes = v)}
+                    {ints("Failure codes", "deployment.failure_exit_codes", |p| p.deployment.failure_exit_codes.clone(), |p, v| p.deployment.failure_exit_codes = v)}
                 </div>
+                <p class="hint mt-10">"Hard restart codes are restart codes the deployment tools treat as a hard restart; the other restart codes are soft. Retry codes mean the install did not run and is tried again later. Any code not listed fails."</p>
+                {return_code_table()}
                 <div class="toggles mt-12">
                     {toggle("OOBE detection", "deployment.oobe_detection", "Switch to Silent while Windows setup runs.", |p| p.deployment.oobe_detection, |p, v| p.deployment.oobe_detection = v)}
                     {toggle("Session detection", "deployment.session_detection", "In Auto mode, decide whether a UI can be shown.", |p| p.deployment.session_detection, |p, v| p.deployment.session_detection = v)}

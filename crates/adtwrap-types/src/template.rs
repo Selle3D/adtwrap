@@ -93,6 +93,12 @@ pub struct TemplateDeployment {
     pub success_exit_codes: Option<Vec<i64>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reboot_exit_codes: Option<Vec<i64>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hard_reboot_exit_codes: Option<Vec<i64>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retry_exit_codes: Option<Vec<i64>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub failure_exit_codes: Option<Vec<i64>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -443,6 +449,24 @@ impl TemplateSettings {
             &t.reboot_exit_codes,
             &mut d.reboot_exit_codes,
         );
+        put(
+            c,
+            "deployment.hard_reboot_exit_codes",
+            &t.hard_reboot_exit_codes,
+            &mut d.hard_reboot_exit_codes,
+        );
+        put(
+            c,
+            "deployment.retry_exit_codes",
+            &t.retry_exit_codes,
+            &mut d.retry_exit_codes,
+        );
+        put(
+            c,
+            "deployment.failure_exit_codes",
+            &t.failure_exit_codes,
+            &mut d.failure_exit_codes,
+        );
 
         let t = &self.behaviour;
         let b = &mut project.behaviour;
@@ -712,6 +736,9 @@ impl TemplateSettings {
                 mount_wim: Some(d.mount_wim),
                 success_exit_codes: Some(d.success_exit_codes.clone()),
                 reboot_exit_codes: Some(d.reboot_exit_codes.clone()),
+                hard_reboot_exit_codes: Some(d.hard_reboot_exit_codes.clone()),
+                retry_exit_codes: Some(d.retry_exit_codes.clone()),
+                failure_exit_codes: Some(d.failure_exit_codes.clone()),
             },
             behaviour: TemplateBehaviour {
                 // The processes to close belong to the application.
