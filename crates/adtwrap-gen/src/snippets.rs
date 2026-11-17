@@ -139,6 +139,44 @@ pub fn builtin() -> Vec<Snippet> {
             Phase::Post,
             r#"New-ADTShortcut -LiteralPath "$envCommonStartMenuPrograms\App.lnk" -TargetPath "$envProgramFiles\Vendor\App\app.exe""#,
         ),
+        // PATH is added to and taken from, never set whole: setting it whole from a
+        // package is how machines lose every other entry.
+        script(
+            "Windows",
+            "Add a folder to the machine PATH",
+            Phase::Post,
+            "$folder = \"$envProgramFiles\\Vendor\\App\\bin\"\n$path = [Environment]::GetEnvironmentVariable('Path', 'Machine')\nif (($path -split ';') -notcontains $folder) {\n    [Environment]::SetEnvironmentVariable('Path', (($path.TrimEnd(';'), $folder) -join ';'), 'Machine')\n}",
+        ),
+        script(
+            "Windows",
+            "Remove a folder from the machine PATH",
+            Phase::Post,
+            "$folder = \"$envProgramFiles\\Vendor\\App\\bin\"\n$path = [Environment]::GetEnvironmentVariable('Path', 'Machine')\n$kept = ($path -split ';') | Where-Object { $_ -and $_ -ne $folder }\n[Environment]::SetEnvironmentVariable('Path', ($kept -join ';'), 'Machine')",
+        ),
+        script(
+            "Windows",
+            "Turn off the app's own updater",
+            Phase::Post,
+            "# The vendor's update service and task; deployments keep the app current instead.\nGet-Service -Name 'AppUpdate' -ErrorAction SilentlyContinue | ForEach-Object {\n    Stop-Service -InputObject $_ -Force -ErrorAction SilentlyContinue\n    Set-Service -Name $_.Name -StartupType Disabled\n}\nGet-ScheduledTask -TaskName 'AppUpdate*' -ErrorAction SilentlyContinue | Disable-ScheduledTask | Out-Null",
+        ),
+        script(
+            "Windows",
+            "Disable a scheduled task",
+            Phase::Post,
+            "Get-ScheduledTask -TaskName 'App task' -ErrorAction SilentlyContinue | Disable-ScheduledTask | Out-Null",
+        ),
+        script(
+            "Windows",
+            "Import a certificate for the machine",
+            Phase::Post,
+            "# From SupportFiles into the machine's trusted root; remove it again on uninstall.\nImport-Certificate -FilePath \"$($adtSession.DirSupportFiles)\\company-root.cer\" -CertStoreLocation 'Cert:\\LocalMachine\\Root' | Out-Null",
+        ),
+        script(
+            "Windows",
+            "Remove the imported certificate",
+            Phase::Post,
+            "$thumbprint = 'THUMBPRINT'\nGet-ChildItem -Path 'Cert:\\LocalMachine\\Root' | Where-Object Thumbprint -eq $thumbprint | Remove-Item",
+        ),
         cmd(
             "Windows",
             "Refresh the desktop",
