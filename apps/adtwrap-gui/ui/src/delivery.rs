@@ -1,0 +1,314 @@
+//! Intune delivery: the run time, restart, requirements, dependencies and detection Intune
+//! gets with the app. The package edits it on the Publish step, a template in Settings ›
+//! Templates; both share the two lists here. Nothing here assigns the app to anyone: that
+//! is done in the Intune admin center.
+
+use adtwrap_types::{IntuneDelivery, IntuneDependency, IntuneRestart, RequirementScript};
+use leptos::prelude::*;
+
+use crate::editor::CodeEditor;
+use crate::state::ctx;
+use crate::widgets::{number_opt, select, tag, toggle, untag};
+
+/// The restart choices, in the admin center's words.
+pub const RESTART: &[(&str, &str)] = &[
+    (
+        "based-on-return-code",
+        "Determine behavior based on return codes",
+    ),
+    ("allow", "App install may force a device restart"),
+    ("suppress", "No specific action"),
+    ("force", "Intune will force a mandatory device restart"),
+];
+
+const REQUIREMENT_HINT: &str = "The device may have the app when the script writes True.";
+const DEPENDENCY_HINT: &str =
+    "A package is taken in its newest version published to Intune from adtwrap; publish it first.";
+pub const NATIVE_HINT: &str = "Sent as Intune's MSI, file and registry rules, readable in the admin center. A script rule, an HKCU rule or a file date keeps the detection script.";
+
+/// A change to the delivery settings.
+pub type Edit = Box<dyn FnOnce(&mut IntuneDelivery) + Send + Sync>;
+
+/// Where the lists read and write: the open package or a template.
+#[derive(Clone, Copy)]
+pub struct Bind {
+    pub get: Signal<IntuneDelivery>,
+    /// The field's key (`intune.dependencies[0]`) and the change.
+    pub set: Callback<(String, Edit)>,
+    pub read_only: Signal<bool>,
+    /// Each keystroke is a change (the package, with Undo); otherwise a field changes when
+    /// it is left (a template, saved to the company folder).
+    pub live: bool,
+}
+
+impl Bind {
+    fn edit(self, key: String, f: impl FnOnce(&mut IntuneDelivery) + Send + Sync + 'static) {
+        self.set.run((key, Box::new(f)));
+    }
+
+    fn script<T: Default>(self, i: usize, f: impl FnOnce(&RequirementScript) -> T) -> T {
+        self.get
+            .with(|d| d.requirement_scripts.get(i).map(f).unwrap_or_default())
+    }
+
+    fn dep<T: Default>(self, i: usize, f: impl FnOnce(&IntuneDependency) -> T) -> T {
+        self.get
+            .with(|d| d.dependencies.get(i).map(f).unwrap_or_default())
+    }
+}
+
+/// A new dependency: a package, installed automatically.
+fn new_dependency() -> IntuneDependency {
+    IntuneDependency {
+        package: Some(String::new()),
+        app_id: None,
+        auto_install: true,
+    }
+}
+
+/// The requirement scripts and the dependencies. `list_id` names the datalist of package
+/// suggestions (`Vendor\App`).
+pub fn lists(b: Bind, suggestions: Signal<Vec<String>>, list_id: &'static str) -> impl IntoView {
+    let scripts = move || b.get.with(|d| d.requirement_scripts.len());
+    let deps = move || b.get.with(|d| d.dependencies.len());
+    let script_row = move |i: usize| {
+        let name_key = format!("intune.requirement_scripts[{i}].name");
+        let script_key = format!("intune.requirement_scripts[{i}].script");
+        let k1 = name_key.clone();
+        let k2 = name_key.clone();
+        let k3 = script_key.clone();
+        let k4 = format!("intune.requirement_scripts[{i}].run_as_32bit");
+        let set_name = move |v: String| {
+            b.edit(k1.clone(), move |d| {
+                if let Some(r) = d.requirement_scripts.get_mut(i) {
+                    r.name = v;
+                }
+            })
+        };
+        let set_name2 = set_name.clone();
+        let set_script = move |v: String| {
+            b.edit(k3.clone(), move |d| {
+                if let Some(r) = d.requirement_scripts.get_mut(i) {
+                    r.script = v;
+                }
+            })
+        };
+        let script_value = Signal::derive(move || b.script(i, |r| r.script.clone()));
+        let script_field = if b.live {
+            view! { <CodeEditor value=script_value read_only=b.read_only on_change=set_script height="140px" /> }.into_any()
+        } else {
+            let set_script = set_script.clone();
+            view! {
+                <textarea class="mono" aria-label="Script" prop:value=move || script_value.get()
+                    prop:readOnly=move || b.read_only.get()
+                    on:change=move |ev| set_script(event_target_value(&ev))></textarea>
+            }
+            .into_any()
+        };
+        view! {
+            <div class="delivery-item" data-key=format!("intune.requirement_scripts[{i}]")>
+                <div class="item-head">
+                    <b>{format!("Requirement {}", i + 1)}</b><span class="spacer"></span>
+                    <button class="btn small" type="button" prop:disabled=move || b.read_only.get()
+                        on:click=move |_| b.edit(format!("intune.requirement_scripts[{i}]"), move |d| { if i < d.requirement_scripts.len() { d.requirement_scripts.remove(i); } })>"Remove"</button>
+                </div>
+                <div class="grid">
+                    <div class="field" data-key=k2>
+                        <label>"Name"</label>
+                        <input type="text" aria-label=format!("Requirement {} name", i + 1)
+                            prop:value=move || b.script(i, |r| r.name.clone())
+                            prop:readOnly=move || b.read_only.get()
+                            on:input=move |ev| if b.live { set_name(event_target_value(&ev)) }
+                            on:change=move |ev| if !b.live { set_name2(event_target_value(&ev)) } />
+                    </div>
+                    <label class="toggle">
+                        <input type="checkbox" prop:checked=move || b.script(i, |r| r.run_as_32bit)
+                            prop:disabled=move || b.read_only.get()
+                            on:change=move |ev| {
+                                let v = event_target_checked(&ev);
+                                b.edit(k4.clone(), move |d| if let Some(r) = d.requirement_scripts.get_mut(i) { r.run_as_32bit = v });
+                            } />
+                        <span>"Run as 32-bit"<small>"In 32-bit PowerShell on a 64-bit device."</small></span>
+                    </label>
+                </div>
+                <div class="field wide mt-10" data-key=script_key>
+                    <label>"PowerShell: write True when the device may have the app"</label>
+                    {script_field}
+                </div>
+            </div>
+        }
+    };
+    let dep_row = move |i: usize| {
+        let key = format!("intune.dependencies[{i}]");
+        let is_id = move || b.dep(i, |d| d.app_id.is_some());
+        let k1 = key.clone();
+        let k2 = key.clone();
+        let k3 = format!("intune.dependencies[{i}].auto_install");
+        let set_kind = move |v: String| {
+            b.edit(k1.clone(), move |d| {
+                if let Some(x) = d.dependencies.get_mut(i) {
+                    if v == "id" {
+                        x.app_id = Some(x.app_id.take().unwrap_or_default());
+                        x.package = None;
+                    } else {
+                        x.package = Some(x.package.take().unwrap_or_default());
+                        x.app_id = None;
+                    }
+                }
+            })
+        };
+        let set_text = move |v: String| {
+            b.edit(k2.clone(), move |d| {
+                if let Some(x) = d.dependencies.get_mut(i) {
+                    if x.app_id.is_some() {
+                        x.app_id = Some(v);
+                    } else {
+                        x.package = Some(v);
+                    }
+                }
+            })
+        };
+        let set_text2 = set_text.clone();
+        view! {
+            <div class="delivery-item">
+                <div class="item-head">
+                    <b>{format!("Dependency {}", i + 1)}</b><span class="spacer"></span>
+                    <button class="btn small" type="button" prop:disabled=move || b.read_only.get()
+                        on:click=move |_| b.edit(format!("intune.dependencies[{i}]"), move |d| { if i < d.dependencies.len() { d.dependencies.remove(i); } })>"Remove"</button>
+                </div>
+                <div class="grid">
+                    <div class="field">
+                        <label>"Depends on"</label>
+                        <select aria-label=format!("Dependency {} kind", i + 1) prop:disabled=move || b.read_only.get()
+                            on:change=move |ev| set_kind(event_target_value(&ev))>
+                            <option value="package" selected=move || !is_id()>"A package"</option>
+                            <option value="id" selected=is_id>"An Intune app id"</option>
+                        </select>
+                    </div>
+                    <div class="field" data-key=key>
+                        <label>{move || if is_id() { "Intune app id" } else { "Package (Vendor\\App)" }}</label>
+                        <input type="text" class="mono"
+                            aria-label=move || if is_id() { format!("Dependency {} Intune app id", i + 1) } else { format!("Dependency {} package", i + 1) }
+                            list=move || (!is_id()).then_some(list_id)
+                            placeholder=move || if is_id() { "00000000-0000-0000-0000-000000000000" } else { "Vendor\\App" }
+                            prop:value=move || b.dep(i, |d| d.app_id.clone().or_else(|| d.package.clone()).unwrap_or_default())
+                            prop:readOnly=move || b.read_only.get()
+                            on:input=move |ev| if b.live { set_text(event_target_value(&ev)) }
+                            on:change=move |ev| if !b.live { set_text2(event_target_value(&ev)) } />
+                    </div>
+                    <label class="toggle">
+                        <input type="checkbox" prop:checked=move || b.dep(i, |d| d.auto_install)
+                            prop:disabled=move || b.read_only.get()
+                            on:change=move |ev| {
+                                let v = event_target_checked(&ev);
+                                b.edit(k3.clone(), move |d| if let Some(x) = d.dependencies.get_mut(i) { x.auto_install = v });
+                            } />
+                        <span>"Install it automatically"<small>"Off: the app waits until it is there."</small></span>
+                    </label>
+                </div>
+            </div>
+        }
+    };
+    view! {
+        <div>
+            <h4 class="delivery-sub">"Requirement scripts"</h4>
+            <p class="note gap-below">{REQUIREMENT_HINT}</p>
+            <For each=move || 0..scripts() key=|i| *i children=script_row />
+            <div class="row-actions">
+                <button class="btn small" type="button" prop:disabled=move || b.read_only.get()
+                    on:click=move |_| b.edit("intune.requirement_scripts".into(), |d| d.requirement_scripts.push(RequirementScript::default()))>"+ Requirement script"</button>
+            </div>
+            <h4 class="delivery-sub">"Dependencies"</h4>
+            <p class="note gap-below">{DEPENDENCY_HINT}</p>
+            <For each=move || 0..deps() key=|i| *i children=dep_row />
+            <div class="row-actions">
+                <button class="btn small" type="button" prop:disabled=move || b.read_only.get()
+                    on:click=move |_| b.edit("intune.dependencies".into(), |d| d.dependencies.push(new_dependency()))>"+ Dependency"</button>
+            </div>
+            <datalist id=list_id>
+                {move || suggestions.get().into_iter().map(|s| view! { <option value=s></option> }).collect_view()}
+            </datalist>
+        </div>
+    }
+}
+
+/// `Vendor\App` of each package in the company's index named `company` (any company when
+/// `None`), but `own`, sorted and once each.
+pub fn package_names(company: Option<String>, own: Option<String>) -> Signal<Vec<String>> {
+    let c = ctx();
+    Signal::derive(move || {
+        c.index.with(|i| {
+            let Some(i) = i else { return Vec::new() };
+            if company.as_ref().is_some_and(|n| *n != i.company) {
+                return Vec::new();
+            }
+            let mut v: Vec<String> = i
+                .entries
+                .iter()
+                .map(|e| format!("{}\\{}", e.vendor, e.app))
+                .filter(|n| own.as_ref().is_none_or(|o| !o.eq_ignore_ascii_case(n)))
+                .collect();
+            v.sort_by_key(|s| s.to_lowercase());
+            v.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+            v
+        })
+    })
+}
+
+/// The section for the open package, on the Publish step.
+pub fn package_section() -> impl IntoView {
+    let c = ctx();
+    let b = Bind {
+        get: Signal::derive(move || {
+            c.project
+                .with(|p| p.as_ref().map(|p| p.intune.clone()).unwrap_or_default())
+        }),
+        set: Callback::new(move |(key, f): (String, Edit)| {
+            c.edit_at(key, move |p| f(&mut p.intune))
+        }),
+        read_only: Signal::derive(move || c.read_only()),
+        live: true,
+    };
+    let own = c.project.with_untracked(|p| {
+        p.as_ref()
+            .map(|p| format!("{}\\{}", p.app.vendor, p.app.name))
+    });
+    let problems = move || {
+        let list: Vec<_> = c.preview.with(|p| {
+            p.iter()
+                .flat_map(|p| p.diagnostics.iter())
+                .filter(|d| d.location.starts_with("intune"))
+                .cloned()
+                .collect()
+        });
+        (!list.is_empty()).then(|| crate::steps::diag_list(list))
+    };
+    view! {
+        <section class="group" data-feature="intune">
+            <h3>"Intune delivery"</h3>
+            <p class="note gap-below">"Sent with Publish to Intune. Assign the app to groups in the Intune admin center."</p>
+            {problems}
+            <div class="grid">
+                {number_opt("Max run time (minutes)", "intune.max_run_minutes", |p| p.intune.max_run_minutes, |p, v| p.intune.max_run_minutes = v)}
+                {select("Device restart", "intune.restart", RESTART,
+                    |p| tag(&p.intune.restart.unwrap_or_default()),
+                    |p, v| p.intune.restart = untag::<IntuneRestart>(&v).filter(|r| *r != IntuneRestart::BasedOnReturnCode))}
+            </div>
+            <h4 class="delivery-sub">"Minimum requirements"</h4>
+            <p class="note gap-below">"Empty: not required."</p>
+            <div class="grid">
+                {number_opt("Free disk space (MB)", "intune.min_free_disk_mb", |p| p.intune.min_free_disk_mb, |p, v| p.intune.min_free_disk_mb = v)}
+                {number_opt("Physical memory (MB)", "intune.min_memory_mb", |p| p.intune.min_memory_mb, |p, v| p.intune.min_memory_mb = v)}
+                {number_opt("Logical processors", "intune.min_processors", |p| p.intune.min_processors, |p, v| p.intune.min_processors = v)}
+                {number_opt("CPU speed (MHz)", "intune.min_cpu_mhz", |p| p.intune.min_cpu_mhz, |p, v| p.intune.min_cpu_mhz = v)}
+            </div>
+            {lists(b, package_names(None, own), "delivery-packages")}
+            <h4 class="delivery-sub">"Detection"</h4>
+            <div class="toggles">
+                {toggle("Use Intune's own detection rules when possible", "intune.native_detection", NATIVE_HINT,
+                    |p| p.intune.native_detection == Some(true),
+                    |p, v| p.intune.native_detection = v.then_some(true))}
+            </div>
+        </section>
+    }
+}

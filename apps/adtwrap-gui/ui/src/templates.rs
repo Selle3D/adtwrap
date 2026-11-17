@@ -228,6 +228,51 @@ const PORTAL: &[Spec] = &[
     },
 ];
 
+const INTUNE: &[Spec] = &[
+    Spec {
+        key: "intune.max_run_minutes",
+        label: "Max run time (minutes)",
+        kind: Kind::Number,
+        built_in: "60",
+    },
+    Spec {
+        key: "intune.restart",
+        label: "Device restart",
+        kind: Kind::Choice(crate::delivery::RESTART),
+        built_in: "return codes",
+    },
+    Spec {
+        key: "intune.min_free_disk_mb",
+        label: "Minimum free disk space (MB)",
+        kind: Kind::Number,
+        built_in: "none",
+    },
+    Spec {
+        key: "intune.min_memory_mb",
+        label: "Minimum physical memory (MB)",
+        kind: Kind::Number,
+        built_in: "none",
+    },
+    Spec {
+        key: "intune.min_processors",
+        label: "Minimum logical processors",
+        kind: Kind::Number,
+        built_in: "none",
+    },
+    Spec {
+        key: "intune.min_cpu_mhz",
+        label: "Minimum CPU speed (MHz)",
+        kind: Kind::Number,
+        built_in: "none",
+    },
+    Spec {
+        key: "intune.native_detection",
+        label: "Intune's own detection rules",
+        kind: Kind::Choice(ON_OFF),
+        built_in: "off",
+    },
+];
+
 const BRANDING: &[Spec] = &[Spec {
     key: "branding.company_name",
     label: "CompanyName in dialogs",
@@ -684,6 +729,10 @@ fn editor(tp: Tp, name: String) -> impl IntoView {
             {processes(tp)}</section>
         <section class="group" data-feature="intune"><h3>"Company Portal"</h3><div class="grid">{fields(PORTAL)}</div>
             <p class="note">"Categories are comma separated."</p></section>
+        <section class="group" data-feature="intune"><h3>"Intune delivery"</h3>
+            <p class="note gap-below">"Taken by a package when the template is chosen; the lists only when they have entries. Intune's own detection rules: "{crate::delivery::NATIVE_HINT}</p>
+            <div class="grid">{fields(INTUNE)}</div>
+            {delivery(tp)}</section>
         <section class="group"><h3>"Toolkit config (config.psd1)"</h3>
             <p class="note gap-below">"Copied into the package's config.psd1 overrides when the template is chosen."</p>
             {config_table(config, set_config, Signal::stored(false), None, "No values: packages keep the toolkit's own.")}
@@ -698,6 +747,32 @@ fn editor(tp: Tp, name: String) -> impl IntoView {
             {template_functions(tp)}
         </section>
     }
+}
+
+/// The template's requirement scripts and dependencies.
+fn delivery(tp: Tp) -> impl IntoView {
+    let b = crate::delivery::Bind {
+        get: Signal::derive(move || {
+            tp.open.with(|o| {
+                o.as_ref()
+                    .map(|o| o.settings.intune.clone())
+                    .unwrap_or_default()
+            })
+        }),
+        set: Callback::new(move |(_, f): (String, crate::delivery::Edit)| {
+            tp.change(move |s| {
+                f(&mut s.intune);
+                Ok(())
+            })
+        }),
+        read_only: Signal::derive(move || !writable(tp.company).get()),
+        live: false,
+    };
+    crate::delivery::lists(
+        b,
+        crate::delivery::package_names(tp.company_name(), None),
+        "delivery-template-packages",
+    )
 }
 
 fn name_of(tp: Tp) -> String {

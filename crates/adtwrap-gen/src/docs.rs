@@ -321,10 +321,22 @@ pub fn intune_values(p: &Project, intunewin: &str, detect_script: &str) -> Vec<I
         "Install behavior",
         if app.run_as_system { "System" } else { "User" }.into(),
     );
+    let delivery = &p.intune;
+    if let Some(m) = delivery.max_run_minutes {
+        add(program, "Installation time required (mins)", m.to_string());
+    }
     add(
         program,
         "Device restart behavior",
-        "Determine behavior based on return codes".into(),
+        match delivery.restart.unwrap_or_default() {
+            adtwrap_types::IntuneRestart::BasedOnReturnCode => {
+                "Determine behavior based on return codes"
+            }
+            adtwrap_types::IntuneRestart::Allow => "App install may force a device restart",
+            adtwrap_types::IntuneRestart::Suppress => "No specific action",
+            adtwrap_types::IntuneRestart::Force => "Intune will force a mandatory device restart",
+        }
+        .into(),
     );
     add(
         program,
@@ -350,7 +362,62 @@ pub fn intune_values(p: &Project, intunewin: &str, detect_script: &str) -> Vec<I
         "Minimum operating system",
         format!("Windows 10 {}", app.min_windows_release),
     );
+    for (label, value) in [
+        ("Disk space required (MB)", delivery.min_free_disk_mb),
+        ("Physical memory required (MB)", delivery.min_memory_mb),
+        (
+            "Minimum number of logical processors required",
+            delivery.min_processors,
+        ),
+        ("Minimum CPU speed required (MHz)", delivery.min_cpu_mhz),
+    ] {
+        if let Some(v) = value {
+            add("Requirements", label, v.to_string());
+        }
+    }
+    for r in &delivery.requirement_scripts {
+        add(
+            "Requirements",
+            "Additional requirement rule",
+            format!(
+                "Script \"{}\": output data type Boolean, operator Equals, value Yes; run as 32-bit: {}",
+                r.name,
+                if r.run_as_32bit { "Yes" } else { "No" }
+            ),
+        );
+    }
+    for d in &delivery.dependencies {
+        let what = d
+            .app_id
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| d.package.clone())
+            .unwrap_or_default();
+        add(
+            "Dependencies",
+            "Dependency",
+            format!(
+                "{what}; automatically install: {}",
+                if d.auto_install { "Yes" } else { "No" }
+            ),
+        );
+    }
     let detection = "Detection rules";
+    // Intune's own rules, when asked for and every rule can be one; else the script.
+    if delivery.native_detection == Some(true)
+        && !p.detection.is_empty()
+        && p.detection.iter().all(intune_native_ok)
+    {
+        add(
+            detection,
+            "Rules format",
+            "Manually configure detection rules".into(),
+        );
+        for rule in &p.detection {
+            add(detection, "Rule", describe_rule(rule));
+        }
+        return out;
+    }
     add(
         detection,
         "Rules format",
@@ -436,6 +503,51 @@ fn summarise(a: &Action) -> String {
     match &a.description {
         Some(d) if !d.is_empty() => format!("{d}: {what}"),
         _ => what,
+    }
+}
+
+/// Whether Intune has a detection rule of its own for `rule`: an MSI rule, an HKLM registry
+/// rule, or a file rule that does not compare dates. Publishing sends these as Intune's
+/// rules when the package asks for it and every rule is one.
+pub fn intune_native_ok(rule: &DetectionRule) -> bool {
+    use adtwrap_types::{FileCheck, RegistryCheck};
+    let given = |v: &Option<String>| v.as_deref().is_some_and(|v| !v.trim().is_empty());
+    match rule {
+        DetectionRule::Msi { .. } => true,
+        DetectionRule::Registry {
+            hive,
+            value,
+            check,
+            data,
+            ..
+        } => {
+            matches!(
+                hive.to_ascii_uppercase().as_str(),
+                "HKLM" | "HKEY_LOCAL_MACHINE"
+            ) && (matches!(check, RegistryCheck::Exists | RegistryCheck::NotExists)
+                || (given(value) && given(data)))
+        }
+        DetectionRule::File {
+            path,
+            file,
+            check,
+            value,
+            ..
+        } => {
+            let named = !file.trim().is_empty()
+                || path
+                    .trim()
+                    .trim_end_matches('\\')
+                    .rsplit_once('\\')
+                    .is_some_and(|(_, last)| !last.is_empty());
+            named
+                && match check {
+                    FileCheck::Exists => true,
+                    FileCheck::Version(_) | FileCheck::SizeMb(_) => given(value),
+                    FileCheck::Modified(_) | FileCheck::Created(_) => false,
+                }
+        }
+        DetectionRule::Script { .. } => false,
     }
 }
 

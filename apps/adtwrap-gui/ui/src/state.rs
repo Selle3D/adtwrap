@@ -176,7 +176,8 @@ impl Step {
             Step::Upgrade => head == "upgrade",
             Step::Behaviour => head == "behaviour",
             Step::PerUser => head == "per_user",
-            Step::Build | Step::Test | Step::Documentation | Step::Publish => false,
+            Step::Publish => head == "intune",
+            Step::Build | Step::Test | Step::Documentation => false,
         }
     }
 
