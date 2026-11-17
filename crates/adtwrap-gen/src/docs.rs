@@ -170,6 +170,7 @@ fn render(name: &str, p: &Project, info: &DocsInfo) -> Result<String, Error> {
         require_admin => p.deployment.require_admin,
         app_success => &p.deployment.success_exit_codes,
         app_reboot => &p.deployment.reboot_exit_codes,
+        return_rows => return_rows(p),
         processes => p.behaviour.processes_to_close.iter().map(|x| x.name().to_string()).collect::<Vec<_>>(),
         detection => p.detection.iter().map(describe_rule).collect::<Vec<_>>(),
         // Workspace ONE takes one code per field: the usual one first, the rest named.
@@ -202,25 +203,64 @@ pub struct IntuneValue {
 }
 
 /// How Intune treats an exit code of the install.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum ReturnCodeType {
-    Success,
-    SoftReboot,
-    HardReboot,
-    Retry,
+pub use adtwrap_types::ReturnCodeKind as ReturnCodeType;
+
+/// One row of the deploy notes' return code table: the code, what it means, what the
+/// deployment tool does.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ReturnRow {
+    pub code: i64,
+    pub meaning: String,
+    pub action: &'static str,
 }
 
-impl ReturnCodeType {
-    /// As the admin center shows it.
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Success => "Success",
-            Self::SoftReboot => "Soft reboot",
-            Self::HardReboot => "Hard reboot",
-            Self::Retry => "Retry",
+/// The package's return codes for the deploy notes, then the toolkit's own failures.
+pub fn return_rows(p: &Project) -> Vec<ReturnRow> {
+    let mut out: Vec<ReturnRow> = p
+        .deployment
+        .return_codes()
+        .into_iter()
+        .map(|(code, kind)| {
+            let (meaning, action) = match kind {
+                ReturnCodeType::Success => ("Success".to_string(), "Success"),
+                ReturnCodeType::SoftReboot => ("Restart required".to_string(), "Success, restart"),
+                ReturnCodeType::HardReboot => (
+                    "Restart required, started by the installer".to_string(),
+                    "Success, hard restart",
+                ),
+                ReturnCodeType::Retry => (
+                    match code {
+                        1618 => "Another installation is in progress, or the welcome prompt timed out (`UI.DefaultExitCode`)".to_string(),
+                        1602 => "The user deferred the installation (`UI.DeferExitCode`)".to_string(),
+                        _ => "The installation did not run".to_string(),
+                    },
+                    "Retry later",
+                ),
+                ReturnCodeType::Failed => ("Failed".to_string(), "Fail"),
+            };
+            ReturnRow {
+                code,
+                meaning,
+                action,
+            }
+        })
+        .collect();
+    for (code, meaning) in [
+        (
+            60001,
+            "Unhandled error in the deployment script; read the log",
+        ),
+        (60008, "The toolkit could not load or open its session"),
+    ] {
+        if !out.iter().any(|r| r.code == code) {
+            out.push(ReturnRow {
+                code,
+                meaning: meaning.into(),
+                action: "Fail",
+            });
         }
     }
+    out
 }
 
 /// Everything Intune is told about a package as a Windows app (Win32), apart from its
@@ -441,32 +481,9 @@ pub fn intune_values(p: &Project, intunewin: &str, detect_script: &str) -> Vec<I
     out
 }
 
-/// The return codes as Intune takes them: the package's success and restart codes, and
-/// the toolkit's codes for "try again later". Anything else fails.
+/// The return codes as Intune takes them, each with its type. Anything not listed fails.
 fn intune_return_codes(p: &Project) -> Vec<(i64, ReturnCodeType)> {
-    let d = &p.deployment;
-    let codes = d
-        .success_exit_codes
-        .iter()
-        .map(|c| (*c, ReturnCodeType::Success))
-        .chain(d.reboot_exit_codes.iter().map(|c| {
-            (
-                *c,
-                if *c == 1641 {
-                    ReturnCodeType::HardReboot
-                } else {
-                    ReturnCodeType::SoftReboot
-                },
-            )
-        }))
-        .chain([(1618, ReturnCodeType::Retry), (1602, ReturnCodeType::Retry)]);
-    let mut out: Vec<(i64, ReturnCodeType)> = Vec::new();
-    for (code, kind) in codes {
-        if !out.iter().any(|(c, _)| *c == code) {
-            out.push((code, kind));
-        }
-    }
-    out
+    p.deployment.return_codes()
 }
 
 /// `codes` with `preferred` moved to the front when it is there.
@@ -943,6 +960,30 @@ mod tests {
         assert!(r.contains("| 1707 | Success | Success |"), "{r}");
         assert!(r.contains("| 3010 | Restart required | Success, restart |"));
         assert!(r.contains("| 1602 | The user deferred the installation (`UI.DeferExitCode`)"));
+
+        // Each code with the type the package gives it, for the notes and for Intune.
+        p.deployment.reboot_exit_codes = vec![3010, 1641, 194];
+        p.deployment.hard_reboot_exit_codes = vec![1641, 194];
+        p.deployment.retry_exit_codes = vec![1618, 1602, 112];
+        p.deployment.failure_exit_codes = vec![1];
+        let r = readme_deploy(&p, &info(false, false, false)).unwrap();
+        assert!(
+            r.contains(
+                "| 194 | Restart required, started by the installer | Success, hard restart |"
+            ),
+            "{r}"
+        );
+        assert!(
+            r.contains("| 112 | The installation did not run | Retry later |"),
+            "{r}"
+        );
+        assert!(r.contains("| 1 | Failed | Fail |"), "{r}");
+        assert!(r.contains("| 60001 |"));
+        let types = intune_return_codes(&p);
+        assert!(types.contains(&(194, ReturnCodeType::HardReboot)));
+        assert!(types.contains(&(3010, ReturnCodeType::SoftReboot)));
+        assert!(types.contains(&(112, ReturnCodeType::Retry)));
+        assert!(types.contains(&(1, ReturnCodeType::Failed)));
     }
 
     #[test]

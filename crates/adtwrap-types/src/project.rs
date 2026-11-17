@@ -258,10 +258,80 @@ pub struct Deployment {
     pub mount_wim: bool,
     pub success_exit_codes: Vec<i64>,
     pub reboot_exit_codes: Vec<i64>,
+    /// Restart codes the deployment tools treat as a hard restart; the other restart codes
+    /// are soft. Each is a restart code too.
+    pub hard_reboot_exit_codes: Vec<i64>,
+    /// Codes the deployment tools try again later: the install did not run (another
+    /// install was busy, the user deferred).
+    pub retry_exit_codes: Vec<i64>,
+    /// Codes named as failures for the deployment tools; a code in no list fails anyway.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub failure_exit_codes: Vec<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub install_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub install_title: Option<String>,
+}
+
+/// What a return code means to the deployment tools.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ReturnCodeKind {
+    Success,
+    SoftReboot,
+    HardReboot,
+    Retry,
+    Failed,
+}
+
+impl ReturnCodeKind {
+    /// As the Intune admin center shows it.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Success => "Success",
+            Self::SoftReboot => "Soft reboot",
+            Self::HardReboot => "Hard reboot",
+            Self::Retry => "Retry",
+            Self::Failed => "Failed",
+        }
+    }
+}
+
+impl Deployment {
+    /// Every return code the package names, each with what it means, in the order the
+    /// lists give them: success, restarts, retries, failures. A code named twice keeps its
+    /// first meaning.
+    pub fn return_codes(&self) -> Vec<(i64, ReturnCodeKind)> {
+        let restart = |c: &i64| {
+            if self.hard_reboot_exit_codes.contains(c) {
+                ReturnCodeKind::HardReboot
+            } else {
+                ReturnCodeKind::SoftReboot
+            }
+        };
+        let all = self
+            .success_exit_codes
+            .iter()
+            .map(|c| (*c, ReturnCodeKind::Success))
+            .chain(self.reboot_exit_codes.iter().map(|c| (*c, restart(c))))
+            .chain(
+                self.retry_exit_codes
+                    .iter()
+                    .map(|c| (*c, ReturnCodeKind::Retry)),
+            )
+            .chain(
+                self.failure_exit_codes
+                    .iter()
+                    .map(|c| (*c, ReturnCodeKind::Failed)),
+            );
+        let mut out: Vec<(i64, ReturnCodeKind)> = Vec::new();
+        for (code, kind) in all {
+            if !out.iter().any(|(c, _)| *c == code) {
+                out.push((code, kind));
+            }
+        }
+        out
+    }
 }
 
 impl Default for Deployment {
@@ -277,6 +347,9 @@ impl Default for Deployment {
             mount_wim: false,
             success_exit_codes: vec![0],
             reboot_exit_codes: vec![1641, 3010],
+            hard_reboot_exit_codes: vec![1641],
+            retry_exit_codes: vec![1618, 1602],
+            failure_exit_codes: Vec::new(),
             install_name: None,
             install_title: None,
         }
