@@ -3,7 +3,9 @@
 A Windows desktop app (and command line) that wraps MSI and EXE installers in
 [PSAppDeployToolkit](https://psappdeploytoolkit.com/) v4 packages.
 
-Version 0.2.0. See [CHANGELOG.md](CHANGELOG.md) for what changed.
+Version 0.5.0. Download the MSI or the portable zip from
+[Releases](https://github.com/Selle3D/adtwrap/releases); see [CHANGELOG.md](CHANGELOG.md) for
+what changed.
 
 **What works**
 
@@ -12,6 +14,12 @@ Version 0.2.0. See [CHANGELOG.md](CHANGELOG.md) for what changed.
 - Test runs in Windows Sandbox or on this machine, with leftover checks, scenario checks and
   detection suggestions.
 - Upgrade rules that remove earlier versions before the install.
+- Company templates for packaging standards, and the company's own toolkit functions as steps.
+- Settings and installers for each user of a package that installs as SYSTEM, through Active
+  Setup.
+- Several packagers on the same company folders on a file share: a new packager finds the
+  companies in one folder, nothing anyone saves is lost when they work at the same time, and
+  each window shows what the others changed (see Working as a team).
 - A native `.intunewin` file for Intune and publishing it through Microsoft Graph,
   `Publish-SCCM.ps1` for Configuration Manager, and a zip with a detection script for Omnissa
   Workspace ONE UEM.
@@ -64,6 +72,7 @@ Project arguments default to the current folder.
 | `new-version <project> <version> [--from file]` | Start a new version from the previous one. |
 | `sandbox start` / `step` / `changes` / `update` / `connect` / `status` / `end` | One sandbox that stays open between steps (see Sessions). |
 | `index [filter] [--rescan]` | List the company's packages; `--rescan` rebuilds the index from the folders. |
+| `cleanup [project] [--apply]` | What the last sandbox uninstall left behind, as Post-Uninstall steps; `--apply` adds them. |
 | `catalog list [filter]` / `catalog show <name>` | The PSADT command catalog. |
 | `footprint <file.tsv> [--judge] [--builtin]` | Show what a sandbox difference file leaves after the ignore lists. |
 | `psadt` | PSAppDeployToolkit versions available locally. |
@@ -86,6 +95,8 @@ The **Publish** step hands a build to the deployment tools. Build first; it uses
   its detection script, and distributes it. The window needs the Configuration Manager console
   on the same computer. adtwrap makes the script again from the project and company settings
   and refuses to run the one in `Release\SCCM` if it differs, so build again after any change.
+  Its output shows line by line, and Cancel (or closing the window) stops it and everything
+  it started.
 - **Intune.** adtwrap builds the `.intunewin` file. "Publish to Intune" (or
   `adtwrap publish intune`) adds it as a Windows app (Win32) through Microsoft Graph: name,
   description, publisher, version, information URL, notes, categories, logo, install and
@@ -94,8 +105,10 @@ The **Publish** step hands a build to the deployment tools. Build first; it uses
   published to Intune from adtwrap (Update installs over it, Replace has Intune uninstall it
   first). That app's id comes from the earlier version's `Documentation\published.json` on
   the share, so adtwrap first checks in Intune that it is a Win32 app of the same name in
-  another version, and supersedes nothing (with a warning) when it is not. A version Intune
-  already has is refused. Assign the app in the admin center. The Intune app's id, your user
+  another version, and supersedes nothing (with a warning) when it is not. Intune refuses a
+  version it already has; when adtwrap has that version on record as published, the window
+  asks first, since the app may have been deleted in Intune since. Assign the app in the
+  admin center. The Intune app's id, your user
   name and the time are kept in `Documentation\published.json`. "Copy values" lists the same
   values for adding the app by hand.
 
@@ -154,12 +167,15 @@ values" lists each field of the Win32 app with a copy button.
 Settings → Publishing switches Intune, SCCM and Workspace ONE on or off (also
 `adtwrap features`). Intune and SCCM are on by default, Workspace ONE is off. A tool that is off
 is hidden in the window and skipped at build; with all three off the Publish step is hidden.
+A company can decide this for everyone (see Working as a team).
 
 ### Testing in Windows Sandbox
 
 A test run starts a fresh Windows Sandbox, maps the release read-only and runs the steps as
 SYSTEM, as a real deployment does. The sandbox folder is `%USERPROFILE%\.adtwrap\sandbox`
 unless Settings → Test and sandbox → Work folder names another one; it cannot be under AppData.
+Each run gets a folder of its own there; older ones are cleared out, keeping the five newest and
+any from the last day.
 Network access in the sandbox is off by default; Settings → Test and sandbox turns it on
 (`--network` on the command line).
 
@@ -280,13 +296,16 @@ the window, or the list is empty and PSES is never started.
 
 Build makes `Release\` and lists what to fix; Test runs it in Windows Sandbox or on this
 machine. The title bar has Build and "Build and test", which builds and then tests with the
-choices on the Test step. A problem in a list jumps to its field. Dots on Build, Test and
+choices on the Test step; "Cancel test" while it builds keeps the build and skips the test.
+Anything that reaches outside the window or cannot be undone (publishing, taking over a
+package, a test on this computer, leaving while something runs) asks first. A problem in a list jumps to its field. Dots on Build, Test and
 Publish show whether the build is current, the last test passed and the package is ready to
 publish. The window reopens a package on the step you left it on.
 
 **Settings** has tabs: App (theme, start-up, naming, your own author and language for new
-packages), Company, Templates, Test and sandbox, Toolkit and Publishing. A company is added in
-a dialog; the Company tab lists the companies and the footprint ignore list. "Open the last
+packages), Company, Templates, Test and sandbox, Toolkit and Publishing. A company is added
+with "Find companies in a folder…" or set up with "Create a new company…"; the Company tab
+lists the companies, the company's name in adtwrap and the footprint ignore list. "Open the last
 package again" is on by default. Test and sandbox also holds the default choices for the Test
 step.
 
@@ -355,6 +374,7 @@ A `.reg` file imports its settings; a `.png` or `.ico` becomes the icon.
 | Keys | Does |
 | --- | --- |
 | Ctrl+N / Ctrl+O | New package / search the company's packages |
+| Ctrl+S | Save everything waiting: the package, NOTES.md and any open script or module |
 | Ctrl+B / Ctrl+Shift+B | Build / build and test |
 | Ctrl+T | Test |
 | Ctrl+1 to Ctrl+9 | Go to step 1 to 9 |
