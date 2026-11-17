@@ -1051,7 +1051,15 @@ fn script(tp: Tp) -> impl IntoView {
         spec,
         has,
         writable(tp.company),
-        Signal::stored(None),
+        // As read with the template: a removal before the editor is opened is checked
+        // against it.
+        Signal::derive(move || {
+            tp.open.with(|o| {
+                o.as_ref()
+                    .map(|o| o.script_mark.clone())
+                    .filter(|m| !m.is_empty())
+            })
+        }),
         (),
         after,
     )

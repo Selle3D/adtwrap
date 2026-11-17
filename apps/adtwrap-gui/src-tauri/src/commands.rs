@@ -541,6 +541,9 @@ pub struct TemplateView {
     images: std::collections::BTreeMap<String, String>,
     /// The template has its own `Invoke-AppDeployToolkit.ps1`.
     has_script: bool,
+    /// The mark of that script as read with the template, so it can be removed without
+    /// opening it, and not over a colleague's newer one.
+    script_mark: String,
     /// The mark of the settings as read; a save names it (`read_as`), and is refused when
     /// someone else has saved the template since.
     version: String,
@@ -601,6 +604,7 @@ fn template_view(t: adtwrap_workspace::Template) -> TemplateView {
         problems,
         images,
         has_script: script.is_file(),
+        script_mark: adtwrap_workspace::template::file_mark(&script),
         version: adtwrap_workspace::template::file_mark(
             &t.dir.join(adtwrap_types::template::TEMPLATE_FILE),
         ),
@@ -824,7 +828,10 @@ pub fn extensions_save(
     let c = state.named(&company)?;
     let path = extensions_file(&c, template.as_deref())?;
     let _turn = adtwrap_workspace::lock::company(&c.root).map_err(e)?;
-    if read_as.is_some_and(|mark| mark != adtwrap_workspace::template::file_mark(&path)) {
+    if read_as
+        .as_ref()
+        .is_some_and(|mark| *mark != adtwrap_workspace::template::file_mark(&path))
+    {
         return Err(
             "The extension module was changed by someone else since it was read here; reload it and make the change again"
                 .into(),
@@ -832,6 +839,12 @@ pub fn extensions_save(
     }
     if text.trim().is_empty() {
         if path.is_file() {
+            if read_as.is_none() {
+                return Err(
+                    "Not removed: it was not read here first, so a colleague's newer one could be lost; reload and remove it again"
+                        .into(),
+                );
+            }
             std::fs::remove_file(&path).map_err(e)?;
         }
         return Ok(None);
@@ -857,13 +870,22 @@ pub fn template_script_save(
     let _turn = adtwrap_workspace::lock::company(&c.root).map_err(e)?;
     // The whole text comes from one window: a script someone else has saved since it was
     // read here is left as it is.
-    if read_as.is_some_and(|mark| mark != adtwrap_workspace::template::file_mark(&path)) {
+    if read_as
+        .as_ref()
+        .is_some_and(|mark| *mark != adtwrap_workspace::template::file_mark(&path))
+    {
         return Err(format!(
             "The script of the template {name} was changed by someone else since it was read here; reload it and make the change again"
         ));
     }
     if text.trim().is_empty() {
         if path.is_file() {
+            if read_as.is_none() {
+                return Err(
+                    "Not removed: it was not read here first, so a colleague's newer one could be lost; reload and remove it again"
+                        .into(),
+                );
+            }
             std::fs::remove_file(&path).map_err(e)?;
         }
         return Ok(ScriptSaved {

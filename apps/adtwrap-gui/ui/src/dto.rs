@@ -252,6 +252,10 @@ pub struct TemplateView {
     pub problems: Vec<(String, String)>,
     pub images: std::collections::BTreeMap<String, String>,
     pub has_script: bool,
+    /// The mark of the template's script as read with it, for a removal before the editor
+    /// is opened.
+    #[serde(default)]
+    pub script_mark: String,
     /// The mark of the settings as read; a save names it, and is refused when someone else
     /// has saved the template since.
     #[serde(default)]
