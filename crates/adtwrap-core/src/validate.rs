@@ -114,7 +114,85 @@ pub fn validate(
     validate_detection(project, &mut out);
     validate_upgrade(project, &mut out);
     validate_per_user(project, package_files, &mut out);
+    validate_intune(project, &mut out);
     out
+}
+
+/// The Intune delivery settings: what Intune would refuse, or what cannot be meant.
+fn validate_intune(project: &Project, out: &mut Vec<Diagnostic>) {
+    let d = &project.intune;
+    if let Some(m) = d.max_run_minutes
+        && !(1..=1440).contains(&m)
+    {
+        out.push(Diagnostic::error(
+            "intune.max_run_minutes",
+            "must be from 1 to 1440 minutes",
+        ));
+    }
+    if d.min_processors == Some(0) {
+        out.push(Diagnostic::warning(
+            "intune.min_processors",
+            "0 asks for nothing; leave it empty",
+        ));
+    }
+    for (i, r) in d.requirement_scripts.iter().enumerate() {
+        if r.name.trim().is_empty() {
+            out.push(Diagnostic::error(
+                format!("intune.requirement_scripts[{i}].name"),
+                "is required: the admin center lists requirements by it",
+            ));
+        }
+        if r.script.trim().is_empty() {
+            out.push(Diagnostic::error(
+                format!("intune.requirement_scripts[{i}].script"),
+                "is empty",
+            ));
+        }
+    }
+    for (i, dep) in d.dependencies.iter().enumerate() {
+        let package = dep
+            .package
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let id = dep
+            .app_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let at = format!("intune.dependencies[{i}]");
+        match (package, id) {
+            (None, None) => out.push(Diagnostic::error(at, "names no package and no app id")),
+            (Some(_), Some(_)) => out.push(Diagnostic::warning(
+                at,
+                "has both a package and an app id; the app id is used",
+            )),
+            (Some(p), None)
+                if !(2..=3).contains(
+                    &p.split(['\\', '/'])
+                        .filter(|s| !s.trim().is_empty())
+                        .count(),
+                ) =>
+            {
+                out.push(Diagnostic::error(
+                    at,
+                    "write the package as Vendor\\App or Vendor\\App\\Version",
+                ));
+            }
+            _ => {}
+        }
+    }
+    if d.native_detection == Some(true)
+        && project
+            .detection
+            .iter()
+            .any(|r| matches!(r, adtwrap_types::DetectionRule::Script { .. }))
+    {
+        out.push(Diagnostic::warning(
+            "intune.native_detection",
+            "a script rule has no Intune rule of its own, so the detection script is sent instead",
+        ));
+    }
 }
 
 /// Commands that already write into every user's profile.

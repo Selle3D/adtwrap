@@ -108,7 +108,18 @@ The **Publish** step hands a build to the deployment tools. Build first; it uses
   another version, and supersedes nothing (with a warning) when it is not. Intune refuses a
   version it already has; when adtwrap has that version on record as published, the window
   asks first, since the app may have been deleted in Intune since. Assign the app in the
-  admin center. The Intune app's id, your user
+  admin center: adtwrap never assigns it to anyone.
+
+  **Intune delivery** (`[intune]` in `adtwrap.toml`, or a template's standard) sets the rest
+  of the app as Intune takes it: the maximum installation time, the device restart behaviour,
+  minimum free disk space, memory, logical processors and CPU speed, requirement scripts
+  (the device qualifies when the script writes `True`), and dependencies. A dependency is
+  another package of the company, `Vendor\App` for its newest version published to Intune
+  from adtwrap or `Vendor\App\Version`, or an Intune app id; Intune installs it first, or
+  with "Install it automatically" off only waits for it. A dependency that names nothing
+  published stops the publish before anything is sent. With "Use Intune's own detection
+  rules" on, MSI, file and registry rules go to Intune as its own rules, readable in the
+  admin center; a script rule, an HKCU rule or a file date keeps the detection script. The Intune app's id, your user
   name and the time are kept in `Documentation\published.json`. "Copy values" lists the same
   values for adding the app by hand.
 

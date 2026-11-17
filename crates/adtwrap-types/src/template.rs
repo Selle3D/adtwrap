@@ -14,7 +14,8 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Action, DeployMode, DeploymentKind, InstallAs, ParamValue, Phase, ProcessToClose, Project,
+    Action, DeployMode, DeploymentKind, InstallAs, IntuneDelivery, ParamValue, Phase,
+    ProcessToClose, Project,
 };
 
 pub const TEMPLATE_FILE: &str = "template.toml";
@@ -38,6 +39,10 @@ pub struct TemplateSettings {
     pub behaviour: TemplateBehaviour,
     #[serde(skip_serializing_if = "TemplatePortal::is_empty")]
     pub portal: TemplatePortal,
+    /// The company's standard for Intune delivery: requirements, dependencies, run time,
+    /// restart and detection.
+    #[serde(skip_serializing_if = "IntuneDelivery::is_empty")]
+    pub intune: IntuneDelivery,
     #[serde(skip_serializing_if = "TemplateBranding::is_empty")]
     pub branding: TemplateBranding,
     /// `config.psd1` values, merged into the package's `[config]`.
@@ -195,6 +200,44 @@ impl Shown for bool {
 impl Shown for u32 {
     fn shown(&self) -> String {
         self.to_string()
+    }
+}
+impl Shown for crate::project::IntuneRestart {
+    fn shown(&self) -> String {
+        match self {
+            Self::BasedOnReturnCode => "based on the return code",
+            Self::Allow => "allow",
+            Self::Suppress => "suppress",
+            Self::Force => "force",
+        }
+        .into()
+    }
+}
+impl Shown for Vec<crate::project::RequirementScript> {
+    fn shown(&self) -> String {
+        if self.is_empty() {
+            return "none".into();
+        }
+        self.iter()
+            .map(|r| r.name.clone())
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+}
+impl Shown for Vec<crate::project::IntuneDependency> {
+    fn shown(&self) -> String {
+        if self.is_empty() {
+            return "none".into();
+        }
+        self.iter()
+            .map(|d| {
+                d.package
+                    .clone()
+                    .or_else(|| d.app_id.clone())
+                    .unwrap_or_default()
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
     }
 }
 impl Shown for String {
@@ -517,6 +560,54 @@ impl TemplateSettings {
             &mut project.portal.categories,
         );
 
+        let t = &self.intune;
+        let i = &mut project.intune;
+        put_opt(
+            c,
+            "intune.max_run_minutes",
+            &t.max_run_minutes,
+            &mut i.max_run_minutes,
+        );
+        put_opt(c, "intune.restart", &t.restart, &mut i.restart);
+        put_opt(
+            c,
+            "intune.min_free_disk_mb",
+            &t.min_free_disk_mb,
+            &mut i.min_free_disk_mb,
+        );
+        put_opt(
+            c,
+            "intune.min_memory_mb",
+            &t.min_memory_mb,
+            &mut i.min_memory_mb,
+        );
+        put_opt(
+            c,
+            "intune.min_processors",
+            &t.min_processors,
+            &mut i.min_processors,
+        );
+        put_opt(c, "intune.min_cpu_mhz", &t.min_cpu_mhz, &mut i.min_cpu_mhz);
+        put_opt(
+            c,
+            "intune.native_detection",
+            &t.native_detection,
+            &mut i.native_detection,
+        );
+        // Lists only when the template has some: an empty one says nothing.
+        put(
+            c,
+            "intune.requirement_scripts",
+            &(!t.requirement_scripts.is_empty()).then(|| t.requirement_scripts.clone()),
+            &mut i.requirement_scripts,
+        );
+        put(
+            c,
+            "intune.dependencies",
+            &(!t.dependencies.is_empty()).then(|| t.dependencies.clone()),
+            &mut i.dependencies,
+        );
+
         for (section, keys) in &self.config {
             let target = project.config.entry(section.clone()).or_default();
             for (key, value) in keys {
@@ -646,6 +737,7 @@ impl TemplateSettings {
                 categories: (!project.portal.categories.is_empty())
                     .then(|| project.portal.categories.clone()),
             },
+            intune: project.intune.clone(),
             branding: TemplateBranding::default(),
             config: project.config.clone(),
             install: steps(DeploymentKind::Install),

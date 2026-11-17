@@ -859,6 +859,7 @@ pub fn view() -> impl IntoView {
             <Show when=move || c.publish_target.get() == "sccm">{log_view(log, publish_line)}</Show>
             {result("sccm")}
         </section>
+        {crate::delivery::package_section()}
         <section class="group" data-feature="intune">
             <h3>"Intune"</h3>
             // Keyed on the file: a new reading of the release must not rebuild the card, which

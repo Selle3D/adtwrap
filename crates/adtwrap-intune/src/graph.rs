@@ -80,6 +80,141 @@ pub struct Win32App {
     /// `1607`, ...
     pub min_windows_release: String,
     pub detection_script: String,
+    /// Intune's own detection rules, used in place of the script when there are any.
+    pub detection_rules: Vec<NativeRule>,
+    pub delivery: Delivery,
+}
+
+/// How Intune delivers the app beyond the package: requirements, dependencies, run time and
+/// restart.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Delivery {
+    pub max_run_minutes: Option<u32>,
+    /// Graph's `deviceRestartBehavior`: `basedOnReturnCode`, `allow`, `suppress`, `force`.
+    pub restart: Option<String>,
+    pub min_free_disk_mb: Option<u32>,
+    pub min_memory_mb: Option<u32>,
+    pub min_processors: Option<u32>,
+    pub min_cpu_mhz: Option<u32>,
+    pub requirement_scripts: Vec<RequirementScript>,
+    pub dependencies: Vec<Dependency>,
+}
+
+/// A PowerShell requirement: the device may have the app when the script writes `True`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RequirementScript {
+    pub name: String,
+    pub script: String,
+    pub run_as_32bit: bool,
+}
+
+/// An app that must be on the device first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Dependency {
+    /// The Intune app's id.
+    pub app_id: String,
+    /// What the admin center calls it, for messages.
+    pub label: String,
+    /// Intune installs it when it is missing; otherwise it only waits for it.
+    pub auto_install: bool,
+}
+
+/// One of Intune's own detection rules. Operations and operators are Graph's names
+/// (`exists`, `version`, `greaterThanOrEqual`, ...).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NativeRule {
+    ProductCode {
+        product_code: String,
+        /// The operator and version, when the version is compared.
+        version: Option<(String, String)>,
+    },
+    Registry {
+        key_path: String,
+        value_name: Option<String>,
+        check_32bit: bool,
+        operation: String,
+        operator: String,
+        value: Option<String>,
+    },
+    File {
+        path: String,
+        name: String,
+        check_32bit: bool,
+        operation: String,
+        operator: String,
+        value: Option<String>,
+    },
+}
+
+impl NativeRule {
+    fn json(&self) -> Value {
+        match self {
+            Self::ProductCode {
+                product_code,
+                version,
+            } => {
+                let (op, v) = version
+                    .clone()
+                    .unwrap_or_else(|| ("notConfigured".into(), String::new()));
+                let mut r = json!({
+                    "@odata.type": "#microsoft.graph.win32LobAppProductCodeRule",
+                    "ruleType": "detection",
+                    "productCode": product_code,
+                    "productVersionOperator": op,
+                });
+                if !v.is_empty() {
+                    r["productVersion"] = json!(v);
+                }
+                r
+            }
+            Self::Registry {
+                key_path,
+                value_name,
+                check_32bit,
+                operation,
+                operator,
+                value,
+            } => {
+                let mut r = json!({
+                    "@odata.type": "#microsoft.graph.win32LobAppRegistryRule",
+                    "ruleType": "detection",
+                    "check32BitOn64System": check_32bit,
+                    "keyPath": key_path,
+                    "operationType": operation,
+                    "operator": operator,
+                });
+                if let Some(n) = value_name {
+                    r["valueName"] = json!(n);
+                }
+                if let Some(v) = value {
+                    r["comparisonValue"] = json!(v);
+                }
+                r
+            }
+            Self::File {
+                path,
+                name,
+                check_32bit,
+                operation,
+                operator,
+                value,
+            } => {
+                let mut r = json!({
+                    "@odata.type": "#microsoft.graph.win32LobAppFileSystemRule",
+                    "ruleType": "detection",
+                    "check32BitOn64System": check_32bit,
+                    "path": path,
+                    "fileOrFolderName": name,
+                    "operationType": operation,
+                    "operator": operator,
+                });
+                if let Some(v) = value {
+                    r["comparisonValue"] = json!(v);
+                }
+                r
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -267,6 +402,26 @@ impl<'a> Graph<'a> {
             },
             None => None,
         };
+        // Checked before anything is made: a dependency Intune does not have would leave
+        // an app that can never install.
+        for d in &app.delivery.dependencies {
+            progress(Progress::Step(format!(
+                "Checking the dependency {}",
+                d.label
+            )));
+            let found = self.app(&d.app_id)?;
+            let win32 = found.as_ref().is_some_and(|f| {
+                f["@odata.type"]
+                    .as_str()
+                    .is_none_or(|t| t == "#microsoft.graph.win32LobApp")
+            });
+            if !win32 {
+                return Err(Error::Failed(format!(
+                    "The dependency {} (app {}) is not a Windows app (Win32) in Intune; publish it first, or correct it under Intune delivery",
+                    d.label, d.app_id
+                )));
+            }
+        }
         self.check_cancel()?;
 
         progress(Progress::Step("Creating the app".into()));
@@ -469,19 +624,20 @@ impl<'a> Graph<'a> {
             })),
         )?;
 
-        if let Some((old, kind)) = supersede {
-            progress(Progress::Step("Superseding the previous version".into()));
+        // One call with every relationship: it sets the app's relationships as a whole.
+        let relationships = relationships(supersede, &app.delivery.dependencies);
+        if !relationships.is_empty() {
+            let what = match (supersede.is_some(), app.delivery.dependencies.is_empty()) {
+                (true, true) => "Superseding the previous version",
+                (false, _) => "Setting the dependencies",
+                (true, false) => "Superseding the previous version and setting the dependencies",
+            };
+            progress(Progress::Step(what.into()));
             self.call(
-                "Superseding the previous version",
+                what,
                 "POST",
                 &format!("{app_url}/updateRelationships"),
-                Some(json!({
-                    "relationships": [{
-                        "@odata.type": "#microsoft.graph.mobileAppSupersedence",
-                        "targetId": old,
-                        "supersedenceType": kind.graph(),
-                    }]
-                })),
+                Some(json!({ "relationships": relationships })),
             )?;
         }
         Ok(())
@@ -574,23 +730,29 @@ pub fn app_body(app: &Win32App, setup_file: &str) -> Value {
         "installExperience": {
             "@odata.type": "microsoft.graph.win32LobAppInstallExperience",
             "runAsAccount": if app.run_as_system { "system" } else { "user" },
-            "deviceRestartBehavior": "basedOnReturnCode",
+            "deviceRestartBehavior": app.delivery.restart.as_deref().unwrap_or("basedOnReturnCode"),
         },
         "returnCodes": app.return_codes.iter().map(|(c, t)| json!({
             "@odata.type": "#microsoft.graph.win32LobAppReturnCode",
             "returnCode": c,
             "type": t,
         })).collect::<Vec<_>>(),
-        "rules": [{
-            "@odata.type": "#microsoft.graph.win32LobAppPowerShellScriptRule",
-            "ruleType": "detection",
-            "enforceSignatureCheck": false,
-            "runAs32Bit": false,
-            "scriptContent": crate::base64(app.detection_script.as_bytes()),
-            "operationType": "notConfigured",
-            "operator": "notConfigured",
-        }],
+        "rules": rules(app),
     });
+    let d = &app.delivery;
+    if let Some(m) = d.max_run_minutes {
+        b["installExperience"]["maxRunTimeInMinutes"] = json!(m);
+    }
+    for (key, value) in [
+        ("minimumFreeDiskSpaceInMB", d.min_free_disk_mb),
+        ("minimumMemoryInMB", d.min_memory_mb),
+        ("minimumNumberOfProcessors", d.min_processors),
+        ("minimumCpuSpeedInMHz", d.min_cpu_mhz),
+    ] {
+        if let Some(v) = value {
+            b[key] = json!(v);
+        }
+    }
     if let Some(u) = &app.information_url {
         b["informationUrl"] = json!(u);
     }
@@ -605,6 +767,61 @@ pub fn app_body(app: &Win32App, setup_file: &str) -> Value {
         });
     }
     b
+}
+
+/// The detection rules (Intune's own when there are any, else the script) and the
+/// requirement scripts.
+fn rules(app: &Win32App) -> Vec<Value> {
+    let mut out: Vec<Value> = if app.detection_rules.is_empty() {
+        vec![json!({
+            "@odata.type": "#microsoft.graph.win32LobAppPowerShellScriptRule",
+            "ruleType": "detection",
+            "enforceSignatureCheck": false,
+            "runAs32Bit": false,
+            "scriptContent": crate::base64(app.detection_script.as_bytes()),
+            "operationType": "notConfigured",
+            "operator": "notConfigured",
+        })]
+    } else {
+        app.detection_rules.iter().map(NativeRule::json).collect()
+    };
+    out.extend(app.delivery.requirement_scripts.iter().map(|r| {
+        json!({
+            "@odata.type": "#microsoft.graph.win32LobAppPowerShellScriptRule",
+            "ruleType": "requirement",
+            "displayName": r.name,
+            "enforceSignatureCheck": false,
+            "runAs32Bit": r.run_as_32bit,
+            "runAsAccount": "system",
+            "scriptContent": crate::base64(r.script.as_bytes()),
+            "operationType": "boolean",
+            "operator": "equal",
+            "comparisonValue": "True",
+        })
+    }));
+    out
+}
+
+/// The app's relationships: the version it supersedes and the apps it depends on.
+fn relationships(supersede: Option<(&str, Supersedence)>, deps: &[Dependency]) -> Vec<Value> {
+    let mut out: Vec<Value> = supersede
+        .map(|(old, kind)| {
+            json!({
+                "@odata.type": "#microsoft.graph.mobileAppSupersedence",
+                "targetId": old,
+                "supersedenceType": kind.graph(),
+            })
+        })
+        .into_iter()
+        .collect();
+    out.extend(deps.iter().map(|d| {
+        json!({
+            "@odata.type": "#microsoft.graph.mobileAppDependency",
+            "targetId": d.app_id,
+            "dependencyType": if d.auto_install { "autoInstall" } else { "detect" },
+        })
+    }));
+    out
 }
 
 fn id_of(v: &Value, what: &str) -> Result<String> {
@@ -777,6 +994,8 @@ mod tests {
             architectures: "x64".into(),
             min_windows_release: "1607".into(),
             detection_script: "exit 0".into(),
+            detection_rules: Vec::new(),
+            delivery: Delivery::default(),
         }
     }
 
@@ -1126,6 +1345,109 @@ mod tests {
             let p = supersede_problem(f.as_ref(), "x", &a).unwrap();
             assert!(p.contains(why), "{p}");
         }
+    }
+
+    /// Requirements, run time, restart, Intune's own detection rules and the requirement
+    /// scripts are in the body as Graph names them.
+    #[test]
+    fn delivery_settings_are_in_the_body() {
+        let mut a = app();
+        let body = app_body(&a, "Invoke-AppDeployToolkit.exe");
+        assert_eq!(
+            body["installExperience"]["deviceRestartBehavior"],
+            "basedOnReturnCode"
+        );
+        assert!(
+            body["installExperience"]
+                .get("maxRunTimeInMinutes")
+                .is_none()
+        );
+        assert!(body.get("minimumFreeDiskSpaceInMB").is_none());
+        assert_eq!(body["rules"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            body["rules"][0]["@odata.type"],
+            "#microsoft.graph.win32LobAppPowerShellScriptRule"
+        );
+
+        a.delivery = Delivery {
+            max_run_minutes: Some(120),
+            restart: Some("suppress".into()),
+            min_free_disk_mb: Some(2048),
+            min_memory_mb: Some(4096),
+            min_processors: Some(2),
+            min_cpu_mhz: None,
+            requirement_scripts: vec![RequirementScript {
+                name: "Not on AVD".into(),
+                script: "$true".into(),
+                run_as_32bit: false,
+            }],
+            dependencies: Vec::new(),
+        };
+        a.detection_rules = vec![
+            NativeRule::ProductCode {
+                product_code: "{23170F69-40C1-2702-2501-000001000000}".into(),
+                version: Some(("greaterThanOrEqual".into(), "25.01".into())),
+            },
+            NativeRule::Registry {
+                key_path: r"HKEY_LOCAL_MACHINE\SOFTWARE\7-Zip".into(),
+                value_name: Some("Path".into()),
+                check_32bit: false,
+                operation: "exists".into(),
+                operator: "notConfigured".into(),
+                value: None,
+            },
+        ];
+        let body = app_body(&a, "Invoke-AppDeployToolkit.exe");
+        assert_eq!(body["installExperience"]["maxRunTimeInMinutes"], 120);
+        assert_eq!(
+            body["installExperience"]["deviceRestartBehavior"],
+            "suppress"
+        );
+        assert_eq!(body["minimumFreeDiskSpaceInMB"], 2048);
+        assert_eq!(body["minimumMemoryInMB"], 4096);
+        assert_eq!(body["minimumNumberOfProcessors"], 2);
+        assert!(body.get("minimumCpuSpeedInMHz").is_none());
+        let rules = body["rules"].as_array().unwrap();
+        assert_eq!(rules.len(), 3);
+        assert_eq!(
+            rules[0]["@odata.type"],
+            "#microsoft.graph.win32LobAppProductCodeRule"
+        );
+        assert_eq!(rules[0]["productVersionOperator"], "greaterThanOrEqual");
+        assert_eq!(
+            rules[1]["@odata.type"],
+            "#microsoft.graph.win32LobAppRegistryRule"
+        );
+        assert_eq!(rules[1]["ruleType"], "detection");
+        assert!(rules[1].get("comparisonValue").is_none());
+        assert_eq!(rules[2]["ruleType"], "requirement");
+        assert_eq!(rules[2]["displayName"], "Not on AVD");
+        assert_eq!(rules[2]["operationType"], "boolean");
+        assert_eq!(rules[2]["comparisonValue"], "True");
+    }
+
+    /// Supersedence and dependencies go in one set of relationships.
+    #[test]
+    fn supersedence_and_dependencies_are_one_set() {
+        let deps = vec![
+            Dependency {
+                app_id: "dep-1".into(),
+                label: "Microsoft\\VC++".into(),
+                auto_install: true,
+            },
+            Dependency {
+                app_id: "dep-2".into(),
+                label: "x".into(),
+                auto_install: false,
+            },
+        ];
+        let r = relationships(Some(("old", Supersedence::Replace)), &deps);
+        assert_eq!(r.len(), 3);
+        assert_eq!(r[0]["supersedenceType"], "replace");
+        assert_eq!(r[1]["@odata.type"], "#microsoft.graph.mobileAppDependency");
+        assert_eq!(r[1]["dependencyType"], "autoInstall");
+        assert_eq!(r[2]["dependencyType"], "detect");
+        assert!(relationships(None, &[]).is_empty());
     }
 
     #[test]
