@@ -413,6 +413,28 @@ fn validate_upgrade(project: &Project, out: &mut Vec<Diagnostic>) {
     }
 }
 
+/// Where a rule looks that belongs to the signed-in user, if it does.
+fn per_user_place(rule: &DetectionRule) -> Option<&'static str> {
+    match rule {
+        DetectionRule::Registry { hive, .. }
+            if matches!(
+                hive.to_ascii_uppercase().as_str(),
+                "HKCU" | "HKEY_CURRENT_USER"
+            ) =>
+        {
+            Some("HKCU")
+        }
+        DetectionRule::File { path, .. } => {
+            let p = path.to_ascii_uppercase();
+            ["%LOCALAPPDATA%", "%APPDATA%", "%USERPROFILE%", "%HOMEPATH%"]
+                .into_iter()
+                .find(|v| p.contains(v))
+                .map(|_| "the user's profile")
+        }
+        _ => None,
+    }
+}
+
 fn validate_detection(project: &Project, out: &mut Vec<Diagnostic>) {
     if project.detection.is_empty() {
         out.push(Diagnostic::warning(
@@ -420,6 +442,20 @@ fn validate_detection(project: &Project, out: &mut Vec<Diagnostic>) {
             "there are no detection rules",
         ));
         return;
+    }
+    // A package installed as SYSTEM is detected as SYSTEM: the current user's registry and
+    // profile folders are SYSTEM's own then, so the rule never finds what the user has.
+    if project.deployment.install_as.is_system() {
+        for (i, rule) in project.detection.iter().enumerate() {
+            if let Some(where_) = per_user_place(rule) {
+                out.push(Diagnostic::warning(
+                    format!("detection[{i}]"),
+                    format!(
+                        "looks in {where_}, but detection runs as SYSTEM for a package installed as SYSTEM; look in HKLM or a machine folder, or install for the user"
+                    ),
+                ));
+            }
+        }
     }
     let scripts = project
         .detection
@@ -578,6 +614,36 @@ mod tests {
             op: VersionOp::GreaterThanOrEqual,
         });
         p
+    }
+
+    #[test]
+    fn detection_in_the_users_profile_warns_for_a_system_package() {
+        let flagged = |p: &Project| {
+            run(p, &["7z.msi"])
+                .iter()
+                .any(|d| d.location == "detection[0]" && d.message.contains("runs as SYSTEM"))
+        };
+        let mut p = project();
+        p.detection = vec![DetectionRule::Registry {
+            hive: "HKCU".into(),
+            key: r"Software\Postman".into(),
+            value: None,
+            check: adtwrap_types::RegistryCheck::Exists,
+            data: None,
+            wow6432: false,
+        }];
+        assert!(flagged(&p));
+        p.detection = vec![DetectionRule::File {
+            path: r"%LocalAppData%\Postman".into(),
+            file: "Postman.exe".into(),
+            check: adtwrap_types::FileCheck::Exists,
+            value: None,
+            wow6432: false,
+        }];
+        assert!(flagged(&p));
+        // Installed for the user, the rule runs as the user and is right.
+        p.deployment.install_as = adtwrap_types::InstallAs::User;
+        assert!(!flagged(&p));
     }
 
     #[test]
