@@ -20,11 +20,13 @@ mod msi_file;
 mod sign;
 mod suggest;
 
+mod transform;
 pub use framework::{
     FRAMEWORKS, Framework, FrameworkOption, by_name as framework_by_name, with_option,
 };
 pub use icon::from_ico as ico_to_png;
 pub use suggest::{Proposal, Provenance, suggest};
+pub use transform::{TransformInfo, read_transform};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -73,6 +75,10 @@ pub struct InstallerInfo {
     pub signature: Option<Signature>,
     /// Executables the installer carries (MSI File table), for processes to close.
     pub executables: Vec<String>,
+    /// MSI only: the shortcuts the Shortcut table creates.
+    pub shortcuts: Vec<adtwrap_types::SourceShortcut>,
+    /// MSI only: the public properties in its Property table and their values.
+    pub properties: std::collections::BTreeMap<String, String>,
     /// The application icon as PNG, when one could be extracted.
     #[serde(skip)]
     pub icon_png: Option<Vec<u8>>,
@@ -102,6 +108,8 @@ impl InstallerInfo {
             framework: None,
             signature: None,
             executables: Vec::new(),
+            shortcuts: Vec::new(),
+            properties: std::collections::BTreeMap::new(),
             icon_png: None,
             icon_source: None,
             notes: Vec::new(),

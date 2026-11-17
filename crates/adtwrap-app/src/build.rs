@@ -114,7 +114,7 @@ pub fn build(
     // The toolkit's commands and the company's own functions, as the build will have them.
     let catalog = &crate::catalog_for(settings, company, Some(project));
     let mut diags =
-        adtwrap_core::validate::validate(project, catalog, &pd.root, &pd.package_files());
+        crate::msi_checks::validate_all(project, catalog, &pd.root, &pd.package_files());
     let errors: Vec<Diagnostic> = diags.iter().filter(|d| d.is_error()).cloned().collect();
     if !errors.is_empty() {
         return Err(Error::Invalid(errors.len(), errors));

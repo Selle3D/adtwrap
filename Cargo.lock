@@ -93,6 +93,7 @@ dependencies = [
  "adtwrap-catalog",
  "adtwrap-types",
  "cab",
+ "cfb",
  "ico",
  "msi",
  "object",

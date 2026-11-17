@@ -24,6 +24,16 @@ PSAppDeployToolkit {{ psadt_version }} ({{ psadt_source }}). Template: `{{ templ
 | ProductVersion | {{ source.product_version }} |
 {% endif %}
 | Signer | {{ source.signer or "not signed" }} |
+{% if source.shortcuts %}
+
+Shortcuts the MSI creates:
+
+| Shortcut | Location | Target | Advertised |
+|---|---|---|---|
+{% for s in source.shortcuts %}
+| {{ s.name }} | {{ s.location }} | `{{ s.target }}` | {{ "yes" if s.advertised else "no" }} |
+{% endfor %}
+{% endif %}
 {% else %}
 No installer was read for this package.
 {% endif %}

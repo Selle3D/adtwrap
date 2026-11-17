@@ -13,6 +13,7 @@ mod build;
 pub mod cleanup;
 mod env;
 pub mod intune;
+pub mod msi_checks;
 mod new;
 pub mod project;
 pub mod publish;
@@ -91,7 +92,7 @@ pub fn validate(
         Some(c) => catalog_for(settings, c, Some(&pd.project)),
         None => adtwrap_catalog::get_or_latest(&settings.psadt.default_version).clone(),
     };
-    Ok(adtwrap_core::validate::validate(
+    Ok(crate::msi_checks::validate_all(
         &pd.project,
         &catalog,
         &pd.root,

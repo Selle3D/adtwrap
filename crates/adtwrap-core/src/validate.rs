@@ -116,7 +116,163 @@ pub fn validate(
     validate_per_user(project, package_files, &mut out);
     validate_intune(project, &mut out);
     validate_return_codes(project, &mut out);
+    validate_shortcuts(project, &mut out);
+    validate_allusers(project, &mut out);
     out
+}
+
+/// The MSI property assignments (`NAME=value`) in an MSI step's argument lists, with the
+/// value's quotes removed. Names are upper-cased.
+pub fn msi_assignments(action: &adtwrap_types::Action) -> Vec<(String, String)> {
+    fn texts(v: &ParamValue, out: &mut Vec<String>) {
+        match v {
+            ParamValue::String(s) => out.push(s.clone()),
+            ParamValue::Array(items) => items.iter().for_each(|i| texts(i, out)),
+            _ => {}
+        }
+    }
+    let mut lines = Vec::new();
+    for (name, value) in &action.params {
+        if name.eq_ignore_ascii_case("AdditionalArgumentList")
+            || name.eq_ignore_ascii_case("ArgumentList")
+        {
+            texts(value, &mut lines);
+        }
+    }
+    let mut out = Vec::new();
+    for line in lines {
+        let mut rest = line.trim();
+        while !rest.is_empty() {
+            let Some(eq) = rest.find('=') else { break };
+            let name = rest[..eq].trim();
+            let after = &rest[eq + 1..];
+            let (value, next) = if let Some(q) = after.strip_prefix('"') {
+                let end = q.find('"').unwrap_or(q.len());
+                (&q[..end], q.get(end + 1..).unwrap_or(""))
+            } else {
+                let end = after.find(char::is_whitespace).unwrap_or(after.len());
+                (&after[..end], &after[end..])
+            };
+            // A name is the last word before `=`: switches like /qn are skipped.
+            let name = name.rsplit(char::is_whitespace).next().unwrap_or(name);
+            if !name.is_empty() && !name.starts_with(['/', '-']) {
+                out.push((name.to_ascii_uppercase(), value.to_string()));
+            }
+            rest = next.trim_start();
+        }
+    }
+    out
+}
+
+/// An MSI installed without ALLUSERS=1 or 2 installs for the user who runs it, which in the
+/// system context is SYSTEM.
+fn validate_allusers(project: &Project, out: &mut Vec<Diagnostic>) {
+    let source = project.source.as_ref();
+    let source_file = source.map(|s| s.file.to_ascii_lowercase());
+    for (i, a) in project.install.iter().enumerate() {
+        let is_msi_install = a
+            .command
+            .as_deref()
+            .is_some_and(|c| c.eq_ignore_ascii_case("Start-ADTMsiProcess"))
+            && a.params
+                .iter()
+                .find(|(n, _)| n.eq_ignore_ascii_case("Action"))
+                .and_then(|(_, v)| v.as_str())
+                .is_none_or(|v| v.eq_ignore_ascii_case("Install"));
+        if !a.enabled || !is_msi_install {
+            continue;
+        }
+        let set = msi_assignments(a);
+        let get = |k: &str| {
+            set.iter()
+                .rev()
+                .find(|(n, _)| n == k)
+                .map(|(_, v)| v.as_str())
+        };
+        let at = format!("install[{i}]");
+        let per_user = get("MSIINSTALLPERUSER") == Some("1");
+        match get("ALLUSERS") {
+            Some("1") => {}
+            Some("2") if !per_user => {}
+            Some(v) => out.push(Diagnostic::warning(
+                &at,
+                format!(
+                    "ALLUSERS={}{} installs the MSI for the user who runs it; in the system \
+                     context that is SYSTEM. ALLUSERS=1 installs it for all users.",
+                    if v.is_empty() { "\"\"" } else { v },
+                    if per_user {
+                        " with MSIINSTALLPERUSER=1"
+                    } else {
+                        ""
+                    }
+                ),
+            )),
+            None => {
+                // Only the source MSI is known: its own Property table says what it does.
+                let runs_source = a
+                    .params
+                    .iter()
+                    .find(|(n, _)| n.eq_ignore_ascii_case("FilePath"))
+                    .and_then(|(_, v)| v.as_str())
+                    .map(|f| {
+                        f.rsplit(['\\', '/'])
+                            .next()
+                            .unwrap_or(f)
+                            .to_ascii_lowercase()
+                    })
+                    .is_some_and(|f| Some(&f) == source_file.as_ref());
+                let props = source.map(|s| &s.properties);
+                if let Some(props) = props.filter(|p| runs_source && !p.is_empty())
+                    && !matches!(props.get("ALLUSERS").map(String::as_str), Some("1" | "2"))
+                {
+                    out.push(Diagnostic::warning(
+                        &at,
+                        "the MSI does not set ALLUSERS, so it installs for the user who runs \
+                         it: in the system context that is SYSTEM. Add ALLUSERS=1 to the \
+                         AdditionalArgumentList.",
+                    ));
+                }
+            }
+        }
+    }
+}
+
+/// Advertised shortcuts start a Windows Installer repair when a component is missing; an
+/// install that does not turn them into ordinary shortcuts gets a warning.
+fn validate_shortcuts(project: &Project, out: &mut Vec<Diagnostic>) {
+    let Some(source) = &project.source else {
+        return;
+    };
+    let advertised: Vec<&str> = source
+        .advertised_shortcuts()
+        .map(|s| s.name.as_str())
+        .collect();
+    if advertised.is_empty() {
+        return;
+    }
+    fn mentions(value: &ParamValue) -> bool {
+        match value {
+            ParamValue::String(s) => contains_ci(s, "DISABLEADVTSHORTCUTS"),
+            ParamValue::Array(items) => items.iter().any(mentions),
+            _ => false,
+        }
+    }
+    let handled = project.install.iter().any(|a| {
+        a.params.values().any(mentions)
+            || a.script
+                .as_deref()
+                .is_some_and(|s| contains_ci(s, "DISABLEADVTSHORTCUTS"))
+    });
+    if !handled {
+        out.push(Diagnostic::warning(
+            "source.shortcuts",
+            format!(
+                "the MSI creates advertised shortcuts ({}), which can start a repair as the \
+                 user; add DISABLEADVTSHORTCUTS=1 to the install's AdditionalArgumentList",
+                advertised.join(", ")
+            ),
+        ));
+    }
 }
 
 /// A code means one thing, and a hard restart is a restart.
@@ -971,5 +1127,91 @@ mod tests {
         assert!(at(4).len() == 1 && !at(4)[0].is_error());
         assert!(at(5).len() == 1 && !at(5)[0].is_error());
         assert!(at(6).is_empty());
+    }
+
+    #[test]
+    fn msi_assignments_are_read_from_the_argument_lists() {
+        let a = Action::command(Phase::Main, "Start-ADTMsiProcess", "x")
+            .with(
+                "AdditionalArgumentList",
+                ParamValue::Array(vec![
+                    "allusers=1 INSTALLDIR=\"C:\\Program Files\\App\" /qn".into(),
+                    "EMPTY=\"\"".into(),
+                ]),
+            )
+            .with("ArgumentList", "/i x.msi SERVER=srv01");
+        assert_eq!(
+            msi_assignments(&a),
+            [
+                ("ALLUSERS".to_string(), "1".to_string()),
+                ("INSTALLDIR".into(), "C:\\Program Files\\App".into()),
+                ("EMPTY".into(), String::new()),
+                ("SERVER".into(), "srv01".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn allusers_that_installs_per_user_is_warned_about() {
+        let warned = |p: &Project| {
+            run(p, &["7z.msi"])
+                .iter()
+                .any(|d| d.location == "install[0]")
+        };
+        let mut p = project();
+        // No source record: nothing is known about the MSI.
+        assert!(!warned(&p));
+        p.source = Some(adtwrap_types::SourceInfo {
+            file: "7z.msi".into(),
+            properties: [("MSIRMSHUTDOWN".to_string(), "2".to_string())].into(),
+            ..Default::default()
+        });
+        assert!(warned(&p), "the MSI sets no ALLUSERS");
+        let with = |p: &mut Project, args: &str| {
+            let a = std::mem::take(&mut p.install[0]);
+            p.install[0] = a.with("AdditionalArgumentList", args);
+        };
+        with(&mut p, "ALLUSERS=1");
+        assert!(!warned(&p));
+        with(&mut p, "ALLUSERS=\"\"");
+        assert!(warned(&p));
+        with(&mut p, "ALLUSERS=2 MSIINSTALLPERUSER=1");
+        assert!(warned(&p));
+        with(&mut p, "ALLUSERS=2");
+        assert!(!warned(&p));
+        p.install[0].params.shift_remove("AdditionalArgumentList");
+        p.source
+            .as_mut()
+            .unwrap()
+            .properties
+            .insert("ALLUSERS".into(), "1".into());
+        assert!(!warned(&p));
+    }
+
+    #[test]
+    fn advertised_shortcuts_need_disableadvtshortcuts() {
+        let mut p = project();
+        p.source = Some(adtwrap_types::SourceInfo {
+            file: "7z.msi".into(),
+            shortcuts: vec![adtwrap_types::SourceShortcut {
+                name: "7-Zip".into(),
+                location: "Start menu".into(),
+                target: "7zFM.exe".into(),
+                advertised: true,
+            }],
+            ..Default::default()
+        });
+        let warned = |p: &Project| {
+            run(p, &["7z.msi"])
+                .iter()
+                .any(|d| d.location == "source.shortcuts")
+        };
+        assert!(warned(&p));
+        let install = std::mem::take(&mut p.install[0]);
+        p.install[0] = install.with("AdditionalArgumentList", "disableadvtshortcuts=1");
+        assert!(!warned(&p));
+        p.source.as_mut().unwrap().shortcuts[0].advertised = false;
+        p.install[0].params.shift_remove("AdditionalArgumentList");
+        assert!(!warned(&p));
     }
 }

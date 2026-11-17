@@ -3,8 +3,8 @@
 use std::collections::BTreeMap;
 
 use adtwrap_types::{
-    Action, App, ApplicationType, Arch, DetectionRule, NameMatch, Phase, ProcessToClose, Project,
-    SourceInfo, UpgradeRule, VersionOp,
+    Action, App, ApplicationType, Arch, DetectionRule, NameMatch, ParamValue, Phase,
+    ProcessToClose, Project, SourceInfo, UpgradeRule, VersionOp,
 };
 use serde::Serialize;
 
@@ -136,6 +136,8 @@ pub fn suggest(info: &InstallerInfo) -> Proposal {
             .as_ref()
             .filter(|s| s.valid)
             .and_then(|s| s.signer.clone()),
+        shortcuts: info.shortcuts.clone(),
+        properties: info.properties.clone(),
     });
 
     if is_msi {
@@ -192,6 +194,26 @@ fn msi_actions(info: &InstallerInfo, project: &mut Project, prov: &mut Provenanc
             .with("FilePath", info.file_name.as_str()),
     );
     prov.insert("install[0]".into(), "MSI".into());
+    let mut extra: Vec<ParamValue> = Vec::new();
+    let mut why: Vec<&str> = Vec::new();
+    // Without ALLUSERS an MSI installs per user, and in the system context that is SYSTEM.
+    if !matches!(
+        info.properties.get("ALLUSERS").map(String::as_str),
+        Some("1" | "2")
+    ) {
+        extra.push("ALLUSERS=1".into());
+        why.push("the MSI does not set ALLUSERS");
+    }
+    // Advertised shortcuts can start a repair as the user; ordinary ones cannot.
+    if info.shortcuts.iter().any(|s| s.advertised) {
+        extra.push("DISABLEADVTSHORTCUTS=1".into());
+        why.push("advertised shortcuts in the MSI Shortcut table");
+    }
+    if !extra.is_empty() {
+        let install = &mut project.install[0];
+        *install = std::mem::take(install).with("AdditionalArgumentList", ParamValue::Array(extra));
+        prov.insert("install[0].AdditionalArgumentList".into(), why.join("; "));
+    }
     if let Some(code) = &info.product_code {
         project.uninstall.push(
             Action::command(
@@ -435,5 +457,37 @@ mod tests {
         };
         assert_eq!(signer(true).as_deref(), Some("Google LLC"));
         assert_eq!(signer(false), None);
+    }
+
+    #[test]
+    fn advertised_shortcuts_are_installed_as_ordinary_ones() {
+        let install_args = |advertised: bool, allusers: &str| {
+            let mut info = InstallerInfo::new(
+                InstallerKind::Msi,
+                std::path::Path::new("app.msi"),
+                0,
+                String::new(),
+            );
+            info.shortcuts = vec![adtwrap_types::SourceShortcut {
+                name: "App".into(),
+                location: "Start menu".into(),
+                target: "app.exe".into(),
+                advertised,
+            }];
+            if !allusers.is_empty() {
+                info.properties.insert("ALLUSERS".into(), allusers.into());
+            }
+            let p = suggest(&info).project;
+            assert_eq!(p.source.unwrap().shortcuts.len(), 1);
+            p.install[0].params.get("AdditionalArgumentList").cloned()
+        };
+        let list = |v: &[&str]| Some(ParamValue::Array(v.iter().map(|s| (*s).into()).collect()));
+        assert_eq!(install_args(true, "1"), list(&["DISABLEADVTSHORTCUTS=1"]));
+        assert_eq!(install_args(false, "1"), None);
+        assert_eq!(install_args(false, ""), list(&["ALLUSERS=1"]));
+        assert_eq!(
+            install_args(true, ""),
+            list(&["ALLUSERS=1", "DISABLEADVTSHORTCUTS=1"])
+        );
     }
 }

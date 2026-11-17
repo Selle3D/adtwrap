@@ -535,6 +535,7 @@ fn action_editor(
                 </div>
                 {move || params(c, k, i, command.get())}
                 {installer_options(c, k, i)}
+                {msi_options(c, k, i)}
             }
             .into_any()
         }
@@ -988,6 +989,310 @@ fn installer_options(c: Ctx, k: DeploymentKind, i: usize) -> impl IntoView {
     }
 }
 
+/// `NAME=value` and `"quoted text"` stay one token; spaces split the rest.
+fn msi_tokens(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut quoted = false;
+    for ch in text.chars() {
+        match ch {
+            '"' => {
+                quoted = !quoted;
+                cur.push(ch);
+            }
+            c if c.is_whitespace() && !quoted => {
+                if !cur.is_empty() {
+                    out.push(std::mem::take(&mut cur));
+                }
+            }
+            c => cur.push(c),
+        }
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
+/// The property a token sets, upper-cased: `ALLUSERS=1` → `ALLUSERS`. Switches set none.
+fn token_property(token: &str) -> Option<String> {
+    let (name, _) = token.split_once('=')?;
+    (!name.is_empty() && !name.starts_with(['/', '-'])).then(|| name.to_ascii_uppercase())
+}
+
+/// The value `list` gives property `name`, without quotes; the last one wins.
+fn property_value(list: &[String], name: &str) -> Option<String> {
+    list.iter()
+        .flat_map(|l| msi_tokens(l))
+        .rev()
+        .find(|t| token_property(t).as_deref() == Some(name))
+        .map(|t| {
+            let v = t.split_once('=').map(|(_, v)| v).unwrap_or_default();
+            v.trim_matches('"').to_string()
+        })
+}
+
+/// `list` with property `name` set to `value`, or taken out when `value` is empty.
+/// Everything else in the list stays as it was written.
+fn with_property(list: &[String], name: &str, value: &str) -> Vec<String> {
+    let mut out: Vec<String> = list
+        .iter()
+        .map(|l| {
+            let tokens = msi_tokens(l);
+            if tokens
+                .iter()
+                .any(|t| token_property(t).as_deref() == Some(name))
+            {
+                tokens
+                    .into_iter()
+                    .filter(|t| token_property(t).as_deref() != Some(name))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            } else {
+                l.clone()
+            }
+        })
+        .filter(|l| !l.trim().is_empty())
+        .collect();
+    let value = value.trim();
+    if !value.is_empty() {
+        out.push(if value.contains(char::is_whitespace) {
+            format!("{name}=\"{value}\"")
+        } else {
+            format!("{name}={value}")
+        });
+    }
+    out
+}
+
+/// A parameter's value as a list of strings.
+fn string_list(v: Option<&ParamValue>) -> Vec<String> {
+    match v {
+        Some(ParamValue::String(s)) if !s.trim().is_empty() => vec![s.clone()],
+        Some(ParamValue::Array(items)) => items
+            .iter()
+            .filter_map(ParamValue::as_str)
+            .map(str::to_string)
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// The options of an MSI install step: the MSI's own properties, transforms in the order
+/// they apply, patches and the log file name.
+fn msi_options(c: Ctx, k: DeploymentKind, i: usize) -> impl IntoView {
+    let param = move |name: &'static str| {
+        get(c, k, i, |a| {
+            a.params
+                .iter()
+                .find(|(n, _)| n.eq_ignore_ascii_case(name))
+                .map(|(_, v)| v.clone())
+        })
+        .flatten()
+    };
+    let is_install = move || {
+        get(c, k, i, |a| {
+            a.command
+                .as_deref()
+                .is_some_and(|cmd| cmd.eq_ignore_ascii_case("Start-ADTMsiProcess"))
+        })
+        .unwrap_or(false)
+            && param("Action")
+                .as_ref()
+                .and_then(ParamValue::as_str)
+                .is_none_or(|v| v.eq_ignore_ascii_case("Install"))
+    };
+    // Writes a list parameter under its existing spelling; an empty list removes it.
+    let put = move |name: &'static str, list: Vec<String>| {
+        set(c, k, i, &format!("params.{name}"), |a| {
+            let key = a
+                .params
+                .keys()
+                .find(|n| n.eq_ignore_ascii_case(name))
+                .cloned()
+                .unwrap_or_else(|| name.to_string());
+            if list.is_empty() {
+                a.params.shift_remove(&key);
+            } else {
+                a.params.insert(
+                    key,
+                    ParamValue::Array(list.into_iter().map(ParamValue::String).collect()),
+                );
+            }
+        });
+    };
+    let package_files = move |ext: &'static str| {
+        c.open.with(|o| {
+            o.as_ref()
+                .map(|o| {
+                    o.files
+                        .iter()
+                        .filter(|f| f.to_ascii_lowercase().ends_with(ext))
+                        .filter(|f| !f.contains(['\\', '/']))
+                        .cloned()
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default()
+        })
+    };
+    // The MSI's own public properties, when the step installs the source MSI.
+    let properties = move || {
+        let file = param("FilePath")
+            .as_ref()
+            .and_then(ParamValue::as_str)
+            .map(|f| file_name(f).to_ascii_lowercase())
+            .unwrap_or_default();
+        c.project.with(|p| {
+            p.as_ref()
+                .and_then(|p| p.source.as_ref())
+                .filter(|s| !file.is_empty() && file_name(&s.file).eq_ignore_ascii_case(&file))
+                .map(|s| s.properties.clone())
+                .unwrap_or_default()
+        })
+    };
+    let transforms_view = move || {
+        let chosen = string_list(param("Transforms").as_ref());
+        let available: Vec<String> = package_files(".mst")
+            .into_iter()
+            .filter(|f| !chosen.iter().any(|c| c.eq_ignore_ascii_case(f)))
+            .collect();
+        if chosen.is_empty() && available.is_empty() {
+            return view! { <p class="note">"No .mst files in Files."</p> }.into_any();
+        }
+        let n = chosen.len();
+        let rows = chosen
+            .clone()
+            .into_iter()
+            .enumerate()
+            .map(|(at, name)| {
+                let (up, down, out) = (chosen.clone(), chosen.clone(), chosen.clone());
+                view! {
+                    <li>
+                        <span class="mono">{format!("{}. {name}", at + 1)}</span>" "
+                        <button class="btn small" type="button" title="Apply earlier"
+                            prop:disabled=move || c.read_only() || at == 0
+                            on:click=move |_| { let mut l = up.clone(); l.swap(at, at - 1); put("Transforms", l) }>"↑"</button>
+                        <button class="btn small" type="button" title="Apply later"
+                            prop:disabled=move || c.read_only() || at + 1 == n
+                            on:click=move |_| { let mut l = down.clone(); l.swap(at, at + 1); put("Transforms", l) }>"↓"</button>
+                        <button class="btn small" type="button" title="Do not apply"
+                            prop:disabled=move || c.read_only()
+                            on:click=move |_| { let mut l = out.clone(); l.remove(at); put("Transforms", l) }>"Remove"</button>
+                    </li>
+                }
+            })
+            .collect_view();
+        let adds = available
+            .into_iter()
+            .map(|name| {
+                let chosen = chosen.clone();
+                let label = format!("+ {name}");
+                view! {
+                    <button class="btn small" type="button" prop:disabled=move || c.read_only()
+                        on:click=move |_| { let mut l = chosen.clone(); l.push(name.clone()); put("Transforms", l) }>{label}</button>
+                }
+            })
+            .collect_view();
+        view! {
+            <ul style="margin:0;padding-left:18px">{rows}</ul>
+            <div class="row-actions">{adds}</div>
+        }
+        .into_any()
+    };
+    let patches_view = move || {
+        let chosen = string_list(param("Patches").as_ref());
+        let files = package_files(".msp");
+        if files.is_empty() && chosen.is_empty() {
+            return view! { <p class="note">"No .msp files in Files."</p> }.into_any();
+        }
+        files
+            .into_iter()
+            .map(|name| {
+                let on = chosen.iter().any(|c| c.eq_ignore_ascii_case(&name));
+                let chosen = chosen.clone();
+                let shown = name.clone();
+                view! {
+                    <label class="toggle">
+                        <input type="checkbox" prop:checked=on prop:disabled=move || c.read_only()
+                            on:change=move |ev| {
+                                let mut l: Vec<String> = chosen.iter().filter(|c| !c.eq_ignore_ascii_case(&name)).cloned().collect();
+                                if event_target_checked(&ev) { l.push(name.clone()); }
+                                put("Patches", l)
+                            } />
+                        <span class="mono">{shown}</span>
+                    </label>
+                }
+            })
+            .collect_view()
+            .into_any()
+    };
+    let properties_view = move || {
+        let props = properties();
+        if props.is_empty() {
+            return None;
+        }
+        let rows = props
+            .into_iter()
+            .map(|(name, default)| {
+                let id = format!("{}[{i}].property.{name}", k.key());
+                let aria = name.clone();
+                let read = name.clone();
+                view! {
+                    <tr>
+                        <td class="mono"><label for=id.clone()>{name.clone()}</label></td>
+                        <td class="mono">{default.clone()}</td>
+                        <td><input type="text" class="mono" id=id aria-label=aria placeholder=default
+                            prop:value=move || property_value(&string_list(param("AdditionalArgumentList").as_ref()), &read).unwrap_or_default()
+                            prop:readOnly=move || c.read_only()
+                            on:change=move |ev| {
+                                let list = string_list(param("AdditionalArgumentList").as_ref());
+                                put("AdditionalArgumentList", with_property(&list, &name, &event_target_value(&ev)))
+                            } /></td>
+                    </tr>
+                }
+            })
+            .collect_view();
+        Some(view! {
+            <div class="field-label mt-10">"Properties"</div>
+            <p class="note">"The public properties in the MSI's Property table. A value here goes into the step's AdditionalArgumentList; an empty one leaves the MSI's own."</p>
+            <div class="tablewrap"><table class="list">
+                <thead><tr><th>"Property"</th><th>"In the MSI"</th><th>"Set to"</th></tr></thead>
+                <tbody>{rows}</tbody>
+            </table></div>
+        })
+    };
+    let log_id = format!("{}[{i}].msi.LogFileName", k.key());
+    move || {
+        is_install().then(|| {
+            let log_id = log_id.clone();
+            view! {
+                <div class="field-label mt-10">"MSI options"</div>
+                {properties_view}
+                <div class="field-label mt-10">"Transforms, in the order they apply"</div>
+                {transforms_view}
+                <div class="field-label mt-10">"Patches"</div>
+                {patches_view}
+                <div class="grid mt-10">
+                    <div class="field wide">
+                        <label for=log_id.clone()>"Log file name"</label>
+                        <input type="text" class="mono" id=log_id aria-label="Log file name"
+                            prop:value=move || param("LogFileName").as_ref().and_then(ParamValue::as_str).map(str::to_string).unwrap_or_default()
+                            prop:readOnly=move || c.read_only()
+                            on:change=move |ev| {
+                                let v = event_target_value(&ev);
+                                set(c, k, i, "params.LogFileName", |a| {
+                                    let key = a.params.keys().find(|n| n.eq_ignore_ascii_case("LogFileName")).cloned().unwrap_or_else(|| "LogFileName".into());
+                                    if v.trim().is_empty() { a.params.shift_remove(&key); } else { a.params.insert(key, ParamValue::String(v.trim().to_string())); }
+                                })
+                            } />
+                        <span class="inherit">"Empty: PSADT names the log after the MSI, in its MSI log folder."</span>
+                    </div>
+                </div>
+            }
+        })
+    }
+}
+
 fn ord(p: Phase) -> u8 {
     match p {
         Phase::Pre => 0,
@@ -999,6 +1304,35 @@ fn ord(p: Phase) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn msi_properties_in_an_argument_list() {
+        let list = vec![
+            r#"ALLUSERS=1 INSTALLDIR="C:\Program Files\App" /qn"#.to_string(),
+            "SERVER=old".to_string(),
+        ];
+        assert_eq!(
+            property_value(&list, "INSTALLDIR").as_deref(),
+            Some(r"C:\Program Files\App")
+        );
+        assert_eq!(property_value(&list, "SERVER").as_deref(), Some("old"));
+        assert_eq!(property_value(&list, "MISSING"), None);
+        assert_eq!(
+            with_property(&list, "SERVER", "new one"),
+            [
+                r#"ALLUSERS=1 INSTALLDIR="C:\Program Files\App" /qn"#,
+                r#"SERVER="new one""#
+            ]
+        );
+        assert_eq!(
+            with_property(&list, "ALLUSERS", ""),
+            [r#"INSTALLDIR="C:\Program Files\App" /qn"#, "SERVER=old"]
+        );
+        assert_eq!(
+            with_property(&["SERVER=x".into()], "SERVER", ""),
+            Vec::<String>::new()
+        );
+    }
 
     #[test]
     fn an_option_value_is_read_after_its_switch() {
