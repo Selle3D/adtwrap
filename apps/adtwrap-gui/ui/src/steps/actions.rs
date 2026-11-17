@@ -534,6 +534,7 @@ fn action_editor(
                     </div>
                 </div>
                 {move || params(c, k, i, command.get())}
+                {installer_options(c, k, i)}
             }
             .into_any()
         }
@@ -747,6 +748,172 @@ fn params(c: Ctx, k: DeploymentKind, i: usize, command: String) -> impl IntoView
     }
 }
 
+/// A switch of the installer framework the package's installer was built with.
+#[derive(Clone, Debug, PartialEq, serde::Deserialize)]
+struct FrameworkOption {
+    id: String,
+    label: String,
+    format: String,
+    hint: String,
+    replaces: bool,
+}
+
+/// The source record's framework, when step `i` runs the source record's installer
+/// (`Start-ADTProcess` with that file as its FilePath).
+fn installer_framework(c: Ctx, k: DeploymentKind, i: usize) -> Option<String> {
+    let (file, framework) = c.project.with(|p| {
+        let s = p.as_ref()?.source.as_ref()?;
+        Some((s.file.clone(), s.framework.clone()?))
+    })?;
+    let file = file_name(&file).to_ascii_lowercase();
+    get(c, k, i, |a| {
+        a.command
+            .as_deref()
+            .is_some_and(|cmd| cmd.eq_ignore_ascii_case("Start-ADTProcess"))
+            && a.params.iter().any(|(n, v)| {
+                n.eq_ignore_ascii_case("FilePath")
+                    && v.as_str().is_some_and(|f| {
+                        !file.is_empty() && file_name(f).eq_ignore_ascii_case(&file)
+                    })
+            })
+    })
+    .unwrap_or(false)
+    .then_some(framework)
+}
+
+fn file_name(path: &str) -> &str {
+    let path = path.trim().trim_matches(|ch| ch == '"' || ch == '\'');
+    path.rsplit(['\\', '/']).next().unwrap_or(path)
+}
+
+/// The value of `option` in `args`, read after its switch: the quoted text, or the word
+/// (NSIS `/D=` takes the rest of the line).
+fn option_value(args: &str, format: &str) -> String {
+    let prefix = format.split("{}").next().unwrap_or(format);
+    let quoted = prefix.ends_with('"');
+    let prefix = prefix.trim_end_matches('"').to_ascii_lowercase();
+    if prefix.is_empty() {
+        return String::new();
+    }
+    let lower = args.to_ascii_lowercase();
+    let Some(at) = lower.find(&prefix) else {
+        return String::new();
+    };
+    let rest = &args[at + prefix.len()..];
+    if let Some(inner) = rest.strip_prefix('"') {
+        inner.split('"').next().unwrap_or_default().to_string()
+    } else if quoted || prefix.eq_ignore_ascii_case("/d=") {
+        rest.trim().to_string()
+    } else {
+        rest.split_whitespace()
+            .next()
+            .unwrap_or_default()
+            .to_string()
+    }
+}
+
+/// The switches of the installer's framework, written into the step's ArgumentList.
+fn installer_options(c: Ctx, k: DeploymentKind, i: usize) -> impl IntoView {
+    let framework = Memo::new(move |_| installer_framework(c, k, i));
+    let options = RwSignal::new(Vec::<FrameworkOption>::new());
+    Effect::new(move |_| {
+        let Some(name) = framework.get() else {
+            options.set(Vec::new());
+            return;
+        };
+        spawn_local(async move {
+            match api::call::<Vec<FrameworkOption>>(
+                "framework_options",
+                json!({ "framework": name }),
+            )
+            .await
+            {
+                Ok(list) => {
+                    options.try_set(list);
+                }
+                Err(e) => c.say(e),
+            }
+        });
+    });
+    let args = move || {
+        get(c, k, i, |a| {
+            a.params
+                .iter()
+                .find(|(n, _)| n.eq_ignore_ascii_case("ArgumentList"))
+                .map(|(_, v)| value_text(v))
+        })
+        .flatten()
+        .unwrap_or_default()
+    };
+    let apply = move |option: String, value: String| {
+        let Some(name) = framework.get_untracked() else {
+            return;
+        };
+        let current = args();
+        spawn_local(async move {
+            match api::call::<String>(
+                "framework_args",
+                json!({ "framework": name, "option": option, "args": current, "value": value }),
+            )
+            .await
+            {
+                Ok(new) if new != current => {
+                    set(c, k, i, "params.ArgumentList", |a| {
+                        let key = a
+                            .params
+                            .keys()
+                            .find(|n| n.eq_ignore_ascii_case("ArgumentList"))
+                            .cloned()
+                            .unwrap_or_else(|| "ArgumentList".to_string());
+                        if new.is_empty() {
+                            a.params.shift_remove(&key);
+                        } else {
+                            a.params.insert(key, ParamValue::String(new));
+                        }
+                    });
+                }
+                Ok(_) => {}
+                Err(e) => c.say(e),
+            }
+        });
+    };
+    let row = move |o: FrameworkOption| {
+        let FrameworkOption {
+            id,
+            label,
+            format,
+            hint,
+            replaces,
+        } = o;
+        let at = format!("{}[{i}].framework.{id}", k.key());
+        let aria = label.clone();
+        view! {
+            <div class="field wide">
+                <label for=at.clone()>{label}
+                    {replaces.then(|| view! { <span class="badge">"replaces all switches"</span> })}
+                </label>
+                <input type="text" class="mono" id=at aria-label=aria
+                    prop:value=move || option_value(&args(), &format)
+                    prop:readOnly=move || c.read_only()
+                    on:change=move |ev| apply(id.clone(), event_target_value(&ev)) />
+                <span class="inherit">{hint}</span>
+            </div>
+        }
+    };
+    move || {
+        let name = framework.get()?;
+        let list = options.get();
+        (!list.is_empty()).then(|| {
+            view! {
+                <div class="field-label mt-10">{format!("{name} options")}</div>
+                <div class="grid mt-10">
+                    {list.into_iter().map(row).collect_view()}
+                </div>
+            }
+        })
+    }
+}
+
 fn ord(p: Phase) -> u8 {
     match p {
         Phase::Pre => 0,
@@ -758,6 +925,20 @@ fn ord(p: Phase) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_option_value_is_read_after_its_switch() {
+        let a = r#"/VERYSILENT /DIR="C:\Program Files\App" /MERGETASKS="!desktopicon""#;
+        assert_eq!(option_value(a, r#"/DIR="{}""#), r"C:\Program Files\App");
+        assert_eq!(option_value(a, r#"/MERGETASKS="{}""#), "!desktopicon");
+        assert_eq!(option_value(a, r#"/LOG="{}""#), "");
+        assert_eq!(option_value("/S /D=C:\\My App", "/D={}"), "C:\\My App");
+        assert_eq!(
+            option_value(r#"/s /f1"C:\a.iss""#, r#"/s /f1"{}""#),
+            r"C:\a.iss"
+        );
+        assert_eq!(file_name(r"$adtSession.DirFiles\setup.exe"), "setup.exe");
+    }
 
     #[test]
     fn a_location_selects_its_step() {

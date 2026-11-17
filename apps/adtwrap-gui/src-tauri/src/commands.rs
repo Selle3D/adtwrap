@@ -1545,6 +1545,28 @@ fn catalog_here(state: &State) -> Catalog {
     adtwrap_app::catalog_for(&settings, &company, project.as_ref())
 }
 
+/// The switches the installer framework `framework` (its name, as the source record keeps
+/// it, or its id) takes besides the silent ones; none for an unknown one.
+#[tauri::command(rename_all = "snake_case")]
+pub fn framework_options(framework: String) -> Vec<&'static adtwrap_inspect::FrameworkOption> {
+    adtwrap_inspect::framework_by_name(&framework)
+        .map(|f| f.options.iter().collect())
+        .unwrap_or_default()
+}
+
+/// `args` with the framework's option `option` set to `value` (empty takes it out).
+#[tauri::command(rename_all = "snake_case")]
+pub fn framework_args(framework: String, option: String, args: String, value: String) -> R<String> {
+    let f = adtwrap_inspect::framework_by_name(&framework)
+        .ok_or_else(|| format!("adtwrap does not know the installer framework {framework}"))?;
+    let o = f
+        .options
+        .iter()
+        .find(|o| o.id == option)
+        .ok_or_else(|| format!("{} has no option {option}", f.name))?;
+    Ok(adtwrap_inspect::with_option(&args, o, &value))
+}
+
 #[tauri::command(rename_all = "snake_case")]
 pub async fn catalog(state: tauri::State<'_, State>) -> R<Catalog> {
     Ok(catalog_here(&state))

@@ -102,6 +102,8 @@ fn main() {
             commands::set_icon,
             commands::notes_save,
             commands::catalog,
+            commands::framework_options,
+            commands::framework_args,
             commands::complete,
             commands::show_in_explorer,
             commands::open_default,

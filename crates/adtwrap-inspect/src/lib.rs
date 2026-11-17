@@ -20,7 +20,9 @@ mod msi_file;
 mod sign;
 mod suggest;
 
-pub use framework::{FRAMEWORKS, Framework};
+pub use framework::{
+    FRAMEWORKS, Framework, FrameworkOption, by_name as framework_by_name, with_option,
+};
 pub use icon::from_ico as ico_to_png;
 pub use suggest::{Proposal, Provenance, suggest};
 
