@@ -5,6 +5,12 @@ All notable changes to adtwrap are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-11-17
+
+Before a company uses the new `name`, `[features]` or `psadt_version` in its `company.toml`,
+update every packager: an older adtwrap refuses a company settings file with fields it does
+not know.
+
 ### Added
 
 - Publish to Intune: the Publish step and `adtwrap publish intune` add the package to Intune
@@ -64,6 +70,45 @@ All notable changes to adtwrap are listed here. The format follows
 - A test or sandbox step that took long does not record its result into a package a colleague
   took over meanwhile, and the command-line session step, Intune publish and
   `cleanup --apply` hold the package's lock.
+- `adtwrap company add` takes a folder that is a company already; `--create` sets up a new one.
+- The window asks before what reaches outside it or cannot be undone: publishing, taking over a
+  package, removing a company, a test on this computer, and switching away or closing while a
+  build, test or publish runs. Failures stay under the step until the next run instead of
+  passing as a note.
+- Publishing a version adtwrap has on record as published to Intune asks instead of being
+  refused: the app may have been deleted in Intune since.
+- Configuration Manager publishing shows its output line by line and can be cancelled; the
+  script runs in a Windows job, so Cancel and closing the window stop everything it started.
+- Build and test can be cancelled before the test starts; the build is kept.
+- Earlier Windows Sandbox runs are cleared out of the sandbox folder (the five newest and any
+  from the last day stay).
+- One log view for build, test and publish; the package tree, menus and tabs work with the
+  keyboard; dialogs close on Escape and keep Tab inside.
+- Settings → Publishing shows only the fields of the signing method chosen, and checks tenant
+  and client IDs. The unused IntuneWinAppUtil.exe setting is gone.
+- PowerShell Editor Services starts from the installed window (it did not before), its state is
+  shown in the status bar and its logs are kept; links in the editor open in the browser.
+- Build, Test and Documentation end with what to do next; Ctrl+S saves everything open.
+- chrono is no longer used (it is unmaintained, RUSTSEC-2026-0543); local dates and times come
+  from Windows. zip is 9.0.5 (RUSTSEC-2026-0548; adtwrap did not use the affected reader).
+
+### Fixed
+
+- A mandatory parameter given with nothing in it (`-Path ''`) is reported as missing, as one
+  left out is.
+- A template script or extension module is removed only as it was read here, so a colleague's
+  newer one is not deleted.
+- "Customise the script…" says why it cannot when the toolkit has not been fetched, instead of
+  seeming to do nothing.
+- A dialog left open closes when the company in use changes.
+- The warnings under the publish checklist are no longer broken one letter per line, and
+  "Remember the Intune sign-in" has the full width.
+- The toolkit cache is no longer left refused until it is removed by hand when a new toolkit is
+  stopped on its way in.
+- The script editor uses the window's theme, and contrast and the state marks are readable
+  without colour.
+- The return codes table in README-DEPLOY.md and the installer table in PACKAGING-REPORT.md have
+  one row per line again; they were shown as running text.
 
 ## [0.4.0] - 2026-11-09
 
