@@ -265,6 +265,24 @@ enum SandboxCmd {
     Status,
     /// Close the sandbox and end the session.
     End,
+    /// Unpack the MSI (or payload) the package's EXE setup carries, in a sandbox of its own,
+    /// into Files\<setup>-unpacked. Nothing is installed.
+    Unpack {
+        #[arg(default_value = ".")]
+        project: PathBuf,
+    },
+    /// Record an InstallShield answer file: the setup opens on the sandbox desktop, you go
+    /// through it, and setup.iss comes back into Files beside the setup.
+    Record {
+        #[arg(default_value = ".")]
+        project: PathBuf,
+    },
+}
+
+/// Which sandbox tool a command asks for.
+enum ToolKind {
+    Unpack,
+    Record,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -975,6 +993,10 @@ fn sandbox_cmd(
     env: &Env,
 ) -> Result<ExitCode> {
     let mut log = |line: &str| println!("  {line}");
+    let cmd_kind = match &cmd {
+        SandboxCmd::Record { .. } => ToolKind::Record,
+        _ => ToolKind::Unpack,
+    };
     let session_company = || -> Result<Company> {
         let s = adtwrap_app::session_status(settings)
             .context("no sandbox session; start one with `adtwrap sandbox start`")?;
@@ -1056,6 +1078,22 @@ fn sandbox_cmd(
         SandboxCmd::End => {
             adtwrap_app::session_end(settings)?;
             println!("session ended; the sandbox is closed");
+        }
+        SandboxCmd::Unpack { project } | SandboxCmd::Record { project } => {
+            use adtwrap_app::tools::SandboxTool;
+            let which = if matches!(cmd_kind, ToolKind::Record) {
+                SandboxTool::Record
+            } else {
+                SandboxTool::Extract
+            };
+            let c = pick_company(settings, company, Some(&project))?;
+            let cancel = std::sync::atomic::AtomicBool::new(false);
+            let o =
+                adtwrap_app::tools::sandbox_tool(settings, &c, &project, which, &cancel, &mut log)?;
+            for f in &o.files {
+                println!("  {f}");
+            }
+            println!("{}", o.note);
         }
     }
     Ok(ExitCode::SUCCESS)

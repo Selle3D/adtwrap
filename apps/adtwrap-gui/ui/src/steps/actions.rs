@@ -900,15 +900,89 @@ fn installer_options(c: Ctx, k: DeploymentKind, i: usize) -> impl IntoView {
             </div>
         }
     };
+    // What the setup can do in Windows Sandbox: unpack the MSI it carries, record an
+    // answer file. Asked once per framework.
+    let tools = RwSignal::new((false, false));
+    Effect::new(move |_| {
+        let Some(name) = framework.get() else {
+            tools.set((false, false));
+            return;
+        };
+        spawn_local(async move {
+            if let Ok(t) =
+                api::call::<serde_json::Value>("framework_tools", json!({ "framework": name }))
+                    .await
+            {
+                let flag = |k: &str| {
+                    t.get(k)
+                        .and_then(serde_json::Value::as_bool)
+                        .unwrap_or(false)
+                };
+                tools.try_set((flag("extract"), flag("record")));
+            }
+        });
+    });
+    let run_tool = move |which: &'static str| {
+        let Some(dir) = c.project_dir() else { return };
+        if c.test_running.get_untracked() {
+            c.say("A sandbox run is under way; wait for it, or cancel it on the Test step");
+            return;
+        }
+        c.test_running.set(true);
+        c.test_log.set(Vec::new());
+        c.test_error.set(None);
+        c.note(match which {
+            "record" => "Recording an answer file in Windows Sandbox: go through the setup in the sandbox window".to_string(),
+            _ => "Unpacking the setup in Windows Sandbox; the Test step shows its progress".to_string(),
+        });
+        spawn_local(async move {
+            let r = api::call::<serde_json::Value>(
+                "sandbox_tool",
+                json!({ "project_dir": dir.clone(), "which": which }),
+            )
+            .await;
+            c.test_running.set(false);
+            match r {
+                Ok(o) => {
+                    let note = o
+                        .get("note")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("Done");
+                    c.note(note.to_string());
+                    // The new files are in the package now.
+                    if c.project_dir().as_deref() == Some(dir.as_str()) {
+                        c.reload();
+                    }
+                }
+                Err(e) => c.fail(e),
+            }
+        });
+    };
+    let busy = move || c.test_running.get() || c.read_only();
     move || {
         let name = framework.get()?;
         let list = options.get();
-        (!list.is_empty()).then(|| {
+        let (extract, record) = tools.get();
+        (!list.is_empty() || extract || record).then(|| {
             view! {
                 <div class="field-label mt-10">{format!("{name} options")}</div>
                 <div class="grid mt-10">
                     {list.into_iter().map(row).collect_view()}
                 </div>
+                {(extract || record).then(|| view! {
+                    <div class="row-actions mt-10">
+                        {extract.then(|| view! {
+                            <button class="btn small" type="button" prop:disabled=busy
+                                title="Runs the setup in Windows Sandbox to unpack the MSI it carries into Files; nothing is installed"
+                                on:click=move |_| run_tool("extract")>"Unpack in Windows Sandbox"</button>
+                        })}
+                        {record.then(|| view! {
+                            <button class="btn small" type="button" prop:disabled=busy
+                                title="Opens the setup on the sandbox desktop; go through it, and setup.iss comes back into Files beside the setup"
+                                on:click=move |_| run_tool("record")>"Record setup.iss in Windows Sandbox"</button>
+                        })}
+                    </div>
+                })}
             }
         })
     }

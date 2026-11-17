@@ -1554,6 +1554,23 @@ pub fn framework_options(framework: String) -> Vec<&'static adtwrap_inspect::Fra
         .unwrap_or_default()
 }
 
+/// What adtwrap can have the framework's setup do in Windows Sandbox: unpack what it
+/// carries, record an answer file.
+#[derive(Serialize)]
+pub struct FrameworkTools {
+    extract: bool,
+    record: bool,
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn framework_tools(framework: String) -> FrameworkTools {
+    let f = adtwrap_inspect::framework_by_name(&framework);
+    FrameworkTools {
+        extract: f.is_some_and(|f| f.extract.is_some()),
+        record: f.is_some_and(|f| f.record.is_some()),
+    }
+}
+
 /// `args` with the framework's option `option` set to `value` (empty takes it out).
 #[tauri::command(rename_all = "snake_case")]
 pub fn framework_args(framework: String, option: String, args: String, value: String) -> R<String> {
@@ -1713,6 +1730,30 @@ pub async fn run_test(
             None => m,
         },
     })
+}
+
+/// Runs the package's setup in Windows Sandbox to unpack the MSI it carries or record an
+/// InstallShield answer file (`which`: `extract` or `record`); what comes back goes into
+/// Files. One sandbox at a time, with the tests, and Cancel reaches it as it reaches a test.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn sandbox_tool(
+    app: AppHandle,
+    state: tauri::State<'_, State>,
+    project_dir: String,
+    which: adtwrap_app::tools::SandboxTool,
+) -> R<adtwrap_app::tools::ToolOutcome> {
+    let (company, dir) = writable(&state, &project_dir)?;
+    let mut log = |line: &str| emit_line(&app, "test-log", &project_dir, line);
+    let run = TESTS.start()?;
+    adtwrap_app::tools::sandbox_tool(
+        &state.settings(),
+        &company,
+        &dir,
+        which,
+        &run.cancel,
+        &mut log,
+    )
+    .map_err(e)
 }
 
 /// The long operations of one kind (test runs, publishes, sign-ins), one at a time and each

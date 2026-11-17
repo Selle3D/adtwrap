@@ -71,6 +71,7 @@ Project arguments default to the current folder.
 | `test [project] [--place sandbox\|local] [--steps] [--previous] [--check] [--apply-findings] [--network] [--keep-open] [--no-footprint]` | Run the built package. `local` installs on this machine. |
 | `new-version <project> <version> [--from file]` | Start a new version from the previous one. |
 | `sandbox start` / `step` / `changes` / `update` / `connect` / `status` / `end` | One sandbox that stays open between steps (see Sessions). |
+| `sandbox unpack [project]` / `sandbox record [project]` | Run the package's EXE setup in a sandbox of its own: unpack the MSI it carries into `Files\<setup>-unpacked`, or record an InstallShield `setup.iss` into Files while you go through the setup. |
 | `index [filter] [--rescan]` | List the company's packages; `--rescan` rebuilds the index from the folders. |
 | `cleanup [project] [--apply]` | What the last sandbox uninstall left behind, as Post-Uninstall steps; `--apply` adds them. |
 | `catalog list [filter]` / `catalog show <name>` | The PSADT command catalog. |
@@ -226,6 +227,13 @@ Network access in the sandbox is off by default; Settings → Test and sandbox t
   behavior: User, SCCM's Install for user) runs the toolkit and detection as the user signed
   in to the sandbox, without administrator rights. `adtwrap new` picks it for installers
   that only install per user (VS Code's UserSetup, Squirrel).
+- **Unpacking and recording.** For an EXE setup the Actions step lists its framework's
+  switches (install folder, log, components and tasks, answer file) under the install step,
+  and can run the setup in a sandbox of its own: "Unpack in Windows Sandbox" (Advanced
+  Installer `/extract`, InstallShield `/extract_all`) brings the MSI it
+  carries back into `Files\<setup>-unpacked`, nothing installed; "Record setup.iss in Windows
+  Sandbox" opens an InstallShield setup on the sandbox desktop with `/r`, you go through it, and
+  `setup.iss` comes back into Files beside the setup, where `/s` alone finds it.
 - **Logs.** The sandbox reads where the toolkit logs from the package's own
   `Config\config.psd1`, so a company template that moves the logs is followed: they are
   copied out while the steps run and do not count as leftovers.

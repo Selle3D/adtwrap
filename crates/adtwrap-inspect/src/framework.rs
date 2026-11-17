@@ -12,6 +12,12 @@ pub struct Framework {
     pub uninstall_args: Option<&'static str>,
     /// What the packager should check, said once instead of guessed at.
     pub note: Option<&'static str>,
+    /// Arguments that unpack the MSI (or the payload) the setup carries into `{out}`,
+    /// without installing it; run in Windows Sandbox.
+    pub extract: Option<&'static str>,
+    /// Arguments that record an answer file into `{out}` while someone goes through the
+    /// setup on the sandbox desktop.
+    pub record: Option<&'static str>,
     /// Switches the framework takes besides the silent ones, for the install step.
     pub options: &'static [FrameworkOption],
     #[serde(skip)]
@@ -132,6 +138,8 @@ pub static WINDOWS_INSTALLER: Framework = Framework {
     install_args: "",
     uninstall_args: None,
     note: None,
+    extract: None,
+    record: None,
     options: &[],
     markers: &[],
 };
@@ -147,6 +155,10 @@ pub static FRAMEWORKS: &[Framework] = &[
         note: Some(
             "A Burn bundle may chain several MSIs; check what it installs and how it registers.",
         ),
+        // `/layout` only lays out the packages a bundle downloads; the ones it carries stay
+        // inside it (tried with the Visual C++ runtime), so there is nothing to unpack this way.
+        extract: None,
+        record: None,
         options: &[
             FrameworkOption {
                 id: "log",
@@ -173,6 +185,8 @@ pub static FRAMEWORKS: &[Framework] = &[
         install_args: "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-",
         uninstall_args: Some("/VERYSILENT /SUPPRESSMSGBOXES /NORESTART"),
         note: None,
+        extract: None,
+        record: None,
         options: &[
             FrameworkOption {
                 id: "folder",
@@ -225,6 +239,8 @@ pub static FRAMEWORKS: &[Framework] = &[
         note: Some(
             "InstallShield setups often wrap an MSI; extracting it and installing the MSI is usually more reliable.",
         ),
+        extract: Some("/extract_all:\"{out}\""),
+        record: Some("/r /f1\"{out}\\setup.iss\""),
         options: &[
             FrameworkOption {
                 id: "answer",
@@ -253,6 +269,8 @@ pub static FRAMEWORKS: &[Framework] = &[
         note: Some(
             "Advanced Installer EXEs wrap an MSI; the MSI's product code is the better uninstall handle.",
         ),
+        extract: Some("/extract:\"{out}\""),
+        record: None,
         options: &[
             FrameworkOption {
                 id: "log",
@@ -279,6 +297,8 @@ pub static FRAMEWORKS: &[Framework] = &[
         install_args: "-q",
         uninstall_args: Some("-q"),
         note: None,
+        extract: None,
+        record: None,
         options: &[
             FrameworkOption {
                 id: "answer",
@@ -305,6 +325,8 @@ pub static FRAMEWORKS: &[Framework] = &[
         install_args: "--mode unattended --unattendedmodeui none",
         uninstall_args: Some("--mode unattended"),
         note: None,
+        extract: None,
+        record: None,
         options: &[FrameworkOption {
             id: "folder",
             label: "Install folder",
@@ -321,6 +343,8 @@ pub static FRAMEWORKS: &[Framework] = &[
         install_args: "/S",
         uninstall_args: Some("/S"),
         note: None,
+        extract: None,
+        record: None,
         options: &[],
         markers: &[b"Setup Factory"],
     },
@@ -332,6 +356,8 @@ pub static FRAMEWORKS: &[Framework] = &[
         note: Some(
             "Squirrel installs per user into %LOCALAPPDATA%; a machine-wide deployment needs another approach.",
         ),
+        extract: None,
+        record: None,
         options: &[],
         markers: &[b"SquirrelSetup", b"Squirrel.Windows"],
     },
@@ -341,6 +367,8 @@ pub static FRAMEWORKS: &[Framework] = &[
         install_args: "/s",
         uninstall_args: None,
         note: None,
+        extract: None,
+        record: None,
         options: &[],
         markers: &[b"InstallAware"],
     },
@@ -350,6 +378,8 @@ pub static FRAMEWORKS: &[Framework] = &[
         install_args: "/s",
         uninstall_args: Some("/s"),
         note: None,
+        extract: None,
+        record: None,
         options: &[],
         markers: &[b"WiseMain", b"Wise Installation"],
     },
@@ -361,6 +391,8 @@ pub static FRAMEWORKS: &[Framework] = &[
         note: Some(
             "A 7-Zip SFX runs whatever its config names; extract it and package the payload.",
         ),
+        extract: None,
+        record: None,
         options: &[],
         markers: &[b";!@Install@!UTF-8!", b"7zS.sfx", b"7zSD.sfx"],
     },
@@ -372,6 +404,8 @@ pub static FRAMEWORKS: &[Framework] = &[
         note: Some(
             "Running an NSIS installer again with /S does not uninstall; the uninstall step calls the uninstaller it registers.",
         ),
+        extract: None,
+        record: None,
         options: &[FrameworkOption {
             id: "folder",
             label: "Install folder",
@@ -463,6 +497,31 @@ mod tests {
             r"C:\Windows\Temp\setup.iss",
         );
         assert_eq!(args, r#"/s /f1"C:\Windows\Temp\setup.iss""#);
+    }
+
+    #[test]
+    fn unpacking_and_recording_write_to_the_result_folder() {
+        for f in FRAMEWORKS {
+            for args in [f.extract, f.record].into_iter().flatten() {
+                assert!(args.contains("{out}"), "{}: {args}", f.id);
+            }
+        }
+        assert!(by_name("burn").unwrap().extract.is_none());
+        assert!(
+            by_name("advanced")
+                .unwrap()
+                .extract
+                .unwrap()
+                .starts_with("/extract")
+        );
+        assert!(
+            by_name("installshield")
+                .unwrap()
+                .record
+                .unwrap()
+                .starts_with("/r ")
+        );
+        assert!(by_name("nsis").unwrap().extract.is_none());
     }
 
     #[test]
