@@ -171,3 +171,8 @@ fieldset.lock { display: contents; border: 0; margin: 0; padding: 0; min-width: 
   .titlebar .chip-sub, .titlebar .tb-label { display: none; }
   .titlebar .btn { padding-inline: 9px; }
 }
+/* Intune delivery: its sub-headings and the requirement scripts and dependencies. */
+.delivery-sub { margin: 16px 0 6px; font-size: 13px; font-weight: 600; }
+.delivery-item { border: 1px solid var(--line); border-radius: var(--r); padding: 10px 12px; margin-bottom: 8px; }
+.delivery-item .item-head { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; }
+.delivery-item textarea { width: 100%; min-height: 110px; }

@@ -17,8 +17,12 @@ use std::time::Duration;
 
 use adtwrap_core::ProjectDir;
 use adtwrap_intune::auth::{Client, Tokens};
-use adtwrap_intune::graph::{self, Graph, Progress, Supersedence, Win32App};
+use adtwrap_intune::graph::{
+    self, Delivery, Dependency, Graph, NativeRule, Progress, RequirementScript, Supersedence,
+    Win32App,
+};
 use adtwrap_intune::http::System;
+use adtwrap_types::{DetectionRule, FileCheck, RegistryCheck, VersionOp};
 use adtwrap_workspace::{Company, PackagePath, Settings, secret};
 
 use crate::{Env, Error, Result};
@@ -356,13 +360,18 @@ pub fn publish(
         .map_err(|e| Error::Other(format!("Intune package: {e}")))?;
 
     let mut warnings = Vec::new();
-    let app = win32_app(
+    let mut app = win32_app(
         project,
         &pd.root,
         file_name,
         checked.detection_text,
         &mut warnings,
     );
+    // Before signing in: a dependency that names nothing stops here, not after the upload.
+    app.delivery = delivery(company, &package, &project.intune)?;
+    if project.intune.native_detection == Some(true) {
+        app.detection_rules = native_rules(&project.detection, &mut warnings);
+    }
     for w in &warnings {
         progress(Progress::Warning(w.clone()));
     }
@@ -470,6 +479,248 @@ fn win32_app(
         .into(),
         min_windows_release: a.min_windows_release,
         detection_script,
+        detection_rules: Vec::new(),
+        delivery: Delivery::default(),
+    }
+}
+
+/// The package's Intune delivery settings as Intune takes them; dependencies named by
+/// package are resolved to the Intune app their newest published version became.
+pub fn delivery(
+    company: &Company,
+    package: &PackagePath,
+    d: &adtwrap_types::IntuneDelivery,
+) -> Result<Delivery> {
+    let dependencies = d
+        .dependencies
+        .iter()
+        .map(|dep| dependency(company, package, dep))
+        .collect::<Result<Vec<_>>>()?;
+    Ok(Delivery {
+        max_run_minutes: d.max_run_minutes,
+        restart: d.restart.map(|r| r.graph().to_string()),
+        min_free_disk_mb: d.min_free_disk_mb,
+        min_memory_mb: d.min_memory_mb,
+        min_processors: d.min_processors,
+        min_cpu_mhz: d.min_cpu_mhz,
+        requirement_scripts: d
+            .requirement_scripts
+            .iter()
+            .map(|r| RequirementScript {
+                name: r.name.trim().to_string(),
+                script: r.script.clone(),
+                run_as_32bit: r.run_as_32bit,
+            })
+            .collect(),
+        dependencies,
+    })
+}
+
+/// The Intune app a dependency names.
+fn dependency(
+    company: &Company,
+    package: &PackagePath,
+    dep: &adtwrap_types::IntuneDependency,
+) -> Result<Dependency> {
+    let auto_install = dep.auto_install;
+    if let Some(id) = dep
+        .app_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if !is_guid(id) {
+            return Err(Error::Other(format!(
+                "The dependency \"{id}\" is not an Intune app id"
+            )));
+        }
+        return Ok(Dependency {
+            app_id: id.to_string(),
+            label: id.to_string(),
+            auto_install,
+        });
+    }
+    let named = dep.package.as_deref().map(str::trim).unwrap_or_default();
+    let parts: Vec<&str> = named
+        .split(['\\', '/'])
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .collect();
+    let (vendor, app, version) = match parts.as_slice() {
+        [v, a] => (*v, *a, None),
+        [v, a, n] => (*v, *a, Some(*n)),
+        _ => {
+            return Err(Error::Other(format!(
+                "The dependency \"{named}\" is not Vendor\\App or Vendor\\App\\Version"
+            )));
+        }
+    };
+    let probe = PackagePath::new(&company.root, vendor, app, version.unwrap_or("0"))?;
+    if probe.vendor.eq_ignore_ascii_case(&package.vendor)
+        && probe.app.eq_ignore_ascii_case(&package.app)
+    {
+        return Err(Error::Other(format!(
+            "{named} is this application; an earlier version is superseded, not a dependency"
+        )));
+    }
+    let versions: Vec<String> = match version {
+        Some(v) => vec![probe.version.clone()]
+            .into_iter()
+            .filter(|_| !v.is_empty())
+            .collect(),
+        None => probe.siblings(),
+    };
+    versions
+        .into_iter()
+        .find_map(|v| {
+            let p = PackagePath {
+                version: v.clone(),
+                ..probe.clone()
+            };
+            adtwrap_workspace::index::published(&p)
+                .into_iter()
+                .rev()
+                .find(|e| e.to == INTUNE && e.id.as_deref().is_some_and(is_guid))
+                .and_then(|e| e.id)
+                .map(|app_id| Dependency {
+                    app_id,
+                    label: format!("{}\\{}\\{v}", probe.vendor, probe.app),
+                    auto_install,
+                })
+        })
+        .ok_or_else(|| {
+            Error::Other(format!(
+                "{named} has no version published to Intune from adtwrap; publish it first, or give its Intune app id"
+            ))
+        })
+}
+
+/// Intune's own rules for the package's detection, when every rule has one; otherwise
+/// none, with a warning, and the detection script is used.
+pub fn native_rules(rules: &[DetectionRule], warnings: &mut Vec<String>) -> Vec<NativeRule> {
+    let mut out = Vec::new();
+    for (n, rule) in rules.iter().enumerate() {
+        match native(rule) {
+            Ok(r) => out.push(r),
+            Err(why) => {
+                warnings.push(format!(
+                    "Detection is sent as the script: rule {} {why}.",
+                    n + 1
+                ));
+                return Vec::new();
+            }
+        }
+    }
+    out
+}
+
+fn operator(op: VersionOp) -> String {
+    match op {
+        VersionOp::Equals => "equal",
+        VersionOp::NotEquals => "notEqual",
+        VersionOp::GreaterThan => "greaterThan",
+        VersionOp::GreaterThanOrEqual => "greaterThanOrEqual",
+        VersionOp::LessThan => "lessThan",
+        VersionOp::LessThanOrEqual => "lessThanOrEqual",
+    }
+    .into()
+}
+
+/// One rule as Intune's own, or why it cannot be one.
+fn native(rule: &DetectionRule) -> std::result::Result<NativeRule, &'static str> {
+    let given = |v: &Option<String>| {
+        v.as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(str::to_string)
+    };
+    match rule {
+        DetectionRule::Msi {
+            product_code,
+            version,
+            op,
+        } => Ok(NativeRule::ProductCode {
+            product_code: product_code.trim().to_string(),
+            version: given(version).map(|v| (operator(*op), v)),
+        }),
+        DetectionRule::Registry {
+            hive,
+            key,
+            value,
+            check,
+            data,
+            wow6432,
+        } => {
+            if !matches!(
+                hive.to_ascii_uppercase().as_str(),
+                "HKLM" | "HKEY_LOCAL_MACHINE"
+            ) {
+                return Err("reads a hive other than HKLM, which Intune's rule cannot");
+            }
+            let value = given(value);
+            let data = given(data);
+            let (operation, op, compare) = match check {
+                RegistryCheck::Exists => ("exists", "notConfigured".to_string(), None),
+                RegistryCheck::NotExists => ("doesNotExist", "notConfigured".to_string(), None),
+                RegistryCheck::StringEquals => ("string", "equal".to_string(), data),
+                RegistryCheck::StringNotEquals => ("string", "notEqual".to_string(), data),
+                RegistryCheck::Version(o) => ("version", operator(*o), data),
+                RegistryCheck::Integer(o) => ("integer", operator(*o), data),
+            };
+            if op != "notConfigured" && (value.is_none() || compare.is_none()) {
+                return Err("compares a registry value without a name or a value to compare with");
+            }
+            Ok(NativeRule::Registry {
+                key_path: format!("HKEY_LOCAL_MACHINE\\{}", key.trim().trim_matches('\\')),
+                value_name: value,
+                check_32bit: *wow6432,
+                operation: operation.into(),
+                operator: op,
+                value: compare,
+            })
+        }
+        DetectionRule::File {
+            path,
+            file,
+            check,
+            value,
+            wow6432,
+        } => {
+            // A folder is its parent and its own name, as the admin center asks for it.
+            let (folder, name) = if file.trim().is_empty() {
+                let p = path.trim().trim_end_matches('\\');
+                match p.rsplit_once('\\') {
+                    Some((parent, last)) if !last.is_empty() => {
+                        (parent.to_string(), last.to_string())
+                    }
+                    _ => return Err("names no file or folder"),
+                }
+            } else {
+                (path.trim().to_string(), file.trim().to_string())
+            };
+            let (operation, op, compare) = match check {
+                FileCheck::Exists => ("exists", "notConfigured".to_string(), None),
+                FileCheck::Version(o) => ("version", operator(*o), given(value)),
+                FileCheck::SizeMb(o) => ("sizeInMB", operator(*o), given(value)),
+                FileCheck::Modified(_) | FileCheck::Created(_) => {
+                    return Err(
+                        "compares a file date, which is kept in the script so it is read the same way",
+                    );
+                }
+            };
+            if op != "notConfigured" && compare.is_none() {
+                return Err("compares a file with no value to compare with");
+            }
+            Ok(NativeRule::File {
+                path: folder,
+                name,
+                check_32bit: *wow6432,
+                operation: operation.into(),
+                operator: op,
+                value: compare,
+            })
+        }
+        DetectionRule::Script { .. } => Err("is a script"),
     }
 }
 
@@ -663,6 +914,163 @@ mod tests {
             })
         );
         assert_eq!(previous(&at("23.01")), None);
+    }
+
+    /// A dependency named by package is the Intune app its newest published version
+    /// became; one never published, the package itself or a bad id stops the publish.
+    #[test]
+    fn dependencies_are_found_by_package_or_id() {
+        let tmp = tempfile::tempdir().unwrap();
+        let company = Company {
+            name: "Contoso".into(),
+            root: tmp.path().into(),
+            config: Default::default(),
+        };
+        let vc = |v: &str| PackagePath::new(tmp.path(), "Microsoft", "VC++", v).unwrap();
+        publish_record(
+            &vc("14.38"),
+            INTUNE,
+            Some("00000000-0000-0000-0000-000000001438"),
+        );
+        publish_record(
+            &vc("14.40"),
+            INTUNE,
+            Some("00000000-0000-0000-0000-000000001440"),
+        );
+        publish_record(&vc("14.42"), "Configuration Manager", None);
+        let this = PackagePath::new(tmp.path(), "Contoso", "Viewer", "1.0").unwrap();
+        let dep = |package: Option<&str>, id: Option<&str>| adtwrap_types::IntuneDependency {
+            package: package.map(str::to_string),
+            app_id: id.map(str::to_string),
+            auto_install: true,
+        };
+
+        let newest = dependency(&company, &this, &dep(Some(r"Microsoft\VC++"), None)).unwrap();
+        assert_eq!(newest.app_id, "00000000-0000-0000-0000-000000001440");
+        assert!(newest.auto_install);
+        let pinned = dependency(&company, &this, &dep(Some("Microsoft/VC++/14.38"), None)).unwrap();
+        assert_eq!(pinned.app_id, "00000000-0000-0000-0000-000000001438");
+        let by_id = dependency(
+            &company,
+            &this,
+            &dep(None, Some("11111111-2222-3333-4444-555555555555")),
+        )
+        .unwrap();
+        assert_eq!(by_id.app_id, "11111111-2222-3333-4444-555555555555");
+
+        for (bad, why) in [
+            (
+                dep(Some(r"Microsoft\VC++\14.42"), None),
+                "no version published",
+            ),
+            (
+                dep(Some(r"Microsoft\NotThere"), None),
+                "no version published",
+            ),
+            (dep(Some("Microsoft"), None), "is not Vendor"),
+            (dep(Some(r"Contoso\Viewer"), None), "is this application"),
+            (dep(None, Some("not-a-guid")), "is not an Intune app id"),
+        ] {
+            let e = dependency(&company, &this, &bad).unwrap_err().to_string();
+            assert!(e.contains(why), "{e}");
+        }
+    }
+
+    /// Rules Intune has a rule of its own for become that rule; one it has not keeps the
+    /// whole detection in the script.
+    #[test]
+    fn detection_becomes_intunes_own_rules_when_every_rule_can() {
+        let msi = DetectionRule::Msi {
+            product_code: "{23170F69-40C1-2702-2501-000001000000}".into(),
+            version: Some("25.01".into()),
+            op: VersionOp::GreaterThanOrEqual,
+        };
+        let file = DetectionRule::File {
+            path: "%ProgramFiles%\\7-Zip".into(),
+            file: "7z.exe".into(),
+            check: FileCheck::Version(VersionOp::GreaterThanOrEqual),
+            value: Some("25.1.0.0".into()),
+            wow6432: false,
+        };
+        let folder = DetectionRule::File {
+            path: "%ProgramFiles%\\7-Zip\\".into(),
+            file: String::new(),
+            check: FileCheck::Exists,
+            value: None,
+            wow6432: true,
+        };
+        let key = DetectionRule::Registry {
+            hive: "HKLM".into(),
+            key: "SOFTWARE\\7-Zip".into(),
+            value: Some("Path".into()),
+            check: RegistryCheck::StringEquals,
+            data: Some(r"C:\Program Files\7-Zip\".into()),
+            wow6432: false,
+        };
+        // The admin center table decides the same way publishing does.
+        for r in [&msi, &file, &folder, &key] {
+            assert_eq!(
+                adtwrap_gen::docs::intune_native_ok(r),
+                native(r).is_ok(),
+                "{r:?}"
+            );
+        }
+        let mut w = Vec::new();
+        let rules = native_rules(&[msi, file, folder, key.clone()], &mut w);
+        assert!(w.is_empty(), "{w:?}");
+        assert_eq!(rules.len(), 4);
+        assert!(matches!(
+            &rules[0],
+            NativeRule::ProductCode { version: Some((op, v)), .. } if op == "greaterThanOrEqual" && v == "25.01"
+        ));
+        assert!(matches!(
+            &rules[1],
+            NativeRule::File { name, operation, .. } if name == "7z.exe" && operation == "version"
+        ));
+        assert!(matches!(
+            &rules[2],
+            NativeRule::File { path, name, check_32bit: true, .. } if path == "%ProgramFiles%" && name == "7-Zip"
+        ));
+        assert!(matches!(
+            &rules[3],
+            NativeRule::Registry { key_path, operation, value: Some(_), .. }
+                if key_path == r"HKEY_LOCAL_MACHINE\SOFTWARE\7-Zip" && operation == "string"
+        ));
+
+        for (rule, why) in [
+            (
+                DetectionRule::Script {
+                    script: "exit 0".into(),
+                },
+                "is a script",
+            ),
+            (
+                DetectionRule::Registry {
+                    hive: "HKCU".into(),
+                    key: "Software\\X".into(),
+                    value: None,
+                    check: RegistryCheck::Exists,
+                    data: None,
+                    wow6432: false,
+                },
+                "other than HKLM",
+            ),
+            (
+                DetectionRule::File {
+                    path: "C:\\X".into(),
+                    file: "a.exe".into(),
+                    check: FileCheck::Modified(VersionOp::GreaterThan),
+                    value: Some("2026-01-01".into()),
+                    wow6432: false,
+                },
+                "file date",
+            ),
+        ] {
+            assert!(!adtwrap_gen::docs::intune_native_ok(&rule));
+            let mut w = Vec::new();
+            assert!(native_rules(&[key.clone(), rule], &mut w).is_empty());
+            assert!(w[0].contains("rule 2") && w[0].contains(why), "{w:?}");
+        }
     }
 
     #[test]

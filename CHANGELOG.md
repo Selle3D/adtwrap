@@ -5,6 +5,15 @@ All notable changes to adtwrap are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Intune delivery: the maximum installation time, the device restart behaviour, minimum
+  disk space, memory, processors and CPU speed, requirement scripts and dependencies are set
+  per package (`[intune]` in `adtwrap.toml`) or as a template's standard, and sent when the
+  app is published. A dependency is another package of the company, found in its newest
+  version published to Intune, or an Intune app id. Detection can go to Intune as its own
+  MSI, file and registry rules. The app is still assigned in the admin center.
+
 ## [0.5.0] - 2026-11-17
 
 Before a company uses the new `name`, `[features]` or `psadt_version` in its `company.toml`,

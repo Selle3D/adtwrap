@@ -23,6 +23,9 @@ pub struct Project {
     pub deployment: Deployment,
     #[serde(default, skip_serializing_if = "Portal::is_empty")]
     pub portal: Portal,
+    /// How Intune delivers the app beyond what the package itself says.
+    #[serde(default, skip_serializing_if = "IntuneDelivery::is_empty")]
+    pub intune: IntuneDelivery,
     #[serde(default)]
     pub behaviour: Behaviour,
     /// Overrides for `Config\config.psd1`, keyed by section then key.
@@ -61,6 +64,7 @@ impl Project {
             app,
             deployment: Deployment::default(),
             portal: Portal::default(),
+            intune: IntuneDelivery::default(),
             behaviour: Behaviour::default(),
             config: BTreeMap::new(),
             source: None,
@@ -662,6 +666,102 @@ impl Portal {
     pub fn is_empty(&self) -> bool {
         self.information_url.is_none() && self.categories.is_empty() && self.notes.is_none()
     }
+}
+
+/// How Intune delivers the app: its requirements, the apps it depends on, how long the
+/// install may take, the restart and how the app is detected. Nothing here assigns the app
+/// to anyone: that is done in the Intune admin center.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct IntuneDelivery {
+    /// How long Intune waits for the install, in minutes; Intune's default is 60.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_run_minutes: Option<u32>,
+    /// What Intune does about a restart; by default it follows the return code.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub restart: Option<IntuneRestart>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min_free_disk_mb: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min_memory_mb: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min_processors: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min_cpu_mhz: Option<u32>,
+    /// Scripts a device must pass: each writes `True` when the device may have the app.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub requirement_scripts: Vec<RequirementScript>,
+    /// Apps that must be on the device first.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub dependencies: Vec<IntuneDependency>,
+    /// Detection as Intune's own MSI, file and registry rules, readable in the admin center,
+    /// when every rule can be one; otherwise, and by default, the detection script.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub native_detection: Option<bool>,
+}
+
+impl IntuneDelivery {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// What Intune does about a restart after the install (`deviceRestartBehavior`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum IntuneRestart {
+    /// As the return code says (the return codes in Deployment).
+    #[default]
+    BasedOnReturnCode,
+    /// Intune may restart the device without asking.
+    Allow,
+    /// Intune never restarts it.
+    Suppress,
+    /// Intune always restarts it.
+    Force,
+}
+
+impl IntuneRestart {
+    pub fn graph(self) -> &'static str {
+        match self {
+            Self::BasedOnReturnCode => "basedOnReturnCode",
+            Self::Allow => "allow",
+            Self::Suppress => "suppress",
+            Self::Force => "force",
+        }
+    }
+}
+
+/// A requirement script: the device may have the app when it writes `True`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RequirementScript {
+    /// What it checks, as the admin center shows it.
+    pub name: String,
+    pub script: String,
+    /// Run in 32-bit PowerShell on a 64-bit device.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub run_as_32bit: bool,
+}
+
+/// An app that must be on the device before this one: another package of the company, by
+/// `Vendor\App` (the newest version published to Intune from adtwrap) or
+/// `Vendor\App\Version`, or an Intune app by its id.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IntuneDependency {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub package: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_id: Option<String>,
+    /// Intune installs it first when it is missing; off, the app only waits until it is
+    /// there.
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    pub auto_install: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
