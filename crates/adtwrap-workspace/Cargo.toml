@@ -10,7 +10,6 @@ publish = false
 [dependencies]
 adtwrap-types.workspace = true
 adtwrap-core.workspace = true
-chrono.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
