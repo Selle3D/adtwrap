@@ -1236,6 +1236,75 @@ impl Default for Action {
     }
 }
 
+/// The commands whose arguments `-SecureArgumentList` keeps out of the toolkit log.
+pub const HIDES_ARGUMENTS: &[&str] = &[
+    "Start-ADTProcess",
+    "Start-ADTProcessAsUser",
+    "Start-ADTMsiProcess",
+    "Start-ADTMsiProcessAsUser",
+    "Start-ADTMspProcess",
+    "Uninstall-ADTApplication",
+];
+
+/// The parameters `-SecureArgumentList` hides.
+pub const SECRET_PARAMS: &[&str] = &["ArgumentList", "AdditionalArgumentList"];
+
+/// Words in an argument that suggest a licence key, password or token.
+const SECRET_WORDS: &[&str] = &[
+    "PIDKEY",
+    "SERIALNUMBER",
+    "SERIAL_NUMBER",
+    "LICENSEKEY",
+    "LICENCEKEY",
+    "LICENSE_KEY",
+    "LICENCE_KEY",
+    "PRODUCTKEY",
+    "PRODUCT_KEY",
+    "PASSWORD",
+    "PASSWD",
+    "APIKEY",
+    "API_KEY",
+    "TOKEN=",
+    "SECRET",
+];
+
+impl Action {
+    /// Whether the command can keep its arguments out of the log.
+    pub fn can_hide_arguments(&self) -> bool {
+        self.command
+            .as_deref()
+            .is_some_and(|c| HIDES_ARGUMENTS.iter().any(|h| h.eq_ignore_ascii_case(c)))
+    }
+
+    /// Whether `-SecureArgumentList` is on.
+    pub fn hides_arguments(&self) -> bool {
+        self.can_hide_arguments()
+            && self.params.iter().any(|(k, v)| {
+                k.eq_ignore_ascii_case("SecureArgumentList") && *v == ParamValue::Bool(true)
+            })
+    }
+
+    /// The argument parameter whose value looks like a licence key, password or token.
+    pub fn secret_looking_param(&self) -> Option<&str> {
+        fn texts(v: &ParamValue, out: &mut Vec<String>) {
+            match v {
+                ParamValue::String(s) => out.push(s.to_ascii_uppercase()),
+                ParamValue::Array(a) => a.iter().for_each(|x| texts(x, out)),
+                _ => {}
+            }
+        }
+        self.params.iter().find_map(|(k, v)| {
+            let mut t = Vec::new();
+            if SECRET_PARAMS.iter().any(|p| p.eq_ignore_ascii_case(k)) {
+                texts(v, &mut t);
+            }
+            t.iter()
+                .any(|s| SECRET_WORDS.iter().any(|w| s.contains(w)))
+                .then_some(k.as_str())
+        })
+    }
+}
+
 fn is_true(b: &bool) -> bool {
     *b
 }
