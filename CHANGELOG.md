@@ -149,7 +149,9 @@ All notable changes to adtwrap are listed here. The format follows
   setup that starts the app when done (VS Code) makes its uninstaller wait or fail unless
   the app is closed first.
 - Cleanup suggests each step once, and the empty per-user Programs folder is no longer
-  counted as left behind.
+  counted as left behind. For a package installed for the user it removes from that user's
+  profile and HKCU, which a user without administrator rights can, instead of from every
+  profile.
 - An EXE without a ProductVersion takes the version in its product name ("Meshmixer 3.5")
   rather than the setup stub's FileVersion.
 

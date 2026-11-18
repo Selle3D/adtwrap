@@ -135,6 +135,9 @@ fn same(a: &Action, b: &Action) -> bool {
 
 fn suggest(project: &Project, lines: &[FootprintLine]) -> Cleanup {
     let tokens = name_tokens(project);
+    // A package installed for the user runs without administrator rights: it can clean
+    // only its own profile, which is also the only one it wrote to.
+    let for_user = !project.deployment.install_as.is_system();
     let mut out = Cleanup::default();
     // A service's own key goes with the service.
     let services: Vec<String> = lines
@@ -176,7 +179,19 @@ fn suggest(project: &Project, lines: &[FootprintLine]) -> Cleanup {
         match l.category {
             Category::Files | Category::Shortcuts => {
                 if let Some((profile_rest, leaf)) = in_profile(&l.item) {
-                    if own(leaf) || l.children == 0 && is_file(&l.item) {
+                    if (own(leaf) || l.children == 0 && is_file(&l.item)) && for_user {
+                        out.suggestions.push(CleanupSuggestion {
+                            code: String::new(),
+                            title: format!("Remove {profile_rest} from the user's profile"),
+                            action: script(
+                                &format!("Remove {profile_rest} from the user's profile"),
+                                &format!(
+                                    "Remove-ADTFile -LiteralPath (Join-Path -Path $env:USERPROFILE -ChildPath {}) -Recurse",
+                                    quote(&profile_rest)
+                                ),
+                            ),
+                        });
+                    } else if own(leaf) || l.children == 0 && is_file(&l.item) {
                         out.suggestions.push(CleanupSuggestion {
                             code: String::new(),
                             title: format!("Remove {profile_rest} from every user profile"),
@@ -242,6 +257,22 @@ fn suggest(project: &Project, lines: &[FootprintLine]) -> Cleanup {
                     continue;
                 }
                 match per_user(key) {
+                    Some(hkcu) if for_user => {
+                        let mut params = vec![("LiteralPath", ParamValue::String(hkcu.clone()))];
+                        match value {
+                            Some(v) => params.push(("Name", ParamValue::String(v.to_string()))),
+                            None => params.push(("Recurse", ParamValue::Bool(true))),
+                        }
+                        out.suggestions.push(CleanupSuggestion {
+                            code: String::new(),
+                            title: format!("Remove {} for the user", hkcu_title(&hkcu, value)),
+                            action: command(
+                                "Remove-ADTRegistryKey",
+                                &format!("Remove {} for the user", hkcu_title(&hkcu, value)),
+                                &params,
+                            ),
+                        });
+                    }
                     Some(hkcu) => {
                         let mut call =
                             format!("Remove-ADTRegistryKey -LiteralPath {}", quote(&hkcu));
@@ -588,6 +619,46 @@ mod tests {
         let script = c.suggestions[0].action.script.as_deref().unwrap();
         assert!(script.contains(r"Remove-ADTRegistryKey -LiteralPath 'HKCU\Software\Martin Prikryl' -Recurse -SID $_.SID"), "{script}");
         assert!(script.starts_with("Invoke-ADTAllUsersRegistryAction"));
+    }
+
+    /// Installed for the user, the package can only reach that user's profile and HKCU.
+    #[test]
+    fn a_package_installed_for_the_user_cleans_its_own_profile() {
+        let mut p = project("Microsoft", "Code");
+        p.deployment.install_as = adtwrap_types::InstallAs::User;
+        let lines = [
+            line(
+                Change::Added,
+                Category::Registry,
+                r"HKU\S-1-5-21-1\Software\Microsoft\Code",
+                5,
+            ),
+            line(
+                Change::Added,
+                Category::Files,
+                r"C:\Users\pat\AppData\Roaming\Code",
+                40,
+            ),
+        ];
+        let c = suggest(&p, &lines);
+        assert_eq!(c.suggestions.len(), 2, "{:#?}", c.suggestions);
+        let key = &c.suggestions[0].action;
+        assert_eq!(key.command.as_deref(), Some("Remove-ADTRegistryKey"));
+        assert_eq!(
+            key.params["LiteralPath"].as_str(),
+            Some(r"HKCU\Software\Microsoft\Code")
+        );
+        let files = c.suggestions[1].action.script.as_deref().unwrap();
+        assert!(
+            files.contains(r"Join-Path -Path $env:USERPROFILE -ChildPath 'AppData\Roaming\Code'"),
+            "{files}"
+        );
+        assert!(c.suggestions.iter().all(|s| {
+            s.action
+                .script
+                .as_deref()
+                .is_none_or(|t| !t.contains("AllUsers"))
+        }));
     }
 
     #[test]
