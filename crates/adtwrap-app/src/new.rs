@@ -647,14 +647,17 @@ mod variant_tests {
             ..Default::default()
         };
         let made = new_package(&company, &req, &Env::fixed("A. Selle", "2026-10-24")).unwrap();
-        let changes =
-            import_variant(&made.project_dir, &data.join("node-v24.19.0-x64.msi")).unwrap();
+        // Only the 7-Zip MSI is in the repository: a copy under another name stands in for
+        // a second installer.
+        let second = tmp.path().join("7z2409-other.msi");
+        std::fs::copy(data.join("7z2409-x64.msi"), &second).unwrap();
+        let changes = import_variant(&made.project_dir, &second).unwrap();
         let p = ProjectDir::open(&made.project_dir).unwrap().project;
         assert_eq!(p.variants.len(), 2, "{changes:#?}");
         let (first, second) = (&p.variants[0], &p.variants[1]);
         assert_eq!(first.name, "x64");
         // Both are x64 here, so the second is named after its file.
-        assert_eq!(second.name, "node-v24.19.0-x64");
+        assert_eq!(second.name, "7z2409-other");
         assert_eq!(first.detection.len(), 1);
         assert_eq!(second.detection.len(), 1);
         assert!(p.detection.is_empty());
@@ -664,11 +667,11 @@ mod variant_tests {
                 .filter(|a| a.variant.as_deref() == Some(n))
                 .count()
         };
-        assert!(of("x64") >= 1 && of("node-v24.19.0-x64") >= 1);
+        assert!(of("x64") >= 1 && of("7z2409-other") >= 1);
         assert!(
             made.project_dir
                 .join("Files")
-                .join("node-v24.19.0-x64.msi")
+                .join("7z2409-other.msi")
                 .exists()
         );
         // The same file twice is refused.
