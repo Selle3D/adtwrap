@@ -60,6 +60,8 @@ pub fn read(path: &Path, info: &mut InstallerInfo) -> Result<(), String> {
     }
     info.shortcuts = shortcuts(&mut pkg, get("DISABLEADVTSHORTCUTS").is_some());
     shortcut_notes(info);
+    info.file_types = file_types(&mut pkg);
+    file_type_notes(info);
 
     // The ARP icon names a row in the Icon table; its binary lives in stream `Icon.<name>`.
     let icon_name = get("ARPPRODUCTICON").or_else(|| first_icon(&mut pkg));
@@ -264,6 +266,124 @@ fn shortcuts<F: std::io::Read + std::io::Seek>(
         .collect();
     out.sort_by(|a, b| (&a.location, &a.name).cmp(&(&b.location, &b.name)));
     out
+}
+
+/// The file types the MSI registers: the Extension table (advertised), and default values
+/// of `.ext` keys under HKEY_CLASSES_ROOT or `Software\Classes` in the Registry table.
+fn file_types<F: std::io::Read + std::io::Seek>(
+    pkg: &mut Package<F>,
+) -> Vec<adtwrap_types::SourceFileType> {
+    let files = table_map(pkg, "File", &["File", "FileName"]);
+    let file_name = |key: &str| files.get(key).map(|f| long_name(&f[0]));
+    let components = table_map(pkg, "Component", &["Component", "KeyPath"]);
+    let mut out: Vec<adtwrap_types::SourceFileType> = Vec::new();
+
+    if pkg.has_table("Extension")
+        && let Ok(rows) = pkg.select_rows(Select::table("Extension").columns(&[
+            "Extension",
+            "Component_",
+            "ProgId_",
+        ]))
+    {
+        for r in rows {
+            let ext = r[0].as_str().unwrap_or_default();
+            if ext.is_empty() {
+                continue;
+            }
+            let component = r[1].as_str().unwrap_or_default();
+            out.push(adtwrap_types::SourceFileType {
+                extension: format!(".{}", ext.trim_start_matches('.')),
+                prog_id: r[2].as_str().unwrap_or_default().to_string(),
+                opens_with: components
+                    .get(component)
+                    .and_then(|c| file_name(&c[0]))
+                    .unwrap_or_default(),
+                advertised: true,
+            });
+        }
+    }
+
+    if pkg.has_table("Registry")
+        && let Ok(rows) =
+            pkg.select_rows(Select::table("Registry").columns(&["Root", "Key", "Name", "Value"]))
+    {
+        // (key below the classes root, value name, value)
+        let classes: Vec<(String, String, String)> = rows
+            .filter_map(|r| {
+                let root = r[0].as_int()?;
+                let key = r[1].as_str()?.to_string();
+                let below = match root {
+                    0 => Some(key.as_str()),
+                    -1..=2 => {
+                        let lower = key.to_ascii_lowercase();
+                        lower
+                            .strip_prefix("software\\classes\\")
+                            .map(|_| &key["software\\classes\\".len()..])
+                    }
+                    _ => None,
+                }?
+                .to_string();
+                Some((
+                    below,
+                    r[2].as_str().unwrap_or_default().to_string(),
+                    r[3].as_str().unwrap_or_default().to_string(),
+                ))
+            })
+            .collect();
+        let default_of = |key: &str| {
+            classes
+                .iter()
+                .find(|(k, n, _)| k.eq_ignore_ascii_case(key) && (n.is_empty() || n == "@"))
+                .map(|(_, _, v)| v.clone())
+        };
+        for (key, name, value) in &classes {
+            if !key.starts_with('.') || key.contains('\\') || !(name.is_empty() || name == "@") {
+                continue;
+            }
+            if out.iter().any(|f| f.extension.eq_ignore_ascii_case(key)) {
+                continue;
+            }
+            let command = default_of(&format!("{value}\\shell\\open\\command")).unwrap_or_default();
+            out.push(adtwrap_types::SourceFileType {
+                extension: key.clone(),
+                prog_id: value.clone(),
+                opens_with: program_of(&resolve_file_refs(&command, &file_name)),
+                advertised: false,
+            });
+        }
+    }
+    out.sort_by_key(|f| f.extension.to_ascii_lowercase());
+    out.dedup_by(|a, b| a.extension.eq_ignore_ascii_case(&b.extension));
+    out
+}
+
+/// The program in a command line: `"[INSTALLDIR]7zFM.exe" "%1"` gives `7zFM.exe`.
+fn program_of(command: &str) -> String {
+    let c = command.trim();
+    let first = match c.strip_prefix('"') {
+        Some(rest) => rest.split('"').next().unwrap_or_default(),
+        None => c.split_whitespace().next().unwrap_or_default(),
+    };
+    // An unresolved file reference such as `[#app.exe]` is kept whole.
+    let name = first.rsplit(['\\', ']']).next().unwrap_or_default();
+    if name.is_empty() { first } else { name }.to_string()
+}
+
+/// A note about file types registered through the Extension table.
+fn file_type_notes(info: &mut InstallerInfo) {
+    let advertised: Vec<&str> = info
+        .file_types
+        .iter()
+        .filter(|f| f.advertised)
+        .map(|f| f.extension.as_str())
+        .collect();
+    if !advertised.is_empty() {
+        info.notes.push(format!(
+            "The MSI registers {} through its Extension table: opening such a file checks the \
+             feature and can start a Windows Installer repair as the user.",
+            advertised.join(", ")
+        ));
+    }
 }
 
 /// A table's rows keyed by their first column, the other columns as values.
@@ -482,6 +602,99 @@ mod tests {
         );
         assert_eq!(resolve_file_refs("[#nope]", &name), "[#nope]");
         assert_eq!(resolve_file_refs("[#broken", &name), "[#broken");
+    }
+
+    /// An MSI with one advertised type in the Extension table and two in the Registry
+    /// table, one under HKEY_CLASSES_ROOT and one under HKLM\Software\Classes.
+    #[test]
+    fn file_types_come_from_the_extension_and_registry_tables() {
+        use msi::{Column, Insert, PackageType, Value};
+        let mut pkg =
+            Package::create(PackageType::Installer, std::io::Cursor::new(Vec::new())).unwrap();
+        let table = |pkg: &mut Package<_>, name: &str, cols: Vec<Column>, rows: Vec<Vec<Value>>| {
+            pkg.create_table(name, cols).unwrap();
+            pkg.insert_rows(Insert::into(name).rows(rows)).unwrap();
+        };
+        let s = |v: &str| Value::from(v);
+        table(
+            &mut pkg,
+            "File",
+            vec![
+                Column::build("File").primary_key().id_string(72),
+                Column::build("FileName").string(255),
+            ],
+            vec![vec![s("appexe"), s("APP~1.EXE|App.exe")]],
+        );
+        table(
+            &mut pkg,
+            "Component",
+            vec![
+                Column::build("Component").primary_key().id_string(72),
+                Column::build("KeyPath").nullable().id_string(72),
+            ],
+            vec![vec![s("Main"), s("appexe")]],
+        );
+        table(
+            &mut pkg,
+            "Extension",
+            vec![
+                Column::build("Extension").primary_key().string(255),
+                Column::build("Component_").primary_key().id_string(72),
+                Column::build("ProgId_").nullable().string(255),
+            ],
+            vec![vec![s("abc"), s("Main"), s("App.abc")]],
+        );
+        table(
+            &mut pkg,
+            "Registry",
+            vec![
+                Column::build("Registry").primary_key().id_string(72),
+                Column::build("Root").int16(),
+                Column::build("Key").string(255),
+                Column::build("Name").nullable().string(255),
+                Column::build("Value").nullable().string(0),
+            ],
+            vec![
+                vec![s("r1"), Value::Int(0), s(".xyz"), Value::Null, s("App.xyz")],
+                vec![
+                    s("r2"),
+                    Value::Int(0),
+                    s("App.xyz\\shell\\open\\command"),
+                    Value::Null,
+                    s("\"[#appexe]\" \"%1\""),
+                ],
+                vec![
+                    s("r3"),
+                    Value::Int(2),
+                    s("Software\\Classes\\.def"),
+                    Value::Null,
+                    s("App.def"),
+                ],
+                vec![s("r4"), Value::Int(2), s("Software\\App"), s("x"), s("1")],
+            ],
+        );
+        let mut pkg = Package::open(pkg.into_inner().unwrap()).unwrap();
+        let got: Vec<(String, String, String, bool)> = file_types(&mut pkg)
+            .into_iter()
+            .map(|f| (f.extension, f.prog_id, f.opens_with, f.advertised))
+            .collect();
+        let row = |e: &str, p: &str, o: &str, a: bool| (e.into(), p.into(), o.into(), a);
+        assert_eq!(
+            got,
+            [
+                row(".abc", "App.abc", "App.exe", true),
+                row(".def", "App.def", "", false),
+                row(".xyz", "App.xyz", "App.exe", false),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_command_line_names_its_program() {
+        assert_eq!(program_of(r#""[INSTALLDIR]7zFM.exe" "%1""#), "7zFM.exe");
+        assert_eq!(program_of(r"C:\Tools\app.exe /open %1"), "app.exe");
+        assert_eq!(program_of(r#""[#app.exe]" "%1""#), "[#app.exe]");
+        assert_eq!(program_of(""), "");
     }
 
     #[test]

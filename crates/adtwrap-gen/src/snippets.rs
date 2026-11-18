@@ -177,6 +177,67 @@ pub fn builtin() -> Vec<Snippet> {
             Phase::Post,
             "$thumbprint = 'THUMBPRINT'\nGet-ChildItem -Path 'Cert:\\LocalMachine\\Root' | Where-Object Thumbprint -eq $thumbprint | Remove-Item",
         ),
+        script(
+            "File types",
+            "Register a file type for the app",
+            Phase::Post,
+            r#"# Registers the type for every user and adds the app to Open with. Windows 10 and 11 keep a
+# user's own choice, so this becomes the default only where the user has none.
+$extension = '.abc'
+$progId = 'Vendor.App.abc'
+$command = "`"$envProgramFiles\Vendor\App\app.exe`" `"%1`""
+$classes = 'Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Classes'
+foreach ($key in "$classes\$progId\shell\open\command", "$classes\$extension\OpenWithProgids") {
+    if (-not (Test-Path -LiteralPath $key)) { New-Item -Path $key -Force | Out-Null }
+}
+Set-Item -LiteralPath "$classes\$progId" -Value 'App document'
+Set-Item -LiteralPath "$classes\$progId\shell\open\command" -Value $command
+New-ItemProperty -LiteralPath "$classes\$extension\OpenWithProgids" -Name $progId -Value '' -PropertyType String -Force | Out-Null
+if (-not (Get-Item -LiteralPath "$classes\$extension").GetValue('')) {
+    Set-Item -LiteralPath "$classes\$extension" -Value $progId
+}
+Update-ADTDesktop"#,
+        ),
+        script(
+            "File types",
+            "Remove the registered file type",
+            Phase::Post,
+            r#"$extension = '.abc'
+$progId = 'Vendor.App.abc'
+$classes = 'Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Classes'
+Remove-ItemProperty -LiteralPath "$classes\$extension\OpenWithProgids" -Name $progId -ErrorAction SilentlyContinue
+$key = Get-Item -LiteralPath "$classes\$extension" -ErrorAction SilentlyContinue
+if ($key -and $key.GetValue('') -eq $progId) {
+    Set-Item -LiteralPath "$classes\$extension" -Value ''
+}
+# Keys left empty go; anything another app put there stays.
+foreach ($path in "$classes\$extension\OpenWithProgids", "$classes\$extension") {
+    $key = Get-Item -LiteralPath $path -ErrorAction SilentlyContinue
+    if ($key -and $key.SubKeyCount -eq 0 -and -not @($key.GetValueNames() | Where-Object { $_ -or $key.GetValue($_) }).Count) {
+        Remove-Item -LiteralPath $path -ErrorAction SilentlyContinue
+    }
+}
+Remove-Item -LiteralPath "$classes\$progId" -Recurse -ErrorAction SilentlyContinue
+Update-ADTDesktop"#,
+        ),
+        script(
+            "File types",
+            "Set default apps with a policy file",
+            Phase::Post,
+            r#"# Default apps from an XML exported on a reference machine with
+# Dism /Online /Export-DefaultAppAssociations. Windows applies it at every sign-in, over the
+# user's own choices. A machine has one such file: merge with the company's if it has one.
+$xml = "$envProgramData\Vendor\App\DefaultAssociations.xml"
+Copy-ADTFile -Path "$($adtSession.DirSupportFiles)\DefaultAssociations.xml" -Destination (Split-Path -Path $xml)
+Set-ADTRegistryKey -LiteralPath 'HKLM\SOFTWARE\Policies\Microsoft\Windows\System' -Name 'DefaultAssociationsConfiguration' -Value $xml -Type String"#,
+        ),
+        script(
+            "File types",
+            "Remove the default apps policy",
+            Phase::Post,
+            r#"Remove-ADTRegistryKey -LiteralPath 'HKLM\SOFTWARE\Policies\Microsoft\Windows\System' -Name 'DefaultAssociationsConfiguration'
+Remove-ADTFile -Path "$envProgramData\Vendor\App\DefaultAssociations.xml""#,
+        ),
         cmd(
             "Windows",
             "Refresh the desktop",

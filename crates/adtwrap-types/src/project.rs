@@ -1092,6 +1092,9 @@ pub struct SourceInfo {
     /// MSI only: the shortcuts the Shortcut table creates.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub shortcuts: Vec<SourceShortcut>,
+    /// MSI only: the file types it registers, from its Extension and Registry tables.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub file_types: Vec<SourceFileType>,
     /// MSI only: the public properties (upper-case names) in its Property table, with the
     /// values the MSI sets them to. What can be set on the command line.
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
@@ -1110,6 +1113,24 @@ pub struct SourceShortcut {
     pub target: String,
     /// An advertised shortcut points at a feature: starting it checks the feature's
     /// components and can start a Windows Installer repair.
+    #[serde(skip_serializing_if = "is_false")]
+    pub advertised: bool,
+}
+
+/// A file type an MSI registers.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct SourceFileType {
+    /// The extension with its dot, e.g. `.7z`.
+    pub extension: String,
+    /// The ProgID it points at, when there is one.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub prog_id: String,
+    /// The program that opens it, as far as the MSI says.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub opens_with: String,
+    /// Registered through the Extension table: opening such a file checks the feature and
+    /// can start a Windows Installer repair, like an advertised shortcut.
     #[serde(skip_serializing_if = "is_false")]
     pub advertised: bool,
 }

@@ -933,9 +933,22 @@ mod tests {
                 target: "7zFM.exe".into(),
                 advertised: true,
             }],
+            file_types: vec![adtwrap_types::SourceFileType {
+                extension: ".7z".into(),
+                prog_id: "7-Zip.7z".into(),
+                opens_with: "7zFM.exe".into(),
+                advertised: false,
+            }],
             properties: Default::default(),
         });
         let r = packaging_report(&p, &info(false, false, false)).unwrap();
+        assert!(
+            r.contains("| `.7z` | 7-Zip.7z | `7zFM.exe` | no |\n\n## Steps"),
+            "{r}"
+        );
+        // Each Behaviour item on its own line.
+        assert!(r.contains("\n- Welcome dialog: "), "{r}");
+        assert!(r.contains("\n- Deploy mode default: "), "{r}");
         assert!(
             r.contains("| File | `7z2409-x64.msi` |\n| SHA256 | `ABC` |\n"),
             "{r}"

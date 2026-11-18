@@ -249,6 +249,7 @@ mod tests {
             product_version: None,
             signer: None,
             shortcuts: Vec::new(),
+            file_types: Vec::new(),
             properties: Default::default(),
         });
         let pd = p.create(project, "").unwrap();

@@ -137,6 +137,7 @@ pub fn suggest(info: &InstallerInfo) -> Proposal {
             .filter(|s| s.valid)
             .and_then(|s| s.signer.clone()),
         shortcuts: info.shortcuts.clone(),
+        file_types: info.file_types.clone(),
         properties: info.properties.clone(),
     });
 
