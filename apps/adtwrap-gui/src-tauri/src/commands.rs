@@ -1927,6 +1927,13 @@ pub async fn rejudge_tests(
     adtwrap_app::rejudge_tests(&company, &dir).map_err(e)
 }
 
+/// What the open package's Upgrade rules would remove on this computer. Reads the registry
+/// only.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn upgrade_preview(project: Project) -> R<Vec<adtwrap_types::preview::RulePreview>> {
+    blocking(move || adtwrap_app::upgrade_preview::upgrade_preview(&project, None).map_err(e)).await
+}
+
 /// Cleanup the last sandbox uninstall that left something behind suggests.
 #[tauri::command(rename_all = "snake_case")]
 pub async fn cleanup_suggestions(
