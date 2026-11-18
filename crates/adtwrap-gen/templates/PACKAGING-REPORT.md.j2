@@ -48,7 +48,7 @@ No installer was read for this package.
 ## Behaviour
 
 - Processes to close: {% if processes %}{{ processes | join(", ") }}{% else %}none{% endif %}
-- Welcome dialog: {{ "yes" if behaviour.show_welcome else "no" }}{% if behaviour.show_welcome and behaviour.allow_defer %}, defer {% if behaviour.defer_days %}up to {{ behaviour.defer_days }} days{% else %}{{ behaviour.defer_times }} times{% endif %}{% endif %}
+- Welcome dialog: {{ "yes" if behaviour.show_welcome else "no" }}{% if behaviour.show_welcome and behaviour.allow_defer %}, defer {{ behaviour.defer_times }} times{% if behaviour.defer_days %}, up to {{ behaviour.defer_days }} days{% endif %}{% if behaviour.defer_deadline %}, until {{ behaviour.defer_deadline }}{% endif %}{% endif %}
 - Deploy mode default: {{ deploy_mode }}
 
 ## Detection

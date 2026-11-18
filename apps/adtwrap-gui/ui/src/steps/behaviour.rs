@@ -1,11 +1,18 @@
 //! 6 Behaviour (what the user sees), and the `config.psd1` value helpers the config tables use.
 
-use adtwrap_types::{ParamValue, ProcessToClose};
+use adtwrap_types::{ParamValue, ProcessToClose, WelcomeCountdown};
 use leptos::prelude::*;
 
 use super::{diagnostics, head};
 use crate::state::{Step, ctx};
 use crate::widgets::*;
+
+/// What the countdown does when it runs out, in the dialog's words.
+const COUNTDOWN: &[(&str, &str)] = &[
+    ("close-apps", "Close apps when deferral is over"),
+    ("close-apps-always", "Close apps, deferral or not"),
+    ("continue", "Go on installing, deferral or not"),
+];
 
 pub fn behaviour() -> impl IntoView {
     let c = ctx();
@@ -71,13 +78,22 @@ pub fn behaviour() -> impl IntoView {
                 {toggle("Check disk space", "behaviour.check_disk_space", "Stop when there is not enough room.", |p| p.behaviour.check_disk_space, |p, v| p.behaviour.check_disk_space = v)}
                 {toggle("Minimise other windows", "behaviour.minimize_windows", "", |p| p.behaviour.minimize_windows, |p, v| p.behaviour.minimize_windows = v)}
                 {toggle("Block the apps while installing", "behaviour.block_execution", "BlockExecution.", |p| p.behaviour.block_execution, |p, v| p.behaviour.block_execution = v)}
+                {toggle("Defer only while the apps run", "behaviour.defer_only_when_running", "No deferral when none of the apps to close is open.", |p| p.behaviour.defer_only_when_running, |p, v| p.behaviour.defer_only_when_running = v)}
+                {toggle("Ask to save documents", "behaviour.prompt_to_save", "Before the apps close. Only for a user, not in the system context.", |p| p.behaviour.prompt_to_save, |p, v| p.behaviour.prompt_to_save = v)}
             </div>
             <div class="grid mt-12">
                 {number("Deferrals allowed", "behaviour.defer_times", |p| p.behaviour.defer_times, |p, v| p.behaviour.defer_times = v)}
                 {number_opt("Defer for at most (days)", "behaviour.defer_days", |p| p.behaviour.defer_days, |p, v| p.behaviour.defer_days = v)}
-                {number("Close-apps countdown (s)", "behaviour.close_countdown", |p| p.behaviour.close_countdown, |p, v| p.behaviour.close_countdown = v)}
+                {text_opt("Defer until (yyyy-MM-dd)", "behaviour.defer_deadline", |p| p.behaviour.defer_deadline.clone(), |p, v| p.behaviour.defer_deadline = v)}
+                {number_opt("Ask again after deferral (minutes)", "behaviour.defer_run_interval_minutes", |p| p.behaviour.defer_run_interval_minutes, |p, v| p.behaviour.defer_run_interval_minutes = v)}
+                {number("Countdown (s)", "behaviour.close_countdown", |p| p.behaviour.close_countdown, |p, v| p.behaviour.close_countdown = v)}
+                {select("When the countdown runs out", "behaviour.countdown", COUNTDOWN,
+                    |p| tag(&p.behaviour.countdown.unwrap_or_default()),
+                    |p, v| p.behaviour.countdown = untag::<WelcomeCountdown>(&v).filter(|x| *x != WelcomeCountdown::CloseApps))}
+                {number_opt("Disk space needed (MB)", "behaviour.required_disk_mb", |p| p.behaviour.required_disk_mb, |p, v| p.behaviour.required_disk_mb = v)}
                 {area_opt("Custom message in the dialog", "behaviour.custom_message", |p| p.behaviour.custom_message.clone(), |p, v| p.behaviour.custom_message = v)}
             </div>
+            <p class="note">"A deadline, a number of days and a number of deferrals can be combined; the first one reached ends deferral. Empty disk space: what the package's files take."</p>
         </section>
         <section class="group">
             <h3>"Processes to close"</h3>

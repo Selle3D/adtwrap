@@ -7,7 +7,7 @@
 
 use adtwrap_types::{
     Action, ApplicationType, Behaviour, Catalog, DeployMode, DeploymentKind, Phase, Project,
-    UpgradeRule,
+    UpgradeRule, WelcomeCountdown,
 };
 use serde::Serialize;
 
@@ -584,25 +584,61 @@ fn pre_behaviour(kind: DeploymentKind, b: &Behaviour) -> Vec<Line> {
             "custom_message",
         ]);
         if b.allow_defer {
-            call.push_str(" -AllowDefer");
-            keys.push("defer_days");
-            match b.defer_days {
-                Some(days) => call.push_str(&format!(" -DeferDays {days}")),
-                None => {
-                    call.push_str(&format!(" -DeferTimes {}", b.defer_times));
-                    keys.push("defer_times");
-                }
+            if b.defer_only_when_running && has_procs {
+                call.push_str(" -AllowDeferCloseProcesses");
+            } else {
+                call.push_str(" -AllowDefer");
+            }
+            call.push_str(&format!(" -DeferTimes {}", b.defer_times));
+            keys.extend([
+                "defer_times",
+                "defer_days",
+                "defer_deadline",
+                "defer_only_when_running",
+                "defer_run_interval_minutes",
+            ]);
+            if let Some(days) = b.defer_days {
+                call.push_str(&format!(" -DeferDays {days}"));
+            }
+            if let Some(deadline) = b.defer_deadline.as_deref().map(str::trim)
+                && !deadline.is_empty()
+            {
+                call.push_str(&format!(" -DeferDeadline {}", quote(deadline)));
+            }
+            if let Some(m) = b.defer_run_interval_minutes {
+                call.push_str(&format!(
+                    " -DeferRunInterval ([System.TimeSpan]::FromMinutes({m}))"
+                ));
             }
         }
-        if has_procs {
-            call.push_str(&format!(" -CloseProcessesCountdown {}", b.close_countdown));
-            keys.extend(["close_countdown", "block_execution"]);
+        // Continuing needs deferral; without it the countdown closes the apps.
+        let countdown = match b.countdown.unwrap_or_default() {
+            WelcomeCountdown::Continue if !b.allow_defer => WelcomeCountdown::CloseApps,
+            c => c,
+        };
+        if has_procs || countdown == WelcomeCountdown::Continue {
+            call.push_str(&format!(" {} {}", countdown.parameter(), b.close_countdown));
+            keys.push("close_countdown");
         }
+        // Continuing writes a countdown even with no apps to close.
+        keys.push("countdown");
+        if has_procs {
+            keys.extend(["block_execution", "prompt_to_save"]);
+        }
+        if b.check_disk_space {
+            keys.push("required_disk_mb");
+        }
+        let disk = match b.required_disk_mb {
+            Some(mb) if b.check_disk_space => format!(" -RequiredDiskSpace {mb}"),
+            _ => String::new(),
+        };
         for (on, flag) in [
             (b.persist_prompt, " -PersistPrompt"),
             (b.check_disk_space, " -CheckDiskSpace"),
+            (!disk.is_empty(), disk.as_str()),
             (b.minimize_windows, " -MinimizeWindows"),
             (b.block_execution && has_procs, " -BlockExecution"),
+            (b.prompt_to_save && has_procs, " -PromptToSave"),
             (
                 b.custom_message.as_deref().is_some_and(|m| !m.is_empty()),
                 " -CustomText",
@@ -1036,6 +1072,48 @@ mod tests {
     }
 
     #[test]
+    fn welcome_deadline_countdown_and_disk_space() {
+        let welcome = |p: &Project| {
+            render_project(p)
+                .text
+                .lines()
+                .find(|l| l.contains("Show-ADTInstallationWelcome"))
+                .unwrap()
+                .to_string()
+        };
+        let mut p = rich();
+        p.behaviour.defer_days = Some(7);
+        p.behaviour.defer_deadline = Some("2026-12-31T18:00".into());
+        p.behaviour.defer_only_when_running = true;
+        p.behaviour.defer_run_interval_minutes = Some(30);
+        p.behaviour.countdown = Some(WelcomeCountdown::CloseAppsAlways);
+        p.behaviour.prompt_to_save = true;
+        p.behaviour.required_disk_mb = Some(500);
+        let line = welcome(&p);
+        for part in [
+            "-AllowDeferCloseProcesses -DeferTimes 3 -DeferDays 7 -DeferDeadline '2026-12-31T18:00'",
+            "-DeferRunInterval ([System.TimeSpan]::FromMinutes(30))",
+            "-ForceCloseProcessesCountdown 60",
+            "-CheckDiskSpace -RequiredDiskSpace 500",
+            "-PromptToSave",
+        ] {
+            assert!(line.contains(part), "{part}: {line}");
+        }
+        assert!(!line.contains(" -AllowDefer "), "{line}");
+        // Continuing needs no apps to close; the disk space needs the check.
+        p.behaviour.processes_to_close.clear();
+        p.behaviour.countdown = Some(WelcomeCountdown::Continue);
+        p.behaviour.check_disk_space = false;
+        let line = welcome(&p);
+        assert!(line.contains("-AllowDefer -DeferTimes 3"), "{line}");
+        assert!(line.contains("-ForceCountdown 60"), "{line}");
+        assert!(
+            !line.contains("RequiredDiskSpace") && !line.contains("PromptToSave"),
+            "{line}"
+        );
+    }
+
+    #[test]
     fn a_field_names_the_lines_it_writes() {
         let out = render_project(&rich());
         let one = |key: &str| {
@@ -1201,6 +1279,24 @@ mod tests {
             }),
             ("behaviour.defer_times", |p| p.behaviour.defer_times = 5),
             ("behaviour.defer_days", |p| p.behaviour.defer_days = Some(7)),
+            ("behaviour.defer_deadline", |p| {
+                p.behaviour.defer_deadline = Some("2026-12-31".into())
+            }),
+            ("behaviour.defer_only_when_running", |p| {
+                p.behaviour.defer_only_when_running = true
+            }),
+            ("behaviour.defer_run_interval_minutes", |p| {
+                p.behaviour.defer_run_interval_minutes = Some(30)
+            }),
+            ("behaviour.countdown", |p| {
+                p.behaviour.countdown = Some(WelcomeCountdown::Continue)
+            }),
+            ("behaviour.prompt_to_save", |p| {
+                p.behaviour.prompt_to_save = true
+            }),
+            ("behaviour.required_disk_mb", |p| {
+                p.behaviour.required_disk_mb = Some(500)
+            }),
             ("behaviour.close_countdown", |p| {
                 p.behaviour.close_countdown = 120
             }),
