@@ -527,7 +527,12 @@ fn validate_intune(project: &Project, out: &mut Vec<Diagnostic>) {
             _ => {}
         }
     }
-    if d.native_detection == Some(true)
+    if d.native_detection == Some(true) && project.has_variant_detection() {
+        out.push(Diagnostic::warning(
+            "intune.native_detection",
+            "a variant has detection rules of its own, which only the detection script applies, so the script is sent instead",
+        ));
+    } else if d.native_detection == Some(true)
         && project
             .detection
             .iter()
@@ -780,7 +785,106 @@ fn per_user_place(rule: &DetectionRule) -> Option<&'static str> {
     }
 }
 
+/// The package's rules, then each variant's, judged the same way.
 fn validate_detection(project: &Project, out: &mut Vec<Diagnostic>) {
+    if !(project.detection.is_empty() && project.has_variant_detection()) {
+        validate_detection_rules(project, out);
+    }
+    for (v, variant) in project.variants.iter().enumerate() {
+        if variant.detection.is_empty() {
+            continue;
+        }
+        let mut q = project.clone();
+        q.detection = variant.detection.clone();
+        let mut d = Vec::new();
+        validate_detection_rules(&q, &mut d);
+        for mut x in d {
+            x.location = x
+                .location
+                .replacen("detection", &format!("variants[{v}].detection"), 1);
+            out.push(x);
+        }
+    }
+    validate_variants(project, out);
+}
+
+/// Names steps can use, a place for each variant, and steps for each.
+fn validate_variants(project: &Project, out: &mut Vec<Diagnostic>) {
+    let mut seen: Vec<(String, Option<String>)> = Vec::new();
+    for (v, variant) in project.variants.iter().enumerate() {
+        let at = format!("variants[{v}]");
+        let name = variant.name.trim();
+        if name.is_empty() {
+            out.push(Diagnostic::error(
+                format!("{at}.name"),
+                "the variant has no name, so no step can belong to it",
+            ));
+            continue;
+        }
+        if seen.iter().any(|(n, _)| n.eq_ignore_ascii_case(name)) {
+            out.push(Diagnostic::error(
+                format!("{at}.name"),
+                format!("there is another variant named `{name}`"),
+            ));
+        }
+        if let Some(l) = variant
+            .language
+            .as_deref()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            && !(l.len() == 2 && l.chars().all(|c| c.is_ascii_alphabetic()))
+        {
+            out.push(Diagnostic::warning(
+                format!("{at}.language"),
+                format!("`{l}` is not a two-letter language like SV or EN"),
+            ));
+        }
+        let cond = variant.deploy_condition();
+        if cond.is_none() {
+            out.push(Diagnostic::warning(
+                &at,
+                "the variant names no architecture or language, so it applies on every computer",
+            ));
+        } else if let Some((other, _)) = seen.iter().find(|(_, c)| *c == cond) {
+            out.push(Diagnostic::warning(
+                &at,
+                format!("`{other}` applies on the same computers"),
+            ));
+        }
+        let used = DeploymentKind::ALL.iter().any(|k| {
+            project.actions(*k).iter().any(|a| {
+                a.variant
+                    .as_deref()
+                    .is_some_and(|n| n.trim().eq_ignore_ascii_case(name))
+            })
+        });
+        if !used {
+            out.push(Diagnostic::warning(
+                &at,
+                format!("no step belongs to `{name}`"),
+            ));
+        }
+        seen.push((name.to_string(), cond));
+    }
+    for kind in DeploymentKind::ALL {
+        for (i, a) in project.actions(kind).iter().enumerate() {
+            if let Some(n) = a
+                .variant
+                .as_deref()
+                .map(str::trim)
+                .filter(|n| !n.is_empty())
+                && project.variant(n).is_none()
+            {
+                out.push(Diagnostic::error(
+                    format!("{}[{i}].variant", kind.key()),
+                    format!("there is no variant named `{n}`"),
+                ));
+            }
+        }
+    }
+}
+
+fn validate_detection_rules(project: &Project, out: &mut Vec<Diagnostic>) {
     if project.detection.is_empty() {
         out.push(Diagnostic::warning(
             "detection",
@@ -1409,6 +1513,68 @@ mod tests {
                 ),
         );
         assert_eq!(at(&p), ["install[2].params.ArgumentList"]);
+    }
+
+    #[test]
+    fn variants_need_names_places_and_steps() {
+        use adtwrap_types::{Variant, VariantArch};
+        let at = |p: &Project| {
+            let mut v: Vec<String> = run(p, &["7z.msi"])
+                .into_iter()
+                .filter(|d| d.location.starts_with("variants") || d.location.ends_with(".variant"))
+                .map(|d| d.location)
+                .collect();
+            v.sort();
+            v
+        };
+        let mut p = project();
+        p.variants = vec![
+            Variant {
+                name: "x64".into(),
+                arch: Some(VariantArch::X64),
+                ..Default::default()
+            },
+            Variant {
+                name: "X64".into(),
+                arch: Some(VariantArch::X64),
+                ..Default::default()
+            },
+            Variant {
+                name: "".into(),
+                ..Default::default()
+            },
+            Variant {
+                name: "sv".into(),
+                language: Some("swe".into()),
+                ..Default::default()
+            },
+        ];
+        p.install[0].variant = Some("x64".into());
+        p.uninstall[0].variant = Some("arm".into());
+        assert_eq!(
+            at(&p),
+            [
+                "uninstall[0].variant",
+                "variants[1]",
+                "variants[1].name",
+                "variants[2].name",
+                "variants[3]",
+                "variants[3].language",
+            ]
+        );
+        // A variant's own rules are checked like the package's.
+        p.variants = vec![Variant {
+            name: "x64".into(),
+            arch: Some(VariantArch::X64),
+            detection: vec![DetectionRule::Msi {
+                product_code: "nope".into(),
+                version: None,
+                op: VersionOp::GreaterThanOrEqual,
+            }],
+            ..Default::default()
+        }];
+        p.uninstall[0].variant = None;
+        assert_eq!(at(&p), ["variants[0].detection[0]"]);
     }
 
     #[test]

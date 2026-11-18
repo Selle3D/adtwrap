@@ -46,6 +46,10 @@ pub struct Project {
     pub repair: Vec<Action>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub detection: Vec<DetectionRule>,
+    /// Installers for one architecture or language each, in the same package. A step names
+    /// the variant it belongs to; a variant's detection rules count only where it applies.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub variants: Vec<Variant>,
     /// Earlier versions removed before the install steps run.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub upgrade: Vec<UpgradeRule>,
@@ -77,6 +81,7 @@ impl Project {
             uninstall: Vec::new(),
             repair: Vec::new(),
             detection: Vec::new(),
+            variants: Vec::new(),
             upgrade: Vec::new(),
             per_user: PerUser::default(),
             test: TestConfig::default(),
@@ -1219,6 +1224,9 @@ pub struct Action {
     pub params: IndexMap<String, ParamValue>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub script: Option<String>,
+    /// The variant the step belongs to: it runs only where that variant applies.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub variant: Option<String>,
 }
 
 impl Default for Action {
@@ -1232,6 +1240,7 @@ impl Default for Action {
             command: None,
             params: IndexMap::new(),
             script: None,
+            variant: None,
         }
     }
 }
@@ -1386,6 +1395,123 @@ pub enum FileCheck {
     SizeMb(VersionOp),
     Modified(VersionOp),
     Created(VersionOp),
+}
+
+/// The Windows architecture a variant is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum VariantArch {
+    X64,
+    X86,
+    Arm64,
+}
+
+impl VariantArch {
+    /// The name `RuntimeInformation.OSArchitecture` gives it.
+    pub fn os_architecture(self) -> &'static str {
+        match self {
+            Self::X64 => "X64",
+            Self::X86 => "X86",
+            Self::Arm64 => "Arm64",
+        }
+    }
+}
+
+/// One installer of several in a package, for one architecture or Windows display language.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Variant {
+    /// How steps refer to it, e.g. `x64` or `Swedish`.
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub arch: Option<VariantArch>,
+    /// Two-letter language of Windows's display language, e.g. `SV`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
+    /// Rules that must also match where this variant applies, and are not looked at
+    /// elsewhere.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub detection: Vec<DetectionRule>,
+}
+
+impl Variant {
+    fn language_code(&self) -> Option<String> {
+        self.language
+            .as_deref()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .map(str::to_ascii_uppercase)
+    }
+
+    /// Whether it says where it applies.
+    pub fn is_limited(&self) -> bool {
+        self.arch.is_some() || self.language_code().is_some()
+    }
+
+    /// Where it applies, in the deployment script (PSADT's own variables). `None` when
+    /// it applies everywhere.
+    pub fn deploy_condition(&self) -> Option<String> {
+        let mut parts = Vec::new();
+        if let Some(a) = self.arch {
+            parts.push(format!("$envOSArchitecture -eq '{}'", a.os_architecture()));
+        }
+        if let Some(l) = self.language_code() {
+            parts.push(format!(
+                "$currentUILanguage -eq '{}'",
+                l.replace('\'', "''")
+            ));
+        }
+        (!parts.is_empty()).then(|| parts.join(" -and "))
+    }
+
+    /// Where it applies, in a detection script, which runs without the toolkit.
+    pub fn detect_condition(&self) -> Option<String> {
+        let mut parts = Vec::new();
+        if let Some(a) = self.arch {
+            parts.push(format!(
+                "[System.Runtime.InteropServices.RuntimeInformation, mscorlib, Version = 4.0.0.0, Culture = neutral, PublicKeyToken = b77a5c561934e089]::OSArchitecture -eq '{}'",
+                a.os_architecture()
+            ));
+        }
+        if let Some(l) = self.language_code() {
+            parts.push(format!(
+                "[System.Globalization.CultureInfo]::CurrentUICulture.TwoLetterISOLanguageName -eq '{}'",
+                l.replace('\'', "''")
+            ));
+        }
+        (!parts.is_empty()).then(|| parts.join(" -and "))
+    }
+
+    /// For people: `x64 Windows`, `Windows in SV`, or both.
+    pub fn describe(&self) -> String {
+        let arch = self.arch.map(|a| match a {
+            VariantArch::X64 => "x64",
+            VariantArch::X86 => "32-bit",
+            VariantArch::Arm64 => "Arm64",
+        });
+        match (arch, self.language_code()) {
+            (Some(a), Some(l)) => format!("{a} Windows in {l}"),
+            (Some(a), None) => format!("{a} Windows"),
+            (None, Some(l)) => format!("Windows in {l}"),
+            (None, None) => "every computer".into(),
+        }
+    }
+}
+
+impl Project {
+    /// Whether a variant has detection rules of its own, which only a script can apply.
+    pub fn has_variant_detection(&self) -> bool {
+        self.variants
+            .iter()
+            .any(|v| v.is_limited() && !v.detection.is_empty())
+    }
+
+    /// The variant a step names, when there is one by that name.
+    pub fn variant(&self, name: &str) -> Option<&Variant> {
+        self.variants
+            .iter()
+            .find(|v| v.name.trim().eq_ignore_ascii_case(name.trim()))
+    }
 }
 
 /// How a deployment tool decides the application is installed. Written to

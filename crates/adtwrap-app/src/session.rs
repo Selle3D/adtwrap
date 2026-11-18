@@ -211,7 +211,9 @@ pub fn session_update_package(settings: &Settings, company: &Company, log: Log<'
     let session =
         load(settings).ok_or_else(|| Error::Other("no sandbox session is running".into()))?;
     let t = Target::open(company, &session.project_dir, log)?;
-    session.sandbox.update_package(&t.release)?;
+    session
+        .sandbox
+        .update_package(&t.release, t.detect.as_deref())?;
     log("adtwrap: the sandbox has the new build; the next step uses it");
     Ok(())
 }

@@ -27,7 +27,7 @@ pub use adtwrap_gen::docs::{CheckResult, TestRun};
 pub use adtwrap_runner::Step;
 pub use build::{BuildOptions, BuildReport, build};
 pub use env::Env;
-pub use new::{NewPackage, NewRequest, import_installer, new_package, new_version};
+pub use new::{NewPackage, NewRequest, import_installer, import_variant, new_package, new_version};
 pub use project::{Preview, PreviewFile, preview, save_project};
 pub use session::{
     SessionOptions, SessionStatus, SessionStep, session_connect, session_end, session_start,

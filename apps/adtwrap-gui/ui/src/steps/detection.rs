@@ -1,7 +1,7 @@
 //! 4 Detection: the rules a deployment tool uses to decide the app is installed. They go
 //! into `Release\Detection`; the deployment script does not change.
 
-use adtwrap_types::{DetectionRule, FileCheck, RegistryCheck, VersionOp};
+use adtwrap_types::{DetectionRule, FileCheck, Project, RegistryCheck, VersionOp};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use serde_json::json;
@@ -21,57 +21,90 @@ const OPS: &[(&str, &str)] = &[
     ("less-than-or-equal", "less than or equal to"),
 ];
 
-fn rule<T>(c: Ctx, i: usize, f: impl FnOnce(&DetectionRule) -> T) -> Option<T> {
+/// Which rules: the package's, or those of one variant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum List {
+    Package,
+    Variant(usize),
+}
+
+impl List {
+    /// The key of the list, as `validate.rs` names it.
+    fn key(self) -> String {
+        match self {
+            List::Package => "detection".into(),
+            List::Variant(v) => format!("variants[{v}].detection"),
+        }
+    }
+
+    fn of(self, p: &Project) -> Option<&Vec<DetectionRule>> {
+        match self {
+            List::Package => Some(&p.detection),
+            List::Variant(v) => p.variants.get(v).map(|x| &x.detection),
+        }
+    }
+
+    fn of_mut(self, p: &mut Project) -> Option<&mut Vec<DetectionRule>> {
+        match self {
+            List::Package => Some(&mut p.detection),
+            List::Variant(v) => p.variants.get_mut(v).map(|x| &mut x.detection),
+        }
+    }
+}
+
+fn rule<T>(c: Ctx, l: List, i: usize, f: impl FnOnce(&DetectionRule) -> T) -> Option<T> {
     c.project
-        .with(|p| p.as_ref().and_then(|p| p.detection.get(i)).map(f))
+        .with(|p| p.as_ref().and_then(|p| l.of(p)?.get(i)).map(f))
 }
 
 /// Edits rule `i`; `field` names what changes, as in `detection[0].key`.
-fn edit(c: Ctx, i: usize, field: &str, f: impl FnOnce(&mut DetectionRule)) {
-    c.edit_at(format!("detection[{i}].{field}"), |p| {
-        if let Some(r) = p.detection.get_mut(i) {
+fn edit(c: Ctx, l: List, i: usize, field: &str, f: impl FnOnce(&mut DetectionRule)) {
+    c.edit_at(format!("{}[{i}].{field}", l.key()), |p| {
+        if let Some(r) = l.of_mut(p).and_then(|d| d.get_mut(i)) {
             f(r);
         }
     });
 }
 
+/// `at`: the context, the list and the rule's place in it.
 fn field(
-    c: Ctx,
-    i: usize,
+    at: (Ctx, List, usize),
     name: &'static str,
     label: &'static str,
     mono: bool,
     get: fn(&DetectionRule) -> Option<String>,
     set: fn(&mut DetectionRule, String),
 ) -> impl IntoView {
+    let (c, l, i) = at;
     view! {
         <div class="field">
             <label>{label}</label>
             <input type="text" class:mono=mono aria-label=label
-                prop:value=move || rule(c, i, get).flatten().unwrap_or_default()
+                prop:value=move || rule(c, l, i, get).flatten().unwrap_or_default()
                 prop:readOnly=move || c.read_only()
-                on:input=move |ev| { let v = event_target_value(&ev); edit(c, i, name, |r| set(r, v)) } />
+                on:input=move |ev| { let v = event_target_value(&ev); edit(c, l, i, name, |r| set(r, v)) } />
         </div>
     }
 }
 
+/// `at`: the context, the list and the rule's place in it.
 fn choose(
-    c: Ctx,
-    i: usize,
+    at: (Ctx, List, usize),
     name: &'static str,
     label: &'static str,
     options: &'static [(&'static str, &'static str)],
     get: fn(&DetectionRule) -> Option<String>,
     set: fn(&mut DetectionRule, String),
 ) -> impl IntoView {
+    let (c, l, i) = at;
     view! {
         <div class="field">
             <label>{label}</label>
             <select aria-label=label prop:disabled=move || c.read_only()
-                on:change=move |ev| { let v = event_target_value(&ev); edit(c, i, name, |r| set(r, v)) }>
-                {options.iter().map(|(v, l)| {
+                on:change=move |ev| { let v = event_target_value(&ev); edit(c, l, i, name, |r| set(r, v)) }>
+                {options.iter().map(|(v, text)| {
                     let v = *v;
-                    view! { <option value=v selected=move || rule(c, i, get).flatten().as_deref() == Some(v)>{*l}</option> }
+                    view! { <option value=v selected=move || rule(c, l, i, get).flatten().as_deref() == Some(v)>{*text}</option> }
                 }).collect_view()}
             </select>
         </div>
@@ -146,20 +179,20 @@ fn set_op(r: &mut DetectionRule, v: String) {
     }
 }
 
-fn rule_editor(c: Ctx, i: usize, kind: &'static str) -> impl IntoView {
-    let has_op = Memo::new(move |_| rule(c, i, |r| op_of(r).is_some()).unwrap_or(false));
+fn rule_editor(c: Ctx, l: List, i: usize, kind: &'static str) -> impl IntoView {
+    let has_op = Memo::new(move |_| rule(c, l, i, |r| op_of(r).is_some()).unwrap_or(false));
     let ops = move || {
         has_op
             .get()
-            .then(|| choose(c, i, "op", "Operator", OPS, op_of, set_op))
+            .then(|| choose((c, l, i), "op", "Operator", OPS, op_of, set_op))
     };
     let body = match kind {
         "msi" => view! {
             <div class="grid">
-                {field(c, i, "product_code", "Product code", true,
+                {field((c, l, i), "product_code", "Product code", true,
                     |r| match r { DetectionRule::Msi { product_code, .. } => Some(product_code.clone()), _ => None },
                     |r, v| if let DetectionRule::Msi { product_code, .. } = r { *product_code = v })}
-                {field(c, i, "version", "Version (optional)", true,
+                {field((c, l, i), "version", "Version (optional)", true,
                     |r| match r { DetectionRule::Msi { version, .. } => version.clone(), _ => None },
                     |r, v| if let DetectionRule::Msi { version, .. } = r { *version = opt(v) })}
                 {ops}
@@ -167,16 +200,16 @@ fn rule_editor(c: Ctx, i: usize, kind: &'static str) -> impl IntoView {
         }.into_any(),
         "registry" => view! {
             <div class="grid">
-                {choose(c, i, "hive", "Hive", &[("HKLM", "HKLM"), ("HKCU", "HKCU"), ("HKCR", "HKCR"), ("HKU", "HKU")],
+                {choose((c, l, i), "hive", "Hive", &[("HKLM", "HKLM"), ("HKCU", "HKCU"), ("HKCR", "HKCR"), ("HKU", "HKU")],
                     |r| match r { DetectionRule::Registry { hive, .. } => Some(hive.clone()), _ => None },
                     |r, v| if let DetectionRule::Registry { hive, .. } = r { *hive = v })}
-                <div class="field wide">{field(c, i, "key", "Key", true,
+                <div class="field wide">{field((c, l, i), "key", "Key", true,
                     |r| match r { DetectionRule::Registry { key, .. } => Some(key.clone()), _ => None },
                     |r, v| if let DetectionRule::Registry { key, .. } = r { *key = v })}</div>
-                {field(c, i, "value", "Value name (empty: the key)", true,
+                {field((c, l, i), "value", "Value name (empty: the key)", true,
                     |r| match r { DetectionRule::Registry { value, .. } => value.clone(), _ => None },
                     |r, v| if let DetectionRule::Registry { value, .. } = r { *value = opt(v) })}
-                {choose(c, i, "check", "Check", &[("exists", "exists"), ("not-exists", "does not exist"), ("string-equals", "text equals"),
+                {choose((c, l, i), "check", "Check", &[("exists", "exists"), ("not-exists", "does not exist"), ("string-equals", "text equals"),
                         ("string-not-equals", "text not equal to"), ("version", "version"), ("integer", "number")],
                     |r| match r { DetectionRule::Registry { check, .. } => Some(split_reg(check).0.to_string()), _ => None },
                     |r, v| if let DetectionRule::Registry { check, .. } = r {
@@ -184,21 +217,21 @@ fn rule_editor(c: Ctx, i: usize, kind: &'static str) -> impl IntoView {
                         *check = join_reg(&v, op);
                     })}
                 {ops}
-                {field(c, i, "data", "Data", true,
+                {field((c, l, i), "data", "Data", true,
                     |r| match r { DetectionRule::Registry { data, .. } => data.clone(), _ => None },
                     |r, v| if let DetectionRule::Registry { data, .. } = r { *data = opt(v) })}
-                {wow(c, i)}
+                {wow(c, l, i)}
             </div>
         }.into_any(),
         "file" => view! {
             <div class="grid">
-                <div class="field wide">{field(c, i, "path", "Folder", true,
+                <div class="field wide">{field((c, l, i), "path", "Folder", true,
                     |r| match r { DetectionRule::File { path, .. } => Some(path.clone()), _ => None },
                     |r, v| if let DetectionRule::File { path, .. } = r { *path = v })}</div>
-                {field(c, i, "file", "File", true,
+                {field((c, l, i), "file", "File", true,
                     |r| match r { DetectionRule::File { file, .. } => Some(file.clone()), _ => None },
                     |r, v| if let DetectionRule::File { file, .. } = r { *file = v })}
-                {choose(c, i, "check", "Check", &[("exists", "exists"), ("version", "file version"), ("size-mb", "size in MB"),
+                {choose((c, l, i), "check", "Check", &[("exists", "exists"), ("version", "file version"), ("size-mb", "size in MB"),
                         ("modified", "modified date"), ("created", "created date")],
                     |r| match r { DetectionRule::File { check, .. } => Some(split_file(check).0.to_string()), _ => None },
                     |r, v| if let DetectionRule::File { check, .. } = r {
@@ -206,19 +239,19 @@ fn rule_editor(c: Ctx, i: usize, kind: &'static str) -> impl IntoView {
                         *check = join_file(&v, op);
                     })}
                 {ops}
-                {field(c, i, "value", "Value", true,
+                {field((c, l, i), "value", "Value", true,
                     |r| match r { DetectionRule::File { value, .. } => value.clone(), _ => None },
                     |r, v| if let DetectionRule::File { value, .. } = r { *value = opt(v) })}
-                {wow(c, i)}
+                {wow(c, l, i)}
             </div>
         }.into_any(),
         _ => view! {
             <div class="field wide">
                 <label>"PowerShell: write output and exit 0 when installed"</label>
                 <CodeEditor
-                    value=Signal::derive(move || rule(c, i, |r| match r { DetectionRule::Script { script } => script.clone(), _ => String::new() }).unwrap_or_default())
+                    value=Signal::derive(move || rule(c, l, i, |r| match r { DetectionRule::Script { script } => script.clone(), _ => String::new() }).unwrap_or_default())
                     read_only=Signal::derive(move || c.read_only())
-                    on_change=move |v| edit(c, i, "script", |r| if let DetectionRule::Script { script } = r { *script = v }) />
+                    on_change=move |v| edit(c, l, i, "script", |r| if let DetectionRule::Script { script } = r { *script = v }) />
             </div>
         }.into_any(),
     };
@@ -229,24 +262,24 @@ fn rule_editor(c: Ctx, i: usize, kind: &'static str) -> impl IntoView {
         _ => "Script",
     };
     view! {
-        <section class="group" data-key=format!("detection[{i}]")>
+        <section class="group" data-key=format!("{}[{i}]", l.key())>
             <h3><span class="badge kind">{title}</span>{format!("Rule {}", i + 1)}<span class="spacer"></span>
                 <button class="btn small" type="button" prop:disabled=move || c.read_only()
-                    on:click=move |_| c.remove(format!("Rule {} removed", i + 1), |p| { if i < p.detection.len() { p.detection.remove(i); } })>"Remove"</button>
+                    on:click=move |_| c.remove(format!("Rule {} removed", i + 1), |p| { if let Some(d) = l.of_mut(p) && i < d.len() { d.remove(i); } })>"Remove"</button>
             </h3>
             {body}
         </section>
     }
 }
 
-fn wow(c: Ctx, i: usize) -> impl IntoView {
+fn wow(c: Ctx, l: List, i: usize) -> impl IntoView {
     view! {
         <label class="toggle"><input type="checkbox"
-            prop:checked=move || rule(c, i, |r| matches!(r, DetectionRule::Registry { wow6432: true, .. } | DetectionRule::File { wow6432: true, .. })).unwrap_or(false)
+            prop:checked=move || rule(c, l, i, |r| matches!(r, DetectionRule::Registry { wow6432: true, .. } | DetectionRule::File { wow6432: true, .. })).unwrap_or(false)
             prop:disabled=move || c.read_only()
             on:change=move |ev| {
                 let v = event_target_checked(&ev);
-                edit(c, i, "wow6432", |r| match r {
+                edit(c, l, i, "wow6432", |r| match r {
                     DetectionRule::Registry { wow6432, .. } | DetectionRule::File { wow6432, .. } => *wow6432 = v,
                     _ => {}
                 });
@@ -255,24 +288,46 @@ fn wow(c: Ctx, i: usize) -> impl IntoView {
     }
 }
 
-pub fn view() -> impl IntoView {
-    let c = ctx();
-    c.span.set(None);
-    let rows = move || {
+/// The rules of `l` with their editors, and a note when there are none.
+fn rule_list(c: Ctx, l: List, empty: &'static str) -> impl IntoView {
+    let rows = Memo::new(move |_| {
         c.project.with(|p| {
             p.as_ref()
-                .map(|p| {
-                    p.detection
-                        .iter()
+                .and_then(|p| l.of(p))
+                .map(|d| {
+                    d.iter()
                         .enumerate()
                         .map(|(i, r)| (i, r.kind()))
                         .collect::<Vec<_>>()
                 })
                 .unwrap_or_default()
         })
+    });
+    view! {
+        <For each=move || rows.get() key=|r| *r children=move |(i, kind)| rule_editor(c, l, i, kind) />
+        <Show when=move || rows.with(Vec::is_empty)>
+            <p class="note">{empty}</p>
+        </Show>
+    }
+}
+
+/// The buttons that add a rule to `l`; an MSI rule of the package starts from the
+/// imported installer's product code.
+fn add_buttons(c: Ctx, l: List) -> impl IntoView {
+    let add = move |r: DetectionRule| {
+        move |_| {
+            let r = r.clone();
+            c.edit(|p| {
+                if let Some(d) = l.of_mut(p) {
+                    d.push(r);
+                }
+            })
+        }
     };
-    let add = move |r: DetectionRule| move |_| c.edit(|p| p.detection.push(r.clone()));
     let msi = move || {
+        if l != List::Package {
+            return String::new();
+        }
         c.project.with(|p| {
             p.as_ref()
                 .and_then(|p| p.source.as_ref())
@@ -280,6 +335,44 @@ pub fn view() -> impl IntoView {
                 .unwrap_or_default()
         })
     };
+    view! {
+        <button class="btn" type="button" prop:disabled=move || c.read_only() on:click=move |ev| {
+            add(DetectionRule::Msi { product_code: msi(), version: None, op: VersionOp::default() })(ev)
+        }>"+ MSI"</button>
+        <button class="btn" type="button" prop:disabled=move || c.read_only() on:click=add(DetectionRule::Registry {
+            hive: "HKLM".into(), key: String::new(), value: None, check: RegistryCheck::Exists, data: None, wow6432: false })>"+ Registry"</button>
+        <button class="btn" type="button" prop:disabled=move || c.read_only() on:click=add(DetectionRule::File {
+            path: String::new(), file: String::new(), check: FileCheck::Exists, value: None, wow6432: false })>"+ File"</button>
+        <button class="btn" type="button" prop:disabled=move || c.read_only() on:click=add(DetectionRule::Script { script: String::new() })>"+ Script"</button>
+    }
+}
+
+/// A variant's own rules, under where it applies.
+fn variant_group(c: Ctx, v: usize) -> impl IntoView {
+    let title = move || {
+        c.project.with(|p| {
+            p.as_ref()
+                .and_then(|p| p.variants.get(v))
+                .map(|x| format!("Only on {} (variant {})", x.describe(), x.name))
+                .unwrap_or_default()
+        })
+    };
+    view! {
+        <div class="variant-rules" data-key=format!("variants[{v}].detection")>
+            <h3 style="margin:18px 0 6px">{title}</h3>
+            {rule_list(c, List::Variant(v), "No rules of its own: the package's rules decide here too.")}
+            <div class="row-actions">{add_buttons(c, List::Variant(v))}</div>
+        </div>
+    }
+}
+
+pub fn view() -> impl IntoView {
+    let c = ctx();
+    c.span.set(None);
+    let variants = Memo::new(move |_| {
+        c.project
+            .with(|p| p.as_ref().map_or(0, |p| p.variants.len()))
+    });
     // An application that only installs per user leaves nothing on the machine to find but
     // its Active Setup entry; the rules come from the generator, as the build writes them.
     let per_user_installer = move || {
@@ -324,24 +417,19 @@ pub fn view() -> impl IntoView {
     view! {
         {head("Detection", "All rules must match for the app to count as installed. They are written to Release\\Detection as a script and in the manifest.")}
         {diagnostics(Step::Detection)}
-        <For each=rows key=|r| *r children=move |(i, kind)| rule_editor(c, i, kind) />
-        <Show when=move || rows().is_empty()>
-            <p class="note">"No rules yet. An MSI gets one from its product code when it is imported."</p>
+        <Show when=move || { variants.get() > 0 }>
+            <p class="note">"The package's rules must always match. A variant's rules are checked only on the computers it applies to. With rules of a variant, Intune always gets the detection script."</p>
+            <h3 style="margin:12px 0 6px">"Package rules"</h3>
         </Show>
+        {rule_list(c, List::Package, "No rules yet. An MSI gets one from its product code when it is imported.")}
         <div class="row-actions">
-            <button class="btn" type="button" prop:disabled=move || c.read_only() on:click=move |ev| {
-                add(DetectionRule::Msi { product_code: msi(), version: None, op: VersionOp::default() })(ev)
-            }>"+ MSI"</button>
-            <button class="btn" type="button" prop:disabled=move || c.read_only() on:click=add(DetectionRule::Registry {
-                hive: "HKLM".into(), key: String::new(), value: None, check: RegistryCheck::Exists, data: None, wow6432: false })>"+ Registry"</button>
-            <button class="btn" type="button" prop:disabled=move || c.read_only() on:click=add(DetectionRule::File {
-                path: String::new(), file: String::new(), check: FileCheck::Exists, value: None, wow6432: false })>"+ File"</button>
-            <button class="btn" type="button" prop:disabled=move || c.read_only() on:click=add(DetectionRule::Script { script: String::new() })>"+ Script"</button>
+            {add_buttons(c, List::Package)}
             <Show when=per_user_installer>
                 <button class="btn" type="button" title="Replace the rules with this version's entry under HKLM\\SOFTWARE\\Microsoft\\Active Setup\\Installed Components"
                     prop:disabled=move || c.read_only() on:click=active_setup>"Use Active Setup key"</button>
             </Show>
         </div>
+        <For each=move || 0..variants.get() key=|v| *v children=move |v| variant_group(c, v) />
         {suggestions(c)}
     }
 }
@@ -409,8 +497,23 @@ fn suggestions(c: Ctx) -> impl IntoView {
         );
     };
     let in_use = move |rule: &DetectionRule| {
-        c.project
-            .with(|p| p.as_ref().is_some_and(|p| p.detection.contains(rule)))
+        c.project.with(|p| {
+            p.as_ref().is_some_and(|p| {
+                p.detection.contains(rule) || p.variants.iter().any(|v| v.detection.contains(rule))
+            })
+        })
+    };
+    let variant_names = move || {
+        c.project.with(|p| {
+            p.as_ref()
+                .map(|p| {
+                    p.variants
+                        .iter()
+                        .map(|v| v.name.clone())
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default()
+        })
     };
     move || {
         found().map(|(when, list, entries)| {
@@ -438,7 +541,17 @@ fn suggestions(c: Ctx) -> impl IntoView {
                                 <button type="button" class="btn small"
                                     prop:disabled=move || c.read_only() || in_use(&check)
                                     on:click=move |_| { let r = rule.clone(); c.edit(|p| p.detection.push(r)); }>
-                                    {let check = s.rule.clone(); move || if in_use(&check) { "In use" } else { "Use as detection rule" }}</button></li>
+                                    {let check = s.rule.clone(); move || if in_use(&check) { "In use" } else { "Use as detection rule" }}</button>
+                                {move || variant_names().into_iter().enumerate().map(|(v, n)| {
+                                    let rule = s.rule.clone();
+                                    let check = s.rule.clone();
+                                    view! {
+                                        <button type="button" class="btn small" title="Add it to this variant's own rules"
+                                            prop:disabled=move || c.read_only() || in_use(&check)
+                                            on:click=move |_| { let r = rule.clone(); c.edit(|p| if let Some(x) = p.variants.get_mut(v) { x.detection.push(r) }); }>
+                                            {format!("Only for {n}")}</button>
+                                    }
+                                }).collect_view()}</li>
                         }
                     }).collect_view()}</ul>
                 </section>

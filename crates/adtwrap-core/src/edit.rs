@@ -345,6 +345,7 @@ fn to_tables<T: Serialize>(v: &T) -> Option<ArrayOfTables> {
                 sub.set_dotted(true);
             }
         }
+        follow_parent(&mut t);
         out.push(t);
     }
     Some(out)
@@ -363,7 +364,27 @@ fn to_table<T: Serialize>(item: &T) -> std::result::Result<Table, String> {
             t.set_dotted(true);
         }
     }
+    follow_parent(&mut table);
     Ok(table)
+}
+
+/// A list of tables inside an entry, such as a variant's `[[variants.detection]]`, loses
+/// the places it had in the scratch document: a header without a place is written right
+/// after the one before it, so the list stays under its entry wherever that goes.
+fn follow_parent(table: &mut Table) {
+    for (_, item) in table.iter_mut() {
+        match item {
+            Item::ArrayOfTables(a) => {
+                for t in a.iter_mut() {
+                    t.set_position(None);
+                    t.decor_mut().clear();
+                    follow_parent(t);
+                }
+            }
+            Item::Table(t) => follow_parent(t),
+            _ => {}
+        }
+    }
 }
 
 #[cfg(test)]
@@ -622,6 +643,50 @@ show_welcome = true
         let (text, p) = e.finish().unwrap();
         assert!(text.contains("type = \"msi\""));
         assert_eq!(p.detection.len(), 1);
+    }
+
+    #[test]
+    fn lists_inside_entries_stay_under_their_entry() {
+        use adtwrap_types::{Variant, VariantArch};
+        let rule = |c: &str| DetectionRule::Msi {
+            product_code: c.into(),
+            version: None,
+            op: VersionOp::GreaterThanOrEqual,
+        };
+        let v = |n: &str, c: &str| Variant {
+            name: n.into(),
+            arch: Some(VariantArch::X64),
+            detection: vec![rule(c)],
+            ..Default::default()
+        };
+        let mut e = Editor::from_str(Path::new("adtwrap.toml"), LISTS).unwrap();
+        e.push("variants", &v("a", "{A}")).unwrap();
+        e.push("variants", &v("b", "{B}")).unwrap();
+        let (text, _) = e.finish().unwrap();
+        // Read back and edited again, as the window does.
+        let mut e = Editor::from_str(Path::new("adtwrap.toml"), &text).unwrap();
+        e.replace("variants", 0, &v("a2", "{A2}")).unwrap();
+        e.set(&["variants"], Some(&vec![v("x", "{X}"), v("y", "{Y}")]))
+            .unwrap();
+        let (text, p) = e.finish().unwrap();
+        order(&text, &["name = \"x\"", "{X}", "name = \"y\"", "{Y}"]);
+        assert_eq!(p.variants[1].detection, vec![rule("{Y}")]);
+        let mut e = Editor::from_str(Path::new("adtwrap.toml"), &text).unwrap();
+        e.replace("variants", 0, &v("z", "{Z}")).unwrap();
+        e.insert("variants", 1, &v("m", "{M}")).unwrap();
+        let (text, p) = e.finish().unwrap();
+        order(
+            &text,
+            &[
+                "name = \"z\"",
+                "{Z}",
+                "name = \"m\"",
+                "{M}",
+                "name = \"y\"",
+                "{Y}",
+            ],
+        );
+        assert_eq!(p.variants.len(), 3);
     }
 
     #[test]

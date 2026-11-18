@@ -172,11 +172,17 @@ fn render(name: &str, p: &Project, info: &DocsInfo) -> Result<String, Error> {
         app_reboot => &p.deployment.reboot_exit_codes,
         return_rows => return_rows(p),
         processes => p.behaviour.processes_to_close.iter().map(|x| x.name().to_string()).collect::<Vec<_>>(),
-        detection => p.detection.iter().map(describe_rule).collect::<Vec<_>>(),
+        detection => p.detection.iter().map(describe_rule).chain(
+            p.variants.iter().filter(|v| v.is_limited()).flat_map(|v| {
+                v.detection.iter().map(move |r| format!("On {} only: {}", v.describe(), describe_rule(r)))
+            })
+        ).collect::<Vec<_>>(),
+        variants => p.variants.iter().map(|v| format!("`{}`: {}", v.name.trim(), v.describe())).collect::<Vec<_>>(),
         // Workspace ONE takes one code per field: the usual one first, the rest named.
         ws1_success => preferred_first(&p.deployment.success_exit_codes, 0),
         ws1_reboot => preferred_first(&p.deployment.reboot_exit_codes, 3010),
-        msi_codes => p.detection.iter().filter_map(|r| match r {
+        // With a variant's own rules, only the detection script decides.
+        msi_codes => p.detection.iter().filter(|_| !p.has_variant_detection()).filter_map(|r| match r {
             DetectionRule::Msi { product_code, .. } => Some(product_code.as_str()),
             _ => None,
         }).collect::<Vec<_>>(),
@@ -526,6 +532,7 @@ pub fn intune_values(p: &Project, intunewin: &str, detect_script: &str) -> Vec<I
     let detection = "Detection rules";
     // Intune's own rules, when asked for and every rule can be one; else the script.
     if delivery.native_detection == Some(true)
+        && !p.has_variant_detection()
         && !p.detection.is_empty()
         && p.detection.iter().all(intune_native_ok)
     {

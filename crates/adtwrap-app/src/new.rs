@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use adtwrap_core::ProjectDir;
 use adtwrap_inspect::{InstallerInfo, Provenance};
-use adtwrap_types::{Arch, InstallAs, Project};
+use adtwrap_types::{Arch, InstallAs, Phase, Project};
 use adtwrap_workspace::index::{self, Index};
 use adtwrap_workspace::{Company, PackageDefaults, PackagePath};
 use serde::Serialize;
@@ -204,6 +204,141 @@ pub fn import_installer(project_dir: &Path, installer: &Path) -> Result<Vec<Stri
         p.app.icon = Some("Assets/AppIcon.png".into());
         changes.push("saved the application icon".into());
     }
+    pd.write_fresh()?;
+    Ok(changes)
+}
+
+/// The architecture an installer says it is for.
+fn variant_arch(arch: Option<&str>) -> Option<adtwrap_types::VariantArch> {
+    use adtwrap_types::VariantArch;
+    match arch?.to_ascii_lowercase().as_str() {
+        "x64" | "amd64" => Some(VariantArch::X64),
+        "x86" | "intel" => Some(VariantArch::X86),
+        "arm64" => Some(VariantArch::Arm64),
+        _ => None,
+    }
+}
+
+/// A variant name not taken yet: `base`, else `base 2`, `base 3`, ...
+fn free_name(p: &Project, base: &str) -> String {
+    (1..)
+        .map(|n| {
+            if n == 1 {
+                base.to_string()
+            } else {
+                format!("{base} {n}")
+            }
+        })
+        .find(|n| p.variant(n).is_none())
+        .expect("unbounded")
+}
+
+/// Reads one more installer into a package as a variant of its own: for another
+/// architecture or language. It is copied into `Files`, its install, uninstall and repair
+/// steps are added for the variant only, and its detection rules become the variant's.
+/// The first time, the installer already in the package becomes a variant too, with the
+/// steps and MSI rule that are its own.
+pub fn import_variant(project_dir: &Path, installer: &Path) -> Result<Vec<String>> {
+    use adtwrap_types::{DetectionRule, Variant};
+    let mut pd = ProjectDir::open(project_dir)?;
+    let _lock = crate::hold(&pd.root, &Env::current())?;
+    let info = adtwrap_inspect::inspect(installer)?;
+    let s = adtwrap_inspect::suggest(&info).project;
+    let p = &mut pd.project;
+    let mut changes = Vec::new();
+
+    if p.source
+        .as_ref()
+        .is_some_and(|src| src.file.eq_ignore_ascii_case(&info.file_name))
+    {
+        return Err(Error::Other(format!(
+            "{} is the package's installer already",
+            info.file_name
+        )));
+    }
+    let dest = pd.root.join(adtwrap_core::FILES_DIR).join(&info.file_name);
+    std::fs::copy(installer, &dest).map_err(io(&dest))?;
+    changes.push(format!("copied {} into Files", info.file_name));
+
+    // The installer already there becomes a variant, with what is its own.
+    if p.variants.is_empty()
+        && let Some(src) = p.source.clone()
+    {
+        let arch = p.app.arch.as_str();
+        let name = free_name(p, arch);
+        let mut first = Variant {
+            name: name.clone(),
+            arch: variant_arch(Some(arch)),
+            ..Default::default()
+        };
+        let own_file = |a: &adtwrap_types::Action| {
+            a.params.values().any(|v| {
+                v.as_str()
+                    .is_some_and(|f| f.eq_ignore_ascii_case(&src.file))
+            }) || src.product_code.as_deref().is_some_and(|code| {
+                a.params
+                    .values()
+                    .any(|v| v.as_str().is_some_and(|f| f.eq_ignore_ascii_case(code)))
+            })
+        };
+        let mut moved = 0;
+        for kind in adtwrap_types::DeploymentKind::ALL {
+            for a in p.actions_mut(kind).iter_mut() {
+                if a.variant.is_none() && own_file(a) {
+                    a.variant = Some(name.clone());
+                    moved += 1;
+                }
+            }
+        }
+        if let Some(code) = src.product_code.as_deref() {
+            let (own, rest): (Vec<_>, Vec<_>) = p.detection.drain(..).partition(|r| {
+                matches!(r, DetectionRule::Msi { product_code, .. } if product_code.eq_ignore_ascii_case(code))
+            });
+            p.detection = rest;
+            first.detection = own;
+        }
+        changes.push(format!(
+            "made {} the variant `{name}`, with {moved} step(s) and {} detection rule(s) of its own",
+            src.file,
+            first.detection.len()
+        ));
+        p.variants.push(first);
+    }
+
+    let base = info
+        .arch
+        .clone()
+        .filter(|a| p.variant(a).is_none())
+        .unwrap_or_else(|| {
+            installer
+                .file_stem()
+                .map(|f| f.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "variant".into())
+        });
+    let name = free_name(p, &base);
+    let mut added = 0;
+    for kind in adtwrap_types::DeploymentKind::ALL {
+        for mut a in s
+            .actions(kind)
+            .iter()
+            .filter(|a| a.phase == Phase::Main)
+            .cloned()
+        {
+            a.variant = Some(name.clone());
+            p.actions_mut(kind).push(a);
+            added += 1;
+        }
+    }
+    p.variants.push(Variant {
+        name: name.clone(),
+        arch: variant_arch(info.arch.as_deref()),
+        language: None,
+        detection: s.detection,
+    });
+    changes.push(format!(
+        "added the variant `{name}` with {added} step(s) for {}",
+        info.file_name
+    ));
     pd.write_fresh()?;
     Ok(changes)
 }
@@ -495,5 +630,51 @@ mod retarget_tests {
             DetectionRule::Msi { product_code, version: Some(v), .. }
                 if product_code.contains("2501") && v == "25.01.00.0"
         ));
+    }
+}
+
+#[cfg(test)]
+mod variant_tests {
+    use super::*;
+
+    #[test]
+    fn a_second_installer_becomes_a_variant_and_the_first_one_too() {
+        let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata");
+        let tmp = tempfile::tempdir().unwrap();
+        let company = Company::init("Contoso", &tmp.path().join("Contoso")).unwrap();
+        let req = NewRequest {
+            installer: Some(data.join("7z2409-x64.msi")),
+            ..Default::default()
+        };
+        let made = new_package(&company, &req, &Env::fixed("A. Selle", "2026-10-24")).unwrap();
+        // Only the 7-Zip MSI is in the repository: a copy under another name stands in for
+        // a second installer.
+        let second = tmp.path().join("7z2409-other.msi");
+        std::fs::copy(data.join("7z2409-x64.msi"), &second).unwrap();
+        let changes = import_variant(&made.project_dir, &second).unwrap();
+        let p = ProjectDir::open(&made.project_dir).unwrap().project;
+        assert_eq!(p.variants.len(), 2, "{changes:#?}");
+        let (first, second) = (&p.variants[0], &p.variants[1]);
+        assert_eq!(first.name, "x64");
+        // Both are x64 here, so the second is named after its file.
+        assert_eq!(second.name, "7z2409-other");
+        assert_eq!(first.detection.len(), 1);
+        assert_eq!(second.detection.len(), 1);
+        assert!(p.detection.is_empty());
+        let of = |n: &str| {
+            p.install
+                .iter()
+                .filter(|a| a.variant.as_deref() == Some(n))
+                .count()
+        };
+        assert!(of("x64") >= 1 && of("7z2409-other") >= 1);
+        assert!(
+            made.project_dir
+                .join("Files")
+                .join("7z2409-other.msi")
+                .exists()
+        );
+        // The same file twice is refused.
+        assert!(import_variant(&made.project_dir, &data.join("7z2409-x64.msi")).is_err());
     }
 }

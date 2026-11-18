@@ -1485,6 +1485,17 @@ pub async fn import_installer(
     adtwrap_app::import_installer(&dir, Path::new(&installer)).map_err(e)
 }
 
+/// Reads one more installer into the package as a variant of its own.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn import_variant(
+    state: tauri::State<'_, State>,
+    project_dir: String,
+    installer: String,
+) -> R<Vec<String>> {
+    let (_, dir) = writable(&state, &project_dir)?;
+    adtwrap_app::import_variant(&dir, Path::new(&installer)).map_err(e)
+}
+
 /// Replaces `Assets\AppIcon.png` from a PNG or an ICO, or from the icon inside an EXE or
 /// MSI.
 #[tauri::command(rename_all = "snake_case")]

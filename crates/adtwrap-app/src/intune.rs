@@ -369,7 +369,7 @@ pub fn publish(
     );
     // Before signing in: a dependency that names nothing stops here, not after the upload.
     app.delivery = delivery(company, &package, &project.intune)?;
-    if project.intune.native_detection == Some(true) {
+    if project.intune.native_detection == Some(true) && !project.has_variant_detection() {
         app.detection_rules = native_rules(&project.detection, &mut warnings);
     }
     for w in &warnings {

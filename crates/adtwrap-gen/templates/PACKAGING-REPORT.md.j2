@@ -63,12 +63,17 @@ No installer was read for this package.
 - Deploy mode default: {{ deploy_mode }}
 
 ## Detection
+{% if variants %}
+
+Installer variants: {{ variants | join("; ") }}. A step that belongs to one runs only there.
+{% endif %}
 
 {% for d in detection -%}
 - {{ d }}
 {% else -%}
 - No detection rules are defined.
 {% endfor %}
+
 ## Findings at build
 
 {% for w in warnings -%}

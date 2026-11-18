@@ -170,9 +170,14 @@ impl Step {
                 head,
                 "app" | "deployment" | "portal" | "template" | "config"
             ),
-            Step::Source => head == "source",
+            // A variant is set up under Source; its own rules are edited under Detection.
+            Step::Source => {
+                head == "source" || (head == "variants" && !location.contains(".detection"))
+            }
             Step::Actions => matches!(head, "install" | "uninstall" | "repair"),
-            Step::Detection => head == "detection",
+            Step::Detection => {
+                head == "detection" || (head == "variants" && location.contains(".detection"))
+            }
             Step::Upgrade => head == "upgrade",
             Step::Behaviour => head == "behaviour",
             Step::PerUser => head == "per_user",
@@ -2429,6 +2434,17 @@ pub fn days_ago(days: u32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn variant_problems_go_to_source_or_detection() {
+        assert_eq!(Step::owning("variants[1]"), Step::Source);
+        assert_eq!(Step::owning("variants[1].language"), Step::Source);
+        assert_eq!(
+            Step::owning("variants[0].detection[2].key"),
+            Step::Detection
+        );
+        assert_eq!(Step::owning("install[3].variant"), Step::Actions);
+    }
 
     fn span(key: &str, start: usize, end: usize) -> FieldSpan {
         FieldSpan {

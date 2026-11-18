@@ -407,7 +407,12 @@ fn deployment_function(kind: DeploymentKind, p: &Project, catalog: &Catalog) -> 
             let id = format!("{}[{i}]", kind.key());
             // The blank line moves with the step when its phase changes.
             out.push(line("").fields([id.clone(), format!("{id}.phase")]));
-            out.extend(render_action(&id, action, catalog));
+            let only = action
+                .variant
+                .as_deref()
+                .and_then(|v| p.variant(v))
+                .map(|v| (v.name.trim().to_string(), v.deploy_condition()));
+            out.extend(render_action(&id, action, catalog, only));
         }
         if phase == Phase::Post && kind == DeploymentKind::Install {
             if p.per_user.is_active() {
@@ -713,11 +718,17 @@ fn post_behaviour(b: &Behaviour) -> Vec<Line> {
     out
 }
 
-fn render_action(id: &str, action: &Action, catalog: &Catalog) -> Vec<Line> {
+/// `variant` is the step's variant, by name, with where it applies (`None`: everywhere).
+fn render_action(
+    id: &str,
+    action: &Action,
+    catalog: &Catalog,
+    variant: Option<(String, Option<String>)>,
+) -> Vec<Line> {
     let key = |field: &str| format!("{id}.{field}");
-    // Each line with the fields it is written from. Either wrapper, turned on or off,
+    // Each line with the fields it is written from. Every wrapper, turned on or off,
     // indents every line inside it, so those lines carry the wrappers' keys as well.
-    let inside = || [key("condition"), key("continue_on_error")];
+    let inside = || [key("condition"), key("continue_on_error"), key("variant")];
     let mut body: Vec<(String, Vec<String>)> = match (&action.command, &action.script) {
         (Some(cmd), _) => {
             let params: Vec<_> = action
@@ -777,8 +788,19 @@ fn render_action(id: &str, action: &Action, catalog: &Catalog) -> Vec<Line> {
     }
     // The outermost wrapper: only the condition decides these lines.
     if let Some(cond) = action.condition.as_deref().filter(|c| !c.trim().is_empty()) {
-        let k = || vec![key("condition")];
+        let k = || vec![key("condition"), key("variant")];
         let mut wrapped = vec![(format!("if ({cond})"), k()), ("{".to_string(), k())];
+        wrapped.extend(wrap(body));
+        wrapped.push(("}".to_string(), k()));
+        body = wrapped;
+    }
+    // Outside the condition: the variant decides whether the step is there at all.
+    if let Some((name, Some(cond))) = &variant {
+        let k = || vec![key("variant")];
+        let mut wrapped = vec![
+            (format!("if ({cond}) # {}", comment(name)), k()),
+            ("{".to_string(), k()),
+        ];
         wrapped.extend(wrap(body));
         wrapped.push(("}".to_string(), k()));
         body = wrapped;
@@ -1072,6 +1094,31 @@ mod tests {
     }
 
     #[test]
+    fn a_step_of_a_variant_runs_only_where_it_applies() {
+        let mut p = rich();
+        p.variants.push(adtwrap_types::Variant {
+            name: "Swedish x86".into(),
+            arch: Some(adtwrap_types::VariantArch::X86),
+            language: Some("sv".into()),
+            ..Default::default()
+        });
+        p.install[1].variant = Some("swedish X86".into());
+        p.install[1].condition = Some("Test-Path 'a'".into());
+        let out = render_project(&p);
+        let text = &out.text;
+        let at = text
+            .find(
+                "if ($envOSArchitecture -eq 'X86' -and $currentUILanguage -eq 'SV') # Swedish x86",
+            )
+            .unwrap_or_else(|| panic!("{text}"));
+        // The step's own condition sits inside.
+        assert!(text[at..].find("if (Test-Path 'a')").is_some());
+        if let Some(parsed) = crate::ps::parsed::parse(text) {
+            assert_eq!(parsed.errors, Vec::<String>::new());
+        }
+    }
+
+    #[test]
     fn welcome_deadline_countdown_and_disk_space() {
         let welcome = |p: &Project| {
             render_project(p)
@@ -1353,6 +1400,9 @@ mod tests {
             ("install[1].condition", |p| {
                 p.install[1].condition = Some("$true".into())
             }),
+            ("install[1].variant", |p| {
+                p.install[1].variant = Some("x64".into())
+            }),
             ("install[1].enabled", |p| {
                 p.install[1].enabled = !p.install[1].enabled
             }),
@@ -1472,6 +1522,13 @@ exit 0"
         bases.push(p);
         let mut p = rich();
         p.behaviour.defer_days = Some(7);
+        bases.push(p);
+        let mut p = rich();
+        p.variants.push(adtwrap_types::Variant {
+            name: "x64".into(),
+            arch: Some(adtwrap_types::VariantArch::X64),
+            ..Default::default()
+        });
         bases.push(p);
         let mut p = rich();
         p.uninstall[0].condition = Some("Test-Path 'u'".into());
