@@ -111,6 +111,7 @@ pub fn validate(
         }
     }
 
+    validate_behaviour(project, &mut out);
     validate_detection(project, &mut out);
     validate_upgrade(project, &mut out);
     validate_per_user(project, package_files, &mut out);
@@ -120,6 +121,75 @@ pub fn validate(
     validate_allusers(project, &mut out);
     validate_configmgr(project, &mut out);
     out
+}
+
+/// A deadline PowerShell can read in any culture: `yyyy-MM-dd`, optionally `THH:mm` or
+/// `THH:mm:ss`.
+fn is_iso_deadline(s: &str) -> bool {
+    let (date, time) = s.split_once('T').unwrap_or((s, ""));
+    let digits = |p: &str, n: usize| p.len() == n && p.bytes().all(|b| b.is_ascii_digit());
+    let d: Vec<&str> = date.split('-').collect();
+    let date_ok = d.len() == 3
+        && digits(d[0], 4)
+        && digits(d[1], 2)
+        && digits(d[2], 2)
+        && (1..=12).contains(&d[1].parse::<u32>().unwrap_or(0))
+        && (1..=31).contains(&d[2].parse::<u32>().unwrap_or(0));
+    let t: Vec<&str> = time.split(':').collect();
+    let time_ok = time.is_empty()
+        || ((t.len() == 2 || t.len() == 3)
+            && t.iter().all(|p| digits(p, 2))
+            && t[0].parse::<u32>().unwrap_or(99) < 24
+            && t[1..].iter().all(|p| p.parse::<u32>().unwrap_or(99) < 60));
+    date_ok && time_ok
+}
+
+/// Welcome dialog settings PSADT would refuse or ignore.
+fn validate_behaviour(project: &Project, out: &mut Vec<Diagnostic>) {
+    let b = &project.behaviour;
+    if let Some(d) = b.defer_deadline.as_deref().map(str::trim)
+        && !d.is_empty()
+        && !is_iso_deadline(d)
+    {
+        out.push(Diagnostic::error(
+            "behaviour.defer_deadline",
+            format!("write the deadline `{d}` as yyyy-MM-dd or yyyy-MM-ddTHH:mm"),
+        ));
+    }
+    if !b.show_welcome {
+        return;
+    }
+    let procs = !b.processes_to_close.is_empty();
+    if b.defer_only_when_running && b.allow_defer && !procs {
+        out.push(Diagnostic::warning(
+            "behaviour.defer_only_when_running",
+            "there are no processes to close, so deferral is always offered",
+        ));
+    }
+    if b.countdown == Some(adtwrap_types::WelcomeCountdown::Continue) && !b.allow_defer {
+        out.push(Diagnostic::warning(
+            "behaviour.countdown",
+            "going on with the install has no effect without deferral; the countdown closes the apps",
+        ));
+    }
+    if b.countdown == Some(adtwrap_types::WelcomeCountdown::CloseAppsAlways) && !procs {
+        out.push(Diagnostic::warning(
+            "behaviour.countdown",
+            "there are no processes to close, so there is no countdown",
+        ));
+    }
+    if b.prompt_to_save && !procs {
+        out.push(Diagnostic::warning(
+            "behaviour.prompt_to_save",
+            "there are no processes to close, so there is nothing to save",
+        ));
+    }
+    if b.required_disk_mb.is_some() && !b.check_disk_space {
+        out.push(Diagnostic::warning(
+            "behaviour.required_disk_mb",
+            "the required disk space is only used when the disk space check is on",
+        ));
+    }
 }
 
 /// What the Configuration Manager console would refuse or what makes no sense.
@@ -1258,6 +1328,43 @@ mod tests {
         p.source.as_mut().unwrap().shortcuts[0].advertised = false;
         p.install[0].params.shift_remove("AdditionalArgumentList");
         assert!(!warned(&p));
+    }
+
+    #[test]
+    fn welcome_deadline_and_ignored_options() {
+        for ok in ["2026-12-31", "2026-12-31T18:00", "2026-01-05T08:30:00"] {
+            assert!(is_iso_deadline(ok), "{ok}");
+        }
+        for bad in [
+            "31/12/2026",
+            "2026-13-01",
+            "2026-12-31 18:00",
+            "2026-12-31T25:00",
+            "",
+        ] {
+            assert!(!is_iso_deadline(bad), "{bad}");
+        }
+        let mut p = project();
+        p.behaviour.processes_to_close.clear();
+        p.behaviour.defer_deadline = Some("12/31/2026".into());
+        p.behaviour.defer_only_when_running = true;
+        p.behaviour.prompt_to_save = true;
+        p.behaviour.check_disk_space = false;
+        p.behaviour.required_disk_mb = Some(500);
+        let d = run(&p, &["7z.msi"]);
+        let at = |loc: &str| d.iter().filter(|x| x.location == loc).count();
+        assert_eq!(at("behaviour.defer_deadline"), 1);
+        assert_eq!(at("behaviour.defer_only_when_running"), 1);
+        assert_eq!(at("behaviour.prompt_to_save"), 1);
+        assert_eq!(at("behaviour.required_disk_mb"), 1);
+        p.behaviour.defer_deadline = Some("2026-12-31".into());
+        assert_eq!(
+            run(&p, &["7z.msi"])
+                .iter()
+                .filter(|x| x.location == "behaviour.defer_deadline")
+                .count(),
+            0
+        );
     }
 
     #[test]

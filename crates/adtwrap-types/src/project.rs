@@ -976,6 +976,29 @@ impl ProcessToClose {
     }
 }
 
+/// What the welcome dialog's countdown does when it runs out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum WelcomeCountdown {
+    /// Close the apps once the user can no longer defer (`-CloseProcessesCountdown`).
+    #[default]
+    CloseApps,
+    /// Close the apps even while the user can still defer (`-ForceCloseProcessesCountdown`).
+    CloseAppsAlways,
+    /// Go on with the install even while the user can still defer (`-ForceCountdown`).
+    Continue,
+}
+
+impl WelcomeCountdown {
+    pub fn parameter(self) -> &'static str {
+        match self {
+            Self::CloseApps => "-CloseProcessesCountdown",
+            Self::CloseAppsAlways => "-ForceCloseProcessesCountdown",
+            Self::Continue => "-ForceCountdown",
+        }
+    }
+}
+
 /// What the user sees: the welcome dialog, deferral, progress and the end of the run.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
@@ -986,7 +1009,25 @@ pub struct Behaviour {
     pub defer_times: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub defer_days: Option<u32>,
+    /// The last day the user may defer, as `yyyy-MM-dd` or `yyyy-MM-ddTHH:mm` (`-DeferDeadline`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub defer_deadline: Option<String>,
+    /// Offer deferral only while one of the apps to close is running (`-AllowDeferCloseProcesses`).
+    #[serde(skip_serializing_if = "is_false")]
+    pub defer_only_when_running: bool,
+    /// Minutes before the user is asked again after deferring (`-DeferRunInterval`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub defer_run_interval_minutes: Option<u32>,
     pub close_countdown: u32,
+    /// What happens when the countdown runs out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub countdown: Option<WelcomeCountdown>,
+    /// Ask the user to save open documents before the apps close (`-PromptToSave`).
+    #[serde(skip_serializing_if = "is_false")]
+    pub prompt_to_save: bool,
+    /// Free disk space the install needs, in MB, for the disk space check (`-RequiredDiskSpace`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub required_disk_mb: Option<u32>,
     pub persist_prompt: bool,
     pub check_disk_space: bool,
     pub minimize_windows: bool,
@@ -1010,7 +1051,13 @@ impl Default for Behaviour {
             allow_defer: true,
             defer_times: 3,
             defer_days: None,
+            defer_deadline: None,
+            defer_only_when_running: false,
+            defer_run_interval_minutes: None,
             close_countdown: 60,
+            countdown: None,
+            prompt_to_save: false,
+            required_disk_mb: None,
             persist_prompt: true,
             check_disk_space: true,
             minimize_windows: false,
