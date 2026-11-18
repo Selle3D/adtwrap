@@ -585,13 +585,28 @@ fn phase_name(p: Phase) -> &'static str {
     }
 }
 
+/// One line about a step for the documents. With `-SecureArgumentList` on, the arguments it
+/// hides from the log are left out here too.
 fn summarise(a: &Action) -> String {
     let what = match (&a.command, &a.script) {
         (Some(c), _) => {
             let params: Vec<String> = a
                 .params
                 .iter()
-                .map(|(k, v)| format!("-{k} {}", crate::ps::literal(v)))
+                .map(|(k, v)| {
+                    let hidden = a.hides_arguments()
+                        && adtwrap_types::SECRET_PARAMS
+                            .iter()
+                            .any(|p| p.eq_ignore_ascii_case(k));
+                    if hidden {
+                        format!("-{k} (hidden)")
+                    } else if *v == adtwrap_types::ParamValue::Bool(true) {
+                        // A switch, as the script writes it.
+                        format!("-{k}")
+                    } else {
+                        format!("-{k} {}", crate::ps::literal(v))
+                    }
+                })
                 .collect();
             format!("`{c} {}`", params.join(" ")).replace(" `", "`")
         }
@@ -914,6 +929,24 @@ mod tests {
                 "row with the wrong cell count: {line:?}\n{text}"
             );
         }
+    }
+
+    #[test]
+    fn hidden_arguments_stay_out_of_the_documents() {
+        let a = Action::command(Phase::Main, "Start-ADTProcess", "Install")
+            .with("FilePath", "setup.exe")
+            .with("ArgumentList", "/S /KEY=ABCDE");
+        assert!(summarise(&a).contains("ABCDE"));
+        let a = a.with("SecureArgumentList", true);
+        let s = summarise(&a);
+        assert!(!s.contains("ABCDE"), "{s}");
+        assert!(s.contains("-ArgumentList (hidden)"), "{s}");
+        assert!(s.contains("-FilePath 'setup.exe'"), "{s}");
+        // The same parameter on a command that cannot hide it is shown.
+        let b = Action::command(Phase::Main, "Write-ADTLogEntry", "x")
+            .with("ArgumentList", "/KEY=ABCDE")
+            .with("SecureArgumentList", true);
+        assert!(summarise(&b).contains("ABCDE"));
     }
 
     #[test]

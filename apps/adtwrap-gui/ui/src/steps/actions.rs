@@ -135,6 +135,7 @@ pub fn view() -> impl IntoView {
                             {(!a.enabled).then(|| view! { <span class="badge">"disabled"</span> })}
                             {a.condition.is_some().then(|| view! { <span class="badge kind">"if"</span> })}
                             {a.continue_on_error.then(|| view! { <span class="badge">"continue on error"</span> })}
+                            {a.hides_arguments().then(|| view! { <span class="badge">"hidden arguments"</span> })}
                         </div>
                         {a.description.clone().map(|d| view! { <div class="desc">{d}</div> })}
                     </div>
@@ -480,6 +481,7 @@ fn action_editor(
     sel: RwSignal<Option<usize>>,
 ) -> impl IntoView {
     let is_script = Memo::new(move |_| get(c, k, i, |a| a.script.is_some()).unwrap_or(false));
+    let can_hide = Memo::new(move |_| get(c, k, i, |a| a.can_hide_arguments()).unwrap_or(false));
     let command = Memo::new(move |_| {
         get(c, k, i, |a| a.command.clone().unwrap_or_default()).unwrap_or_default()
     });
@@ -584,6 +586,21 @@ fn action_editor(
                     prop:disabled=move || c.read_only()
                     on:change=move |ev| { let v = event_target_checked(&ev); set(c, k, i, "continue_on_error", |a| a.continue_on_error = v) } />
                     <span>"Continue on error"<small>"Log the failure and carry on."</small></span></label>
+                {move || can_hide.get().then(|| view! {
+                    <label class="toggle"><input type="checkbox" prop:checked=move || get(c, k, i, |a| a.hides_arguments()).unwrap_or(false)
+                        prop:disabled=move || c.read_only()
+                        on:change=move |ev| {
+                            let v = event_target_checked(&ev);
+                            set(c, k, i, "params.SecureArgumentList", |a| {
+                                if v {
+                                    a.params.insert("SecureArgumentList".into(), ParamValue::Bool(true));
+                                } else {
+                                    a.params.retain(|key, _| !key.eq_ignore_ascii_case("SecureArgumentList"));
+                                }
+                            })
+                        } />
+                        <span>"Hide the arguments"<small>"For a licence key or password: SecureArgumentList keeps ArgumentList and AdditionalArgumentList out of the toolkit log, and adtwrap leaves them out of the documents. They are still in the script, and Windows Installer's own log of an MSI or MSP shows them in plain text."</small></span></label>
+                })}
                 <label class="toggle"><input type="checkbox" prop:checked=move || is_script.get()
                     prop:disabled=move || c.read_only()
                     on:change=move |ev| {
