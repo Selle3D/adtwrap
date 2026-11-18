@@ -1063,9 +1063,19 @@ impl SandboxSession {
 
     /// Replaces the package the sandbox sees with a new build: the folder is mapped live,
     /// so the next step runs it.
-    pub fn update_package(&self, release: &Path) -> Result<()> {
+    /// Puts a new build into the session, with its detection script: the steps after this
+    /// detect with the script that belongs to the build. No script removes the old one.
+    pub fn update_package(&self, release: &Path, detection_script: Option<&Path>) -> Result<()> {
         if !release.join(LAUNCHER).is_file() {
             return Err(Error::NotBuilt(release.join(LAUNCHER)));
+        }
+        let detect = self.work.join("run").join("detect.ps1");
+        match detection_script {
+            Some(d) => {
+                std::fs::copy(d, &detect).map_err(io(d))?;
+            }
+            None if detect.exists() => std::fs::remove_file(&detect).map_err(io(&detect))?,
+            None => {}
         }
         let package = self.work.join("package");
         for entry in std::fs::read_dir(&package).map_err(io(&package))?.flatten() {

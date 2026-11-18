@@ -66,7 +66,15 @@ pub fn render_tagged(project: &Project, generator: &str, style: Style) -> Tagged
     });
     out.push("$ErrorActionPreference = 'SilentlyContinue'\r\n\r\n");
 
-    if let [DetectionRule::Script { script }] = project.detection.as_slice() {
+    // Variants that say where they apply: their rules count only there.
+    let limited: Vec<(usize, &adtwrap_types::Variant)> = project
+        .variants
+        .iter()
+        .enumerate()
+        .filter(|(_, v)| v.is_limited())
+        .collect();
+    let variant_rules = limited.iter().any(|(_, v)| !v.detection.is_empty());
+    if !variant_rules && let [DetectionRule::Script { script }] = project.detection.as_slice() {
         let script = script.replace("\r\n", "\n").replace('\n', "\r\n");
         let whole = ["detection[0]"];
         let body = ["detection[0]", "detection[0].script"];
@@ -86,18 +94,47 @@ pub fn render_tagged(project: &Project, generator: &str, style: Style) -> Tagged
     }
 
     out.push(&HELPERS.replace('\n', "\r\n"));
-    let mut tests = Vec::new();
-    for (i, rule) in project.detection.iter().enumerate() {
-        let name = format!("Test-Rule{}", i + 1);
-        let whole = format!("detection[{i}]");
-        out.push_keys(&format!("\r\nfunction {name}\r\n{{\r\n"), &[&whole]);
+    // One function per rule; `whole` is the rule's key.
+    let function = |out: &mut Builder, name: &str, whole: &str, rule: &DetectionRule| {
+        out.push_keys(&format!("\r\nfunction {name}\r\n{{\r\n"), &[whole]);
         for (l, parts) in rule_body(rule) {
-            let mut keys = vec![whole.clone()];
+            let mut keys = vec![whole.to_string()];
             keys.extend(parts.iter().map(|p| format!("{whole}.{p}")));
             out.push_keys(&format!("    {l}\r\n"), &keys);
         }
-        out.push_keys("}\r\n", &[&whole]);
+        out.push_keys("}\r\n", &[whole]);
+    };
+    let mut tests = Vec::new();
+    for (i, rule) in project.detection.iter().enumerate() {
+        let name = format!("Test-Rule{}", i + 1);
+        function(&mut out, &name, &format!("detection[{i}]"), rule);
         tests.push(format!("({name})"));
+    }
+    for (v, variant) in &limited {
+        let cond = variant.detect_condition().expect("limited");
+        if !variant.detection.is_empty() {
+            let mut own = Vec::new();
+            for (j, rule) in variant.detection.iter().enumerate() {
+                let name = format!("Test-Variant{}Rule{}", v + 1, j + 1);
+                function(
+                    &mut out,
+                    &name,
+                    &format!("variants[{v}].detection[{j}]"),
+                    rule,
+                );
+                own.push(format!("({name})"));
+            }
+            // Elsewhere the variant's rules are not looked at.
+            tests.push(format!("((-not ({cond})) -or ({}))", own.join(" -and ")));
+        }
+    }
+    // Where no variant applies, nothing was installed.
+    if !limited.is_empty() && limited.len() == project.variants.len() {
+        let any: Vec<String> = limited
+            .iter()
+            .map(|(_, v)| format!("({})", v.detect_condition().expect("limited")))
+            .collect();
+        tests.push(format!("({})", any.join(" -or ")));
     }
     let (installed, missing) = match style {
         Style::Stdout => ("Write-Output 'Installed'", "exit 0"),
@@ -681,6 +718,56 @@ mod tests {
             out.status.code().unwrap(),
             String::from_utf8_lossy(&out.stdout).trim().to_string(),
         )
+    }
+
+    /// Each variant's rules count only where it applies: on this computer the variant for
+    /// its own architecture decides, and the other's rule, which never matches, is not
+    /// looked at.
+    #[test]
+    fn a_variants_rules_count_only_where_it_applies() {
+        use adtwrap_types::{RegistryCheck, Variant, VariantArch};
+        if !cfg!(windows) {
+            return;
+        }
+        let key = |k: &str| DetectionRule::Registry {
+            hive: "HKLM".into(),
+            key: k.into(),
+            value: None,
+            check: RegistryCheck::Exists,
+            data: None,
+            wow6432: false,
+        };
+        let here = if cfg!(target_arch = "aarch64") {
+            VariantArch::Arm64
+        } else {
+            VariantArch::X64
+        };
+        let mut p = Project::new(App::new("V", "App", "1.0"));
+        p.detection.push(key("SOFTWARE\\Microsoft"));
+        p.variants = vec![
+            Variant {
+                name: "here".into(),
+                arch: Some(here),
+                language: None,
+                detection: vec![key("SOFTWARE\\Microsoft\\Windows")],
+            },
+            Variant {
+                name: "x86".into(),
+                arch: Some(VariantArch::X86),
+                language: None,
+                detection: vec![key("SOFTWARE\\NoSuchVendor 7f2c")],
+            },
+        ];
+        let s = render_with(&p, "adtwrap test", Style::ExitCode);
+        assert!(s.contains("function Test-Variant2Rule1"), "{s}");
+        assert_eq!(run(&s).0, 0, "{s}");
+        // This computer's variant decides: its rule failing means not installed.
+        p.variants[0].detection = vec![key("SOFTWARE\\NoSuchVendor 7f2c")];
+        assert_eq!(run(&render_with(&p, "adtwrap test", Style::ExitCode)).0, 1);
+        // A computer no variant is for has nothing installed.
+        p.variants.remove(0);
+        p.variants[0].detection.clear();
+        assert_eq!(run(&render_with(&p, "adtwrap test", Style::ExitCode)).0, 1);
     }
 
     #[test]

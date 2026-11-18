@@ -136,6 +136,9 @@ pub fn view() -> impl IntoView {
                             {a.condition.is_some().then(|| view! { <span class="badge kind">"if"</span> })}
                             {a.continue_on_error.then(|| view! { <span class="badge">"continue on error"</span> })}
                             {a.hides_arguments().then(|| view! { <span class="badge">"hidden arguments"</span> })}
+                            {a.variant.clone().filter(|v| !v.trim().is_empty()).map(|v| view! {
+                                <span class="badge kind" title="Runs only where this variant applies">{v}</span>
+                            })}
                         </div>
                         {a.description.clone().map(|d| view! { <div class="desc">{d}</div> })}
                     </div>
@@ -489,6 +492,25 @@ fn action_editor(
         c.project
             .with(|p| p.as_ref().map_or(0, |p| p.actions(k).len()))
     };
+    let variant_names = Memo::new(move |_| {
+        c.project.with(|p| {
+            p.as_ref().map_or(Vec::new(), |p| {
+                p.variants
+                    .iter()
+                    .map(|v| v.name.clone())
+                    .filter(|n| !n.trim().is_empty())
+                    .collect::<Vec<_>>()
+            })
+        })
+    });
+    let step_variant = Memo::new(move |_| {
+        get(c, k, i, |a| a.variant.clone())
+            .flatten()
+            .unwrap_or_default()
+    });
+    let show_variant = Memo::new(move |_| {
+        !variant_names.with(Vec::is_empty) || !step_variant.with(String::is_empty)
+    });
     let mv = move |to: usize| {
         c.edit(|p| {
             let list = p.actions_mut(k);
@@ -569,6 +591,32 @@ fn action_editor(
                         }).collect_view()}
                     </select>
                 </div>
+                {move || show_variant.get().then(|| view! {
+                    <div class="field" data-key=format!("{}[{i}].variant", k.key())>
+                        <label>"Variant"</label>
+                        <select aria-label="Variant" prop:disabled=move || c.read_only()
+                            prop:value=move || step_variant.get()
+                            on:change=move |ev| {
+                                let v = event_target_value(&ev);
+                                set(c, k, i, "variant", |a| a.variant = (!v.is_empty()).then_some(v));
+                            }>
+                            <option value="" prop:selected=move || step_variant.get().is_empty()>"— every computer —"</option>
+                            {move || {
+                                let mut names = variant_names.get();
+                                // A name no variant has any more stays pickable, so it shows.
+                                let cur = step_variant.get();
+                                if !cur.is_empty() && !names.iter().any(|n| n.trim().eq_ignore_ascii_case(cur.trim())) {
+                                    names.push(cur);
+                                }
+                                names.into_iter().map(|n| {
+                                    let m = n.clone();
+                                    let value = n.clone();
+                                    view! { <option value=value prop:selected=move || step_variant.get().trim().eq_ignore_ascii_case(m.trim())>{n}</option> }
+                                }).collect_view()
+                            }}
+                        </select>
+                    </div>
+                })}
                 <div class="field wide">
                     <label>"Only when (PowerShell condition)"</label>
                     <input type="text" class="mono" aria-label="Condition" placeholder="Test-Path -LiteralPath 'C:\\Program Files\\App'"

@@ -94,9 +94,11 @@ pub fn readiness(c: Ctx) -> Vec<Check> {
         ),
     });
 
-    let rules = c
-        .project
-        .with(|p| p.as_ref().map_or(0, |p| p.detection.len()));
+    let rules = c.project.with(|p| {
+        p.as_ref().map_or(0, |p| {
+            p.detection.len() + p.variants.iter().map(|v| v.detection.len()).sum::<usize>()
+        })
+    });
     out.push(if rules == 0 {
         check(
             Mark::Problem,
