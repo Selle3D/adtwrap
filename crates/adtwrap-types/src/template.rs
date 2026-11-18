@@ -246,6 +246,23 @@ impl Shown for Vec<crate::project::IntuneDependency> {
             .join(", ")
     }
 }
+impl Shown for Vec<crate::project::Dependency> {
+    fn shown(&self) -> String {
+        if self.is_empty() {
+            return "none".into();
+        }
+        self.iter()
+            .map(|d| {
+                d.package()
+                    .or_else(|| d.intune_app_id())
+                    .or_else(|| d.configmgr_application())
+                    .unwrap_or_default()
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+}
+
 impl Shown for String {
     fn shown(&self) -> String {
         self.clone()
@@ -595,25 +612,6 @@ impl TemplateSettings {
         put_opt(c, "intune.restart", &t.restart, &mut i.restart);
         put_opt(
             c,
-            "intune.min_free_disk_mb",
-            &t.min_free_disk_mb,
-            &mut i.min_free_disk_mb,
-        );
-        put_opt(
-            c,
-            "intune.min_memory_mb",
-            &t.min_memory_mb,
-            &mut i.min_memory_mb,
-        );
-        put_opt(
-            c,
-            "intune.min_processors",
-            &t.min_processors,
-            &mut i.min_processors,
-        );
-        put_opt(c, "intune.min_cpu_mhz", &t.min_cpu_mhz, &mut i.min_cpu_mhz);
-        put_opt(
-            c,
             "intune.native_detection",
             &t.native_detection,
             &mut i.native_detection,
@@ -625,11 +623,48 @@ impl TemplateSettings {
             &(!t.requirement_scripts.is_empty()).then(|| t.requirement_scripts.clone()),
             &mut i.requirement_scripts,
         );
+        // A template's requirements and dependencies, kept under its Intune settings, are
+        // the package's shared ones: every deployment tool gets them.
+        let r = &mut project.requirements;
+        put_opt(
+            c,
+            "requirements.min_free_disk_mb",
+            &t.min_free_disk_mb,
+            &mut r.min_free_disk_mb,
+        );
+        put_opt(
+            c,
+            "requirements.min_memory_mb",
+            &t.min_memory_mb,
+            &mut r.min_memory_mb,
+        );
+        put_opt(
+            c,
+            "requirements.min_processors",
+            &t.min_processors,
+            &mut r.min_processors,
+        );
+        put_opt(
+            c,
+            "requirements.min_cpu_mhz",
+            &t.min_cpu_mhz,
+            &mut r.min_cpu_mhz,
+        );
+        let deps: Vec<crate::project::Dependency> = t
+            .dependencies
+            .iter()
+            .map(|d| crate::project::Dependency {
+                package: d.package.clone(),
+                intune_app_id: d.app_id.clone(),
+                configmgr_application: None,
+                auto_install: d.auto_install,
+            })
+            .collect();
         put(
             c,
-            "intune.dependencies",
-            &(!t.dependencies.is_empty()).then(|| t.dependencies.clone()),
-            &mut i.dependencies,
+            "dependencies",
+            &(!deps.is_empty()).then_some(deps),
+            &mut project.dependencies,
         );
 
         for (section, keys) in &self.config {

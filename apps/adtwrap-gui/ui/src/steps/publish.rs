@@ -839,6 +839,7 @@ pub fn view() -> impl IntoView {
     view! {
         {head("Publish", "Hand the built package to the deployment tools. Build first; publishing uses what is in Release\\.")}
         {checklist()}
+        {crate::delivery::shared_section()}
         <section class="group" data-feature="sccm">
             <h3>"Configuration Manager"</h3>
             {move || info.get().map(|i| match i.sccm_script.clone() {

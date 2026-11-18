@@ -187,6 +187,7 @@ fn render(name: &str, p: &Project, info: &DocsInfo) -> Result<String, Error> {
             _ => None,
         }).collect::<Vec<_>>(),
         configmgr => configmgr_lines(p),
+        intune_lines => intune_lines(p),
         steps,
         ..minijinja::Value::from_serialize(info),
     };
@@ -198,10 +199,59 @@ fn render(name: &str, p: &Project, info: &DocsInfo) -> Result<String, Error> {
     Ok(collapse_blank_lines(&text))
 }
 
+/// The Intune app's requirements and dependencies, one per line, as the admin center
+/// names them.
+fn intune_lines(p: &Project) -> Vec<String> {
+    let d = p.intune_delivery();
+    let mut out = Vec::new();
+    let req: Vec<String> = [
+        ("Disk space required", d.min_free_disk_mb, "MB"),
+        ("Physical memory required", d.min_memory_mb, "MB"),
+        (
+            "Minimum number of logical processors required",
+            d.min_processors,
+            "",
+        ),
+        ("Minimum CPU speed required", d.min_cpu_mhz, "MHz"),
+    ]
+    .into_iter()
+    .filter_map(|(what, v, unit)| v.map(|v| format!("{what} {v} {unit}").trim_end().to_string()))
+    .collect();
+    if !req.is_empty() {
+        out.push(format!("Requirements: {}.", req.join("; ")));
+    }
+    let deps: Vec<String> = d
+        .dependencies
+        .iter()
+        .filter_map(|x| {
+            let what = match (x.app_id.as_deref(), x.package.as_deref()) {
+                (Some(id), _) if !id.trim().is_empty() => format!("app id `{}`", id.trim()),
+                (_, Some(pkg)) if !pkg.trim().is_empty() => {
+                    format!("`{}` as published to Intune from adtwrap", pkg.trim())
+                }
+                _ => return None,
+            };
+            Some(format!(
+                "{what}{}",
+                if x.auto_install {
+                    " (automatically install)"
+                } else {
+                    ""
+                }
+            ))
+        })
+        .collect();
+    if !deps.is_empty() {
+        out.push(format!("Dependencies: {}.", deps.join(", ")));
+    }
+    out
+}
+
 /// The Configuration Manager deployment type's settings, one per line, as the console
 /// names them.
 fn configmgr_lines(p: &Project) -> Vec<String> {
-    let cm = &p.configmgr;
+    // A package dependency is named as the package; Publish-SCCM.ps1 has its application.
+    let cm = &p.configmgr_delivery(&|pkg| Some(pkg.to_string()));
     let mut out = vec![format!(
         "User experience: installation program visibility {}{}, maximum run time {} minutes, estimated run time {} minutes.",
         cm.visibility.unwrap_or_default().cmdlet(),
@@ -448,7 +498,7 @@ pub fn intune_values(p: &Project, intunewin: &str, detect_script: &str) -> Vec<I
         "Install behavior",
         if app.run_as_system { "System" } else { "User" }.into(),
     );
-    let delivery = &p.intune;
+    let delivery = &p.intune_delivery();
     if let Some(m) = delivery.max_run_minutes {
         add(program, "Installation time required (mins)", m.to_string());
     }
@@ -1250,6 +1300,29 @@ mod tests {
             r.contains(
                 "8. Requirements: Total physical memory at least 4096 MB.
 9. Supersedence: every deployment type of `7-Zip 24.08` (uninstall).
+"
+            ),
+            "{r}"
+        );
+    }
+
+    #[test]
+    fn readme_deploy_names_the_intune_requirements() {
+        let mut p = project();
+        p.portal.information_url = Some("https://example.com".into());
+        p.requirements.min_memory_mb = Some(4096);
+        p.requirements.min_cpu_mhz = Some(1500);
+        p.dependencies.push(adtwrap_types::Dependency {
+            package: Some(r"Microsoft\Runtime".into()),
+            auto_install: true,
+            ..Default::default()
+        });
+        let r = readme_deploy(&p, &info(true, false, false)).unwrap();
+        assert!(
+            r.contains(
+                "4. Requirements: Physical memory required 4096 MB; Minimum CPU speed required 1500 MHz.
+5. Dependencies: `Microsoft\\Runtime` as published to Intune from adtwrap (automatically install).
+6. Information URL: https://example.com
 "
             ),
             "{r}"

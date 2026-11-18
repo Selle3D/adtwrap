@@ -68,7 +68,13 @@ fn new_dependency() -> IntuneDependency {
 
 /// The requirement scripts and the dependencies. `list_id` names the datalist of package
 /// suggestions (`Vendor\App`).
-pub fn lists(b: Bind, suggestions: Signal<Vec<String>>, list_id: &'static str) -> impl IntoView {
+/// `deps`: the dependencies too (a template); the package keeps them in the shared card.
+pub fn lists(
+    b: Bind,
+    suggestions: Signal<Vec<String>>,
+    list_id: &'static str,
+    deps_too: bool,
+) -> impl IntoView {
     let scripts = move || b.get.with(|d| d.requirement_scripts.len());
     let deps = move || b.get.with(|d| d.dependencies.len());
     let script_row = move |i: usize| {
@@ -218,16 +224,18 @@ pub fn lists(b: Bind, suggestions: Signal<Vec<String>>, list_id: &'static str) -
                 <button class="btn small" type="button" prop:disabled=move || b.read_only.get()
                     on:click=move |_| b.edit("intune.requirement_scripts".into(), |d| d.requirement_scripts.push(RequirementScript::default()))>"+ Requirement script"</button>
             </div>
-            <h4 class="delivery-sub">"Dependencies"</h4>
-            <p class="note gap-below">{DEPENDENCY_HINT}</p>
-            <For each=move || 0..deps() key=|i| *i children=dep_row />
-            <div class="row-actions">
-                <button class="btn small" type="button" prop:disabled=move || b.read_only.get()
-                    on:click=move |_| b.edit("intune.dependencies".into(), |d| d.dependencies.push(new_dependency()))>"+ Dependency"</button>
-            </div>
-            <datalist id=list_id>
-                {move || suggestions.get().into_iter().map(|s| view! { <option value=s></option> }).collect_view()}
-            </datalist>
+            <Show when=move || deps_too>
+                <h4 class="delivery-sub">"Dependencies"</h4>
+                <p class="note gap-below">{DEPENDENCY_HINT}</p>
+                <For each=move || 0..deps() key=|i| *i children=dep_row />
+                <div class="row-actions">
+                    <button class="btn small" type="button" prop:disabled=move || b.read_only.get()
+                        on:click=move |_| b.edit("intune.dependencies".into(), |d| d.dependencies.push(new_dependency()))>"+ Dependency"</button>
+                </div>
+                <datalist id=list_id>
+                    {move || suggestions.get().into_iter().map(|s| view! { <option value=s></option> }).collect_view()}
+                </datalist>
+            </Show>
         </div>
     }
 }
@@ -294,15 +302,8 @@ pub fn package_section() -> impl IntoView {
                     |p| tag(&p.intune.restart.unwrap_or_default()),
                     |p, v| p.intune.restart = untag::<IntuneRestart>(&v).filter(|r| *r != IntuneRestart::BasedOnReturnCode))}
             </div>
-            <h4 class="delivery-sub">"Minimum requirements"</h4>
-            <p class="note gap-below">"Empty: not required."</p>
-            <div class="grid">
-                {number_opt("Free disk space (MB)", "intune.min_free_disk_mb", |p| p.intune.min_free_disk_mb, |p, v| p.intune.min_free_disk_mb = v)}
-                {number_opt("Physical memory (MB)", "intune.min_memory_mb", |p| p.intune.min_memory_mb, |p, v| p.intune.min_memory_mb = v)}
-                {number_opt("Logical processors", "intune.min_processors", |p| p.intune.min_processors, |p, v| p.intune.min_processors = v)}
-                {number_opt("CPU speed (MHz)", "intune.min_cpu_mhz", |p| p.intune.min_cpu_mhz, |p, v| p.intune.min_cpu_mhz = v)}
-            </div>
-            {lists(b, package_names(None, own), "delivery-packages")}
+            <p class="note">"Minimum requirements and dependencies are under Requirements and dependencies."</p>
+            {lists(b, package_names(None, own), "delivery-packages", false)}
             <h4 class="delivery-sub">"Detection"</h4>
             <div class="toggles">
                 {toggle("Use Intune's own detection rules when possible", "intune.native_detection", NATIVE_HINT,
@@ -341,12 +342,8 @@ pub const CM_RESTART: &[(&str, &str)] = &[
 /// Configuration Manager delivery for the open package, on the Publish step: what
 /// Publish-SCCM.ps1 gives the deployment type.
 pub fn configmgr_section() -> impl IntoView {
-    use adtwrap_types::{CmDependency, CmRestart, CmSupersedence, CmVisibility};
+    use adtwrap_types::{CmRestart, CmSupersedence, CmVisibility};
     let c = ctx();
-    let deps = move || {
-        c.project
-            .with(|p| p.as_ref().map_or(0, |p| p.configmgr.dependencies.len()))
-    };
     let sups = move || {
         c.project
             .with(|p| p.as_ref().map_or(0, |p| p.configmgr.supersedes.len()))
@@ -361,60 +358,42 @@ pub fn configmgr_section() -> impl IntoView {
         });
         (!list.is_empty()).then(|| crate::steps::diag_list(list))
     };
-    // One row of either list: the application's name, a switch, Remove.
-    let row = move |list: &'static str, i: usize| {
-        let deps = list == "dependencies";
-        let key = format!("configmgr.{list}[{i}]");
+    // One superseded application: its name, a switch, Remove.
+    let row = move |i: usize| {
+        let key = format!("configmgr.supersedes[{i}]");
         let (k1, k2, k3) = (key.clone(), key.clone(), key.clone());
         let name = move || {
             c.project.with(|p| {
                 p.as_ref()
-                    .and_then(|p| {
-                        let cm = &p.configmgr;
-                        if deps {
-                            cm.dependencies.get(i).map(|d| d.application.clone())
-                        } else {
-                            cm.supersedes.get(i).map(|s| s.application.clone())
-                        }
-                    })
+                    .and_then(|p| p.configmgr.supersedes.get(i).map(|s| s.application.clone()))
                     .unwrap_or_default()
             })
         };
         let flag = move || {
             c.project.with(|p| {
-                p.as_ref().is_some_and(|p| {
-                    let cm = &p.configmgr;
-                    if deps {
-                        cm.dependencies.get(i).is_some_and(|d| d.auto_install)
-                    } else {
-                        cm.supersedes.get(i).is_some_and(|s| s.uninstall)
-                    }
-                })
+                p.as_ref()
+                    .is_some_and(|p| p.configmgr.supersedes.get(i).is_some_and(|s| s.uninstall))
             })
         };
-        let title = if deps { "Dependency" } else { "Supersedes" };
         view! {
             <div class="delivery-item" data-key=key>
                 <div class="item-head">
-                    <b>{format!("{title} {}", i + 1)}</b><span class="spacer"></span>
+                    <b>{format!("Supersedes {}", i + 1)}</b><span class="spacer"></span>
                     <button class="btn small" type="button" prop:disabled=move || c.read_only()
                         on:click=move |_| c.edit_at(k1.clone(), move |p| {
                             let cm = &mut p.configmgr;
-                            if deps { if i < cm.dependencies.len() { cm.dependencies.remove(i); } }
-                            else if i < cm.supersedes.len() { cm.supersedes.remove(i); }
+                            if i < cm.supersedes.len() { cm.supersedes.remove(i); }
                         })>"Remove"</button>
                 </div>
                 <div class="grid">
                     <div class="field wide">
                         <label>"Application name in Configuration Manager"</label>
-                        <input type="text" aria-label=format!("{title} {} application", i + 1)
+                        <input type="text" aria-label=format!("Supersedes {} application", i + 1)
                             prop:value=name prop:readOnly=move || c.read_only()
                             on:input=move |ev| {
                                 let v = event_target_value(&ev);
                                 c.edit_at(k2.clone(), move |p| {
-                                    let cm = &mut p.configmgr;
-                                    if deps { if let Some(d) = cm.dependencies.get_mut(i) { d.application = v; } }
-                                    else if let Some(s) = cm.supersedes.get_mut(i) { s.application = v; }
+                                    if let Some(s) = p.configmgr.supersedes.get_mut(i) { s.application = v; }
                                 })
                             } />
                     </div>
@@ -423,16 +402,10 @@ pub fn configmgr_section() -> impl IntoView {
                             on:change=move |ev| {
                                 let v = event_target_checked(&ev);
                                 c.edit_at(k3.clone(), move |p| {
-                                    let cm = &mut p.configmgr;
-                                    if deps { if let Some(d) = cm.dependencies.get_mut(i) { d.auto_install = v; } }
-                                    else if let Some(s) = cm.supersedes.get_mut(i) { s.uninstall = v; }
+                                    if let Some(s) = p.configmgr.supersedes.get_mut(i) { s.uninstall = v; }
                                 })
                             } />
-                        {if deps {
-                            view! { <span>"Install it automatically"<small>"Off: the app waits until it is there."</small></span> }.into_any()
-                        } else {
-                            view! { <span>"Uninstall it first"<small>"Off: this app upgrades it."</small></span> }.into_any()
-                        }}
+                        <span>"Uninstall it first"<small>"Off: this app upgrades it."</small></span>
                     </label>
                 </div>
             </div>
@@ -460,27 +433,187 @@ pub fn configmgr_section() -> impl IntoView {
                     |p| p.configmgr.user_interaction,
                     |p, v| p.configmgr.user_interaction = v)}
             </div>
-            <h4 class="delivery-sub">"Minimum requirements"</h4>
-            <p class="note gap-below">"Empty: not required. Rules on the global conditions Disk space (system drive), Total physical memory and Number of processors."</p>
-            <div class="grid">
-                {number_opt("Free disk space (MB)", "configmgr.min_free_disk_mb", |p| p.configmgr.min_free_disk_mb, |p, v| p.configmgr.min_free_disk_mb = v)}
-                {number_opt("Physical memory (MB)", "configmgr.min_memory_mb", |p| p.configmgr.min_memory_mb, |p, v| p.configmgr.min_memory_mb = v)}
-                {number_opt("Processors", "configmgr.min_processors", |p| p.configmgr.min_processors, |p, v| p.configmgr.min_processors = v)}
-            </div>
-            <h4 class="delivery-sub">"Dependencies"</h4>
-            <p class="note gap-below">"Applications that must be in the site already; the script stops before copying anything when one is not."</p>
-            <For each=move || 0..deps() key=|i| *i children=move |i| row("dependencies", i) />
-            <div class="row-actions">
-                <button class="btn small" type="button" prop:disabled=move || c.read_only()
-                    on:click=move |_| c.edit_at("configmgr.dependencies", |p| p.configmgr.dependencies.push(CmDependency { application: String::new(), auto_install: true }))>"+ Dependency"</button>
-            </div>
+            <p class="note">"Minimum requirements and dependencies are under Requirements and dependencies."</p>
             <h4 class="delivery-sub">"Supersedence"</h4>
             <p class="note gap-below">"Every deployment type of the application named is superseded."</p>
-            <For each=move || 0..sups() key=|i| *i children=move |i| row("supersedes", i) />
+            <For each=move || 0..sups() key=|i| *i children=row />
             <div class="row-actions">
                 <button class="btn small" type="button" prop:disabled=move || c.read_only()
                     on:click=move |_| c.edit_at("configmgr.supersedes", |p| p.configmgr.supersedes.push(CmSupersedence::default()))>"+ Superseded application"</button>
             </div>
+        </section>
+    }
+}
+
+/// What `[intune]` and `[configmgr]` still hold from an earlier adtwrap, one line per tool.
+fn kept_per_tool(p: &adtwrap_types::Project) -> Vec<String> {
+    let value = |what: &str, v: Option<u32>, unit: &str| v.map(|v| format!("{what} {v}{unit}"));
+    let deps = |n: usize| match n {
+        0 => None,
+        1 => Some("1 dependency".to_string()),
+        n => Some(format!("{n} dependencies")),
+    };
+    let i = &p.intune;
+    let c = &p.configmgr;
+    let intune: Vec<String> = [
+        value("free disk space", i.min_free_disk_mb, " MB"),
+        value("physical memory", i.min_memory_mb, " MB"),
+        value("processors", i.min_processors, ""),
+        value("CPU speed", i.min_cpu_mhz, " MHz"),
+        deps(i.dependencies.len()),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let cm: Vec<String> = [
+        value("free disk space", c.min_free_disk_mb, " MB"),
+        value("physical memory", c.min_memory_mb, " MB"),
+        value("processors", c.min_processors, ""),
+        deps(c.dependencies.len()),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let mut out = Vec::new();
+    if !intune.is_empty() {
+        out.push(format!("Intune: {}", intune.join(", ")));
+    }
+    if !cm.is_empty() {
+        out.push(format!("Configuration Manager: {}", cm.join(", ")));
+    }
+    out
+}
+
+/// The requirements and dependencies every deployment tool gets, on the Publish step.
+pub fn shared_section() -> impl IntoView {
+    use adtwrap_types::Dependency;
+    let c = ctx();
+    let deps = move || {
+        c.project
+            .with(|p| p.as_ref().map_or(0, |p| p.dependencies.len()))
+    };
+    let kept = Memo::new(move |_| {
+        c.project
+            .with(|p| p.as_ref().map(kept_per_tool).unwrap_or_default())
+    });
+    let own = c.project.with_untracked(|p| {
+        p.as_ref()
+            .map(|p| format!("{}\\{}", p.app.vendor, p.app.name))
+    });
+    let suggestions = package_names(None, own);
+    let problems = move || {
+        let list: Vec<_> = c.preview.with(|p| {
+            p.iter()
+                .flat_map(|p| p.diagnostics.iter())
+                .filter(|d| {
+                    d.location.starts_with("requirements") || d.location.starts_with("dependencies")
+                })
+                .cloned()
+                .collect()
+        });
+        (!list.is_empty()).then(|| crate::steps::diag_list(list))
+    };
+    let dep = move |i: usize, f: fn(&Dependency) -> Option<String>| {
+        c.project.with(|p| {
+            p.as_ref()
+                .and_then(|p| p.dependencies.get(i))
+                .and_then(f)
+                .unwrap_or_default()
+        })
+    };
+    // One text field of a dependency; empty is not given.
+    let field = move |i: usize,
+                      label: &'static str,
+                      name: &'static str,
+                      placeholder: &'static str,
+                      list: Option<&'static str>,
+                      get: fn(&Dependency) -> Option<String>,
+                      set: fn(&mut Dependency, Option<String>)| {
+        let key = format!("dependencies[{i}].{name}");
+        let k = key.clone();
+        view! {
+            <div class="field" data-key=key>
+                <label>{label}</label>
+                <input type="text" class="mono" aria-label=format!("Dependency {} {}", i + 1, label)
+                    list=list placeholder=placeholder
+                    prop:value=move || dep(i, get)
+                    prop:readOnly=move || c.read_only()
+                    on:input=move |ev| {
+                        let v = event_target_value(&ev);
+                        let v = (!v.is_empty()).then_some(v);
+                        c.edit_at(k.clone(), move |p| if let Some(d) = p.dependencies.get_mut(i) { set(d, v) });
+                    } />
+            </div>
+        }
+    };
+    let row = move |i: usize| {
+        let at = format!("dependencies[{i}]");
+        let (k1, k2) = (at.clone(), format!("{at}.auto_install"));
+        view! {
+            <div class="delivery-item" data-key=at>
+                <div class="item-head">
+                    <b>{format!("Dependency {}", i + 1)}</b><span class="spacer"></span>
+                    <button class="btn small" type="button" prop:disabled=move || c.read_only()
+                        on:click=move |_| c.edit_at(k1.clone(), move |p| if i < p.dependencies.len() { p.dependencies.remove(i); })>"Remove"</button>
+                </div>
+                <div class="grid">
+                    {field(i, "Package", "package", "Vendor\\App or Vendor\\App\\Version", Some("shared-packages"),
+                        |d| d.package.clone(), |d, v| d.package = v)}
+                    {field(i, "Intune app id", "intune_app_id", "Optional", None,
+                        |d| d.intune_app_id.clone(), |d, v| d.intune_app_id = v)}
+                    {field(i, "Configuration Manager application", "configmgr_application", "Optional", None,
+                        |d| d.configmgr_application.clone(), |d, v| d.configmgr_application = v)}
+                    <label class="toggle">
+                        <input type="checkbox"
+                            prop:checked=move || c.project.with(|p| p.as_ref().and_then(|p| p.dependencies.get(i)).is_some_and(|d| d.auto_install))
+                            prop:disabled=move || c.read_only()
+                            on:change=move |ev| {
+                                let v = event_target_checked(&ev);
+                                c.edit_at(k2.clone(), move |p| if let Some(d) = p.dependencies.get_mut(i) { d.auto_install = v });
+                            } />
+                        <span>"Install it automatically"<small>"Off: the app waits until it is there."</small></span>
+                    </label>
+                </div>
+            </div>
+        }
+    };
+    view! {
+        <section class="group" data-feature="requirements">
+            <h3>"Requirements and dependencies"</h3>
+            <p class="note gap-below">"For every deployment tool."</p>
+            {problems}
+            <Show when=move || kept.with(|k| !k.is_empty())>
+                <div class="delivery-item" data-key="requirements">
+                    <p class="warn-text">"Still kept per tool by an earlier adtwrap:"</p>
+                    <ul>
+                        {move || kept.get().into_iter().map(|l| view! { <li>{l}</li> }).collect_view()}
+                    </ul>
+                    <p class="note">"Moved here, every tool gets them; where Intune and Configuration Manager differ, the stricter requirement is kept."</p>
+                    <div class="row-actions">
+                        <button class="btn small" type="button" prop:disabled=move || c.read_only()
+                            on:click=move |_| c.edit(|p| p.move_tool_requirements())>"Move them here"</button>
+                    </div>
+                </div>
+            </Show>
+            <h4 class="delivery-sub">"Minimum requirements"</h4>
+            <p class="note gap-below">"Empty: not required."</p>
+            <div class="grid">
+                {number_opt("Free disk space (MB)", "requirements.min_free_disk_mb", |p| p.requirements.min_free_disk_mb, |p, v| p.requirements.min_free_disk_mb = v)}
+                {number_opt("Physical memory (MB)", "requirements.min_memory_mb", |p| p.requirements.min_memory_mb, |p, v| p.requirements.min_memory_mb = v)}
+                {number_opt("Processors", "requirements.min_processors", |p| p.requirements.min_processors, |p, v| p.requirements.min_processors = v)}
+                {number_opt("CPU speed (MHz)", "requirements.min_cpu_mhz", |p| p.requirements.min_cpu_mhz, |p, v| p.requirements.min_cpu_mhz = v)}
+            </div>
+            <p class="note">"CPU speed is for Intune only; Configuration Manager has no rule for it."</p>
+            <h4 class="delivery-sub">"Dependencies"</h4>
+            <p class="note gap-below">"Apps that must be on the device first. Intune finds a package as its newest version published from adtwrap; Configuration Manager as the application the package's Publish-SCCM.ps1 creates. Publish it first. An Intune app id or a Configuration Manager application is used in that tool instead."</p>
+            <For each=move || 0..deps() key=|i| *i children=row />
+            <div class="row-actions">
+                <button class="btn small" type="button" prop:disabled=move || c.read_only()
+                    on:click=move |_| c.edit_at("dependencies", |p| p.dependencies.push(Dependency { package: Some(String::new()), auto_install: true, ..Default::default() }))>"+ Dependency"</button>
+            </div>
+            <datalist id="shared-packages">
+                {move || suggestions.get().into_iter().map(|s| view! { <option value=s></option> }).collect_view()}
+            </datalist>
         </section>
     }
 }

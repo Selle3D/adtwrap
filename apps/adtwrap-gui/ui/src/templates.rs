@@ -790,6 +790,7 @@ fn delivery(tp: Tp) -> impl IntoView {
         b,
         crate::delivery::package_names(tp.company_name(), None),
         "delivery-template-packages",
+        true,
     )
 }
 

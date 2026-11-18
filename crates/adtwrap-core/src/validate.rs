@@ -161,6 +161,7 @@ pub fn validate(
     validate_shortcuts(project, &mut out);
     validate_allusers(project, &mut out);
     validate_configmgr(project, &mut out);
+    validate_requirements(project, &mut out);
     out
 }
 
@@ -460,6 +461,62 @@ fn validate_return_codes(project: &Project, out: &mut Vec<Diagnostic>) {
                 ));
             }
         }
+    }
+}
+
+/// The shared requirements and dependencies.
+fn validate_requirements(project: &Project, out: &mut Vec<Diagnostic>) {
+    if project.requirements.min_processors == Some(0) {
+        out.push(Diagnostic::warning(
+            "requirements.min_processors",
+            "0 asks for nothing; leave it empty",
+        ));
+    }
+    for (i, d) in project.dependencies.iter().enumerate() {
+        let at = format!("dependencies[{i}]");
+        match (d.package(), d.intune_app_id(), d.configmgr_application()) {
+            (None, None, None) => out.push(Diagnostic::error(
+                &at,
+                "names no package, Intune app or Configuration Manager application",
+            )),
+            (None, Some(_), None) => out.push(Diagnostic::warning(
+                &at,
+                "names only an Intune app, so Configuration Manager does not get it",
+            )),
+            (None, None, Some(_)) => out.push(Diagnostic::warning(
+                &at,
+                "names only a Configuration Manager application, so Intune does not get it",
+            )),
+            (Some(p), _, _)
+                if !(2..=3).contains(
+                    &p.split(['\\', '/'])
+                        .filter(|s| !s.trim().is_empty())
+                        .count(),
+                ) =>
+            {
+                out.push(Diagnostic::error(
+                    format!("{at}.package"),
+                    format!("`{p}` is not Vendor\\App or Vendor\\App\\Version"),
+                ))
+            }
+            _ => {}
+        }
+        // Intune's app ids are bare GUIDs; one in braces is taken too.
+        if let Some(id) = d.intune_app_id()
+            && !is_guid(&id)
+            && !is_guid(&format!("{{{id}}}"))
+        {
+            out.push(Diagnostic::error(
+                format!("{at}.intune_app_id"),
+                format!("`{id}` is not an Intune app id"),
+            ));
+        }
+    }
+    if project.has_tool_requirements() {
+        out.push(Diagnostic::warning(
+            "requirements",
+            "requirements or dependencies are still kept under Intune or Configuration Manager; move them to the shared ones so both tools get them",
+        ));
     }
 }
 
@@ -1513,6 +1570,56 @@ mod tests {
                 ),
         );
         assert_eq!(at(&p), ["install[2].params.ArgumentList"]);
+    }
+
+    #[test]
+    fn shared_dependencies_name_something_both_tools_can_use() {
+        let at = |p: &Project| {
+            let mut v: Vec<String> = run(p, &["7z.msi"])
+                .into_iter()
+                .filter(|d| {
+                    d.location.starts_with("requirements") || d.location.starts_with("dependencies")
+                })
+                .map(|d| d.location)
+                .collect();
+            v.sort();
+            v
+        };
+        let mut p = project();
+        assert!(at(&p).is_empty());
+        let dep =
+            |pkg: Option<&str>, id: Option<&str>, cm: Option<&str>| adtwrap_types::Dependency {
+                package: pkg.map(Into::into),
+                intune_app_id: id.map(Into::into),
+                configmgr_application: cm.map(Into::into),
+                auto_install: true,
+            };
+        p.dependencies = vec![
+            dep(Some(r"Microsoft\Runtime"), None, None),
+            dep(None, None, None),
+            dep(None, Some("not-a-guid"), None),
+            dep(Some("Runtime"), None, None),
+            dep(
+                Some(r"Contoso\Agent\2.1"),
+                Some("11111111-2222-3333-4444-555555555555"),
+                Some("Contoso Agent"),
+            ),
+        ];
+        p.requirements.min_processors = Some(0);
+        assert_eq!(
+            at(&p),
+            [
+                "dependencies[1]",
+                "dependencies[2]",
+                "dependencies[2].intune_app_id",
+                "dependencies[3].package",
+                "requirements.min_processors",
+            ]
+        );
+        p.dependencies.clear();
+        p.requirements = Default::default();
+        p.intune.min_memory_mb = Some(1024);
+        assert_eq!(at(&p), ["requirements"]);
     }
 
     #[test]

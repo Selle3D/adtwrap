@@ -240,6 +240,16 @@ pub fn build(
             &crate::publish::sccm_script(settings, company, project, env),
         )?;
         log("wrote SCCM\\Publish-SCCM.ps1");
+        for d in &project.dependencies {
+            if d.configmgr_application().is_none()
+                && let Some(pkg) = d.package()
+                && crate::publish::configmgr_application(settings, company, &pkg).is_none()
+            {
+                log(&format!(
+                    "warning: no package {pkg} was found in the company, so Configuration Manager does not get it as a dependency; name its application under Requirements and dependencies"
+                ));
+            }
+        }
     }
     // 7a2. The Workspace ONE detection script, which answers with its exit code.
     let ws1_dir = package.release_workspaceone();

@@ -46,6 +46,12 @@ pub struct Project {
     pub repair: Vec<Action>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub detection: Vec<DetectionRule>,
+    /// What a device must have, for every deployment tool.
+    #[serde(default, skip_serializing_if = "Requirements::is_empty")]
+    pub requirements: Requirements,
+    /// Apps that must be on the device first, for every deployment tool.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dependencies: Vec<Dependency>,
     /// Installers for one architecture or language each, in the same package. A step names
     /// the variant it belongs to; a variant's detection rules count only where it applies.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -82,6 +88,8 @@ impl Project {
             repair: Vec::new(),
             detection: Vec::new(),
             variants: Vec::new(),
+            requirements: Requirements::default(),
+            dependencies: Vec::new(),
             upgrade: Vec::new(),
             per_user: PerUser::default(),
             test: TestConfig::default(),
@@ -785,6 +793,170 @@ pub struct IntuneDelivery {
 impl IntuneDelivery {
     pub fn is_empty(&self) -> bool {
         *self == Self::default()
+    }
+}
+
+/// What a device must have before the app is offered to it. Intune and Configuration
+/// Manager both get these; Configuration Manager has no rule for the CPU speed.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Requirements {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min_free_disk_mb: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min_memory_mb: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min_processors: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min_cpu_mhz: Option<u32>,
+}
+
+impl Requirements {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// An app that must be on the device first. `package` names another package of the
+/// company, `Vendor\App` (its newest version) or `Vendor\App\Version`, which both tools
+/// can find; `intune_app_id` and `configmgr_application` name it in one tool directly and
+/// win over the package there.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Dependency {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub package: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub intune_app_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub configmgr_application: Option<String>,
+    /// Installed first when it is missing; off, the app only waits until it is there.
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    pub auto_install: bool,
+}
+
+fn given(s: &Option<String>) -> Option<String> {
+    s.as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+impl Dependency {
+    pub fn package(&self) -> Option<String> {
+        given(&self.package)
+    }
+    pub fn intune_app_id(&self) -> Option<String> {
+        given(&self.intune_app_id)
+    }
+    pub fn configmgr_application(&self) -> Option<String> {
+        given(&self.configmgr_application)
+    }
+}
+
+impl Project {
+    /// Intune's delivery with the shared requirements and dependencies in it. A shared
+    /// requirement wins over one set under `[intune]` by an earlier adtwrap.
+    pub fn intune_delivery(&self) -> IntuneDelivery {
+        let mut d = self.intune.clone();
+        let r = &self.requirements;
+        d.min_free_disk_mb = r.min_free_disk_mb.or(d.min_free_disk_mb);
+        d.min_memory_mb = r.min_memory_mb.or(d.min_memory_mb);
+        d.min_processors = r.min_processors.or(d.min_processors);
+        d.min_cpu_mhz = r.min_cpu_mhz.or(d.min_cpu_mhz);
+        d.dependencies.extend(
+            self.dependencies
+                .iter()
+                .filter(|x| x.intune_app_id().is_some() || x.package().is_some())
+                .map(|x| IntuneDependency {
+                    package: x.intune_app_id().is_none().then(|| x.package()).flatten(),
+                    app_id: x.intune_app_id(),
+                    auto_install: x.auto_install,
+                }),
+        );
+        d
+    }
+
+    /// Configuration Manager's delivery with the shared requirements in it, and the shared
+    /// dependencies that name an application there. `resolve` turns a package into its
+    /// application name, when it can.
+    pub fn configmgr_delivery(
+        &self,
+        resolve: &dyn Fn(&str) -> Option<String>,
+    ) -> ConfigMgrDelivery {
+        let mut d = self.configmgr.clone();
+        let r = &self.requirements;
+        d.min_free_disk_mb = r.min_free_disk_mb.or(d.min_free_disk_mb);
+        d.min_memory_mb = r.min_memory_mb.or(d.min_memory_mb);
+        d.min_processors = r.min_processors.or(d.min_processors);
+        d.dependencies
+            .extend(self.dependencies.iter().filter_map(|x| {
+                let application = x
+                    .configmgr_application()
+                    .or_else(|| x.package().and_then(|p| resolve(&p)))?;
+                Some(CmDependency {
+                    application,
+                    auto_install: x.auto_install,
+                })
+            }));
+        d
+    }
+
+    /// Whether `[intune]` or `[configmgr]` still hold requirements or dependencies an
+    /// earlier adtwrap kept there.
+    pub fn has_tool_requirements(&self) -> bool {
+        let i = &self.intune;
+        let c = &self.configmgr;
+        i.min_free_disk_mb.is_some()
+            || i.min_memory_mb.is_some()
+            || i.min_processors.is_some()
+            || i.min_cpu_mhz.is_some()
+            || !i.dependencies.is_empty()
+            || c.min_free_disk_mb.is_some()
+            || c.min_memory_mb.is_some()
+            || c.min_processors.is_some()
+            || !c.dependencies.is_empty()
+    }
+
+    /// Moves what `[intune]` and `[configmgr]` hold into the shared requirements and
+    /// dependencies. Where the two differ, the stricter requirement is kept.
+    pub fn move_tool_requirements(&mut self) {
+        let max =
+            |a: Option<u32>, b: Option<u32>, c: Option<u32>| [a, b, c].into_iter().flatten().max();
+        let (i, c) = (&mut self.intune, &mut self.configmgr);
+        let r = &mut self.requirements;
+        r.min_free_disk_mb = max(
+            r.min_free_disk_mb,
+            i.min_free_disk_mb.take(),
+            c.min_free_disk_mb.take(),
+        );
+        r.min_memory_mb = max(
+            r.min_memory_mb,
+            i.min_memory_mb.take(),
+            c.min_memory_mb.take(),
+        );
+        r.min_processors = max(
+            r.min_processors,
+            i.min_processors.take(),
+            c.min_processors.take(),
+        );
+        r.min_cpu_mhz = max(r.min_cpu_mhz, i.min_cpu_mhz.take(), None);
+        for d in i.dependencies.drain(..) {
+            self.dependencies.push(Dependency {
+                package: given(&d.package),
+                intune_app_id: given(&d.app_id),
+                configmgr_application: None,
+                auto_install: d.auto_install,
+            });
+        }
+        for d in c.dependencies.drain(..) {
+            self.dependencies.push(Dependency {
+                package: None,
+                intune_app_id: None,
+                configmgr_application: Some(d.application),
+                auto_install: d.auto_install,
+            });
+        }
     }
 }
 
@@ -1635,6 +1807,58 @@ impl DetectionRule {
             Self::File { .. } => "file",
             Self::Script { .. } => "script",
         }
+    }
+}
+
+#[cfg(test)]
+mod requirement_tests {
+    use super::*;
+
+    #[test]
+    fn shared_requirements_win_and_older_ones_still_count() {
+        let mut p = Project::new(App::new("V", "A", "1.0"));
+        p.intune.min_memory_mb = Some(2048);
+        p.configmgr.min_free_disk_mb = Some(500);
+        p.intune.dependencies.push(IntuneDependency {
+            package: Some("V\\Old".into()),
+            app_id: None,
+            auto_install: true,
+        });
+        p.requirements.min_memory_mb = Some(4096);
+        p.dependencies.push(Dependency {
+            package: Some("V\\Runtime".into()),
+            configmgr_application: Some("Runtime 2".into()),
+            ..Default::default()
+        });
+        p.dependencies.push(Dependency {
+            intune_app_id: Some("00000000-0000-0000-0000-000000000001".into()),
+            package: Some("V\\Tool".into()),
+            auto_install: false,
+            ..Default::default()
+        });
+        let i = p.intune_delivery();
+        assert_eq!(i.min_memory_mb, Some(4096));
+        assert_eq!(i.dependencies.len(), 3);
+        assert_eq!(i.dependencies[1].package.as_deref(), Some("V\\Runtime"));
+        // An Intune app id wins over the package there.
+        assert!(i.dependencies[2].package.is_none() && !i.dependencies[2].auto_install);
+        let c = p.configmgr_delivery(&|pkg| (pkg == "V\\Tool").then(|| "V Tool 3".to_string()));
+        assert_eq!(c.min_free_disk_mb, Some(500));
+        assert_eq!(c.min_memory_mb, Some(4096));
+        let names: Vec<&str> = c
+            .dependencies
+            .iter()
+            .map(|d| d.application.as_str())
+            .collect();
+        assert_eq!(names, ["Runtime 2", "V Tool 3"]);
+
+        // Moving keeps the stricter value and every dependency.
+        p.move_tool_requirements();
+        assert!(!p.has_tool_requirements());
+        assert_eq!(p.requirements.min_memory_mb, Some(4096));
+        assert_eq!(p.requirements.min_free_disk_mb, Some(500));
+        assert_eq!(p.dependencies.len(), 3);
+        assert_eq!(p.dependencies[2].package.as_deref(), Some("V\\Old"));
     }
 }
 

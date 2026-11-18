@@ -181,7 +181,10 @@ impl Step {
             Step::Upgrade => head == "upgrade",
             Step::Behaviour => head == "behaviour",
             Step::PerUser => head == "per_user",
-            Step::Publish => head == "intune",
+            Step::Publish => matches!(
+                head,
+                "intune" | "configmgr" | "requirements" | "dependencies"
+            ),
             Step::Build | Step::Test | Step::Documentation => false,
         }
     }
@@ -2444,6 +2447,9 @@ mod tests {
             Step::Detection
         );
         assert_eq!(Step::owning("install[3].variant"), Step::Actions);
+        assert_eq!(Step::owning("requirements"), Step::Publish);
+        assert_eq!(Step::owning("dependencies[1].package"), Step::Publish);
+        assert_eq!(Step::owning("configmgr.supersedes[0]"), Step::Publish);
     }
 
     fn span(key: &str, start: usize, end: usize) -> FieldSpan {

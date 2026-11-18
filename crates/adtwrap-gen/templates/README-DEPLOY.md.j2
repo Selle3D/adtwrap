@@ -80,11 +80,15 @@ Microsoft Graph and supersedes the previous version published from adtwrap. To a
 1. Upload `Release\Intune\{{ intunewin }}` as a Windows app (Win32).
 2. Install and uninstall commands: the command lines above. Install behaviour: {% if install_as == "user" %}User{% else %}System{% endif %}.
 3. Detection rules: custom script `Release\Detection\{{ detect_script }}`.
+{% for line in intune_lines %}
+{{ loop.index + 3 }}. {{ line }}
+{% endfor %}
+{% set n = 4 + intune_lines | length %}
 {% if portal.information_url %}
-4. Information URL: {{ portal.information_url }}
+{{ n }}. Information URL: {{ portal.information_url }}
 {% endif %}
 {% if portal.categories %}
-{{ 5 if portal.information_url else 4 }}. Categories: {{ portal.categories | join(", ") }}
+{{ n + 1 if portal.information_url else n }}. Categories: {{ portal.categories | join(", ") }}
 {% endif %}
 {% endif %}
 
