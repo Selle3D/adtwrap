@@ -200,14 +200,26 @@ function Start-AsUser([string]$Exe, [string]$Arguments, [string]$WorkingDirector
     return $name
 }
 
+# How long a deployment step may take before it is stopped: an uninstaller waiting for an
+# app that is still open, or a dialog nobody answers, would otherwise hold the run for ever.
+$stepMinutes = 30
+# The exit code a step that was stopped gets.
+$timedOut = -2
+
 # Runs a program as the signed-in user and waits for that program alone; its exit code.
 function Invoke-AsUser([string]$Exe, [string]$Arguments, [string]$WorkingDirectory, [switch]$Highest) {
     $name = Start-AsUser $Exe $Arguments $WorkingDirectory -Highest:$Highest
     try {
+        $clock = [Diagnostics.Stopwatch]::StartNew()
         # 267011: not run yet; 267009: running. Anything else is how the program ended.
         do {
             Start-Sleep -Milliseconds 500
             $result = (Get-ScheduledTaskInfo -TaskName $name).LastTaskResult
+            if ($result -eq 267009 -and $clock.Elapsed.TotalMinutes -ge $stepMinutes) {
+                # Said by the caller: output here would join the exit code.
+                Stop-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue
+                return $timedOut
+            }
         } while ($result -in @(267009, 267011))
         return [long]$result
     } finally {
@@ -411,14 +423,23 @@ foreach ($step in $list) {
         if ($asUser) {
             Write-Output 'adtwrap: as the signed-in user, without administrator rights'
             $code = Invoke-AsUser $launcher "-DeploymentType $($step.kind) -DeployMode $($step.mode)" $dir
+            if ($code -eq $timedOut) {
+                Write-Output "adtwrap: stopped after $stepMinutes minutes: it was still running, waiting for something (an open app, a dialog)"
+            }
         } else {
             $p = Start-Process -FilePath $launcher `
                 -ArgumentList @('-DeploymentType', $step.kind, '-DeployMode', $step.mode) `
                 -WorkingDirectory $dir -PassThru
             if ($p) {
                 $null = $p.Handle
-                $p.WaitForExit()
-                $code = [long]$p.ExitCode
+                if ($p.WaitForExit($stepMinutes * 60 * 1000)) {
+                    $code = [long]$p.ExitCode
+                } else {
+                    # The toolkit and what it started: an uninstaller waiting on an open app.
+                    & taskkill.exe /PID $p.Id /T /F | Out-Null
+                    Write-Output "adtwrap: stopped after $stepMinutes minutes: it was still running, waiting for something (an open app, a dialog)"
+                    $code = $timedOut
+                }
             }
         }
         $seconds = [math]::Round($clock.Elapsed.TotalSeconds, 1)

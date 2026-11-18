@@ -92,6 +92,9 @@ enum Command {
         installer: PathBuf,
         #[arg(default_value = ".")]
         project: PathBuf,
+        /// Add it as a variant of its own: another architecture or language of the app.
+        #[arg(long)]
+        variant: bool,
     },
     /// Check a project; exits non-zero on errors (or warnings with --strict).
     Validate {
@@ -434,8 +437,17 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 println!("  note: {note}");
             }
         }
-        Command::Import { installer, project } => {
-            for change in adtwrap_app::import_installer(&project, &installer)? {
+        Command::Import {
+            installer,
+            project,
+            variant,
+        } => {
+            let changes = if variant {
+                adtwrap_app::import_variant(&project, &installer)?
+            } else {
+                adtwrap_app::import_installer(&project, &installer)?
+            };
+            for change in changes {
                 println!("  - {change}");
             }
         }

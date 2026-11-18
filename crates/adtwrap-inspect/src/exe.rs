@@ -38,8 +38,22 @@ pub fn read(path: &Path, size: u64, info: &mut InstallerInfo) -> std::io::Result
             .get("ProductName")
             .or_else(|| v.get("FileDescription"))
             .cloned();
+        // Without a ProductVersion, a version in the product's name ("Meshmixer 3.5") says
+        // more than the setup stub's own FileVersion.
+        let in_name = v
+            .get("ProductName")
+            .and_then(|n| n.split_whitespace().last())
+            .map(|w| w.trim_start_matches(['v', 'V']))
+            .filter(|w| {
+                w.contains('.')
+                    && w.split('.')
+                        .all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
+            })
+            .map(str::to_string);
         info.product_version = v
             .get("ProductVersion")
+            .filter(|s| !s.trim().is_empty())
+            .or(in_name.as_ref())
             .or_else(|| v.get("FileVersion"))
             .map(|s| clean_version(s));
         info.manufacturer = v.get("CompanyName").cloned();

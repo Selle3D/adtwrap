@@ -758,9 +758,16 @@ mod tests {
 
     /// A refresh token longer than one credential holds is split and joined again, and
     /// signing out removes every part. Uses throwaway credentials of this user.
+    /// The sign-in tests share the process's in-memory sign-ins and Credential Manager:
+    /// one at a time, or one's sign-out can meet the other's sign-in.
+    static CREDENTIALS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[cfg(windows)]
     #[test]
     fn long_tokens_round_trip_through_credential_manager() {
+        let _one = CREDENTIALS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut company = Company {
             name: format!("adtwrap-test-{}", std::process::id()),
             root: std::env::temp_dir(),
@@ -800,6 +807,9 @@ mod tests {
     /// written to Credential Manager, and one remembered earlier is removed.
     #[test]
     fn a_company_can_keep_the_sign_in_in_memory_only() {
+        let _one = CREDENTIALS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut company = Company {
             name: format!("adtwrap-test-mem-{}", std::process::id()),
             root: std::env::temp_dir(),

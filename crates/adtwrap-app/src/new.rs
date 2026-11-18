@@ -315,6 +315,53 @@ pub fn import_variant(project_dir: &Path, installer: &Path) -> Result<Vec<String
         p.variants.push(first);
     }
 
+    // A new version of a package with variants: the variant for this architecture whose
+    // installer is not here any more takes the new one, steps and rules.
+    let files = pd.root.join(adtwrap_core::FILES_DIR);
+    let arch = variant_arch(info.arch.as_deref());
+    let stale = p.variants.iter().position(|v| {
+        arch.is_some()
+            && v.arch == arch
+            && adtwrap_types::DeploymentKind::ALL.iter().any(|k| {
+                p.actions(*k).iter().any(|a| {
+                    a.variant
+                        .as_deref()
+                        .is_some_and(|n| n.trim().eq_ignore_ascii_case(v.name.trim()))
+                        && a.params
+                            .get("FilePath")
+                            .and_then(|f| f.as_str())
+                            .is_some_and(|f| !files.join(f).is_file())
+                })
+            })
+    });
+    if let Some(i) = stale {
+        let name = p.variants[i].name.trim().to_string();
+        for kind in adtwrap_types::DeploymentKind::ALL {
+            p.actions_mut(kind).retain(|a| {
+                !(a.phase == Phase::Main
+                    && a.variant
+                        .as_deref()
+                        .is_some_and(|n| n.trim().eq_ignore_ascii_case(&name)))
+            });
+            for mut a in s
+                .actions(kind)
+                .iter()
+                .filter(|a| a.phase == Phase::Main)
+                .cloned()
+            {
+                a.variant = Some(name.clone());
+                p.actions_mut(kind).push(a);
+            }
+        }
+        p.variants[i].detection = s.detection;
+        changes.push(format!(
+            "the variant `{name}` now installs {} with its steps and detection rules",
+            info.file_name
+        ));
+        pd.write_fresh()?;
+        return Ok(changes);
+    }
+
     let base = info
         .arch
         .clone()
@@ -414,6 +461,30 @@ pub fn new_version(
             "detection and the steps still name the {} installer; import the new installer or update them, or the old version will count as installed",
             previous.version
         ));
+    }
+    // A package with variants has an installer per variant; only one is new here.
+    if let Ok(pd) = ProjectDir::open(&next.project()) {
+        let files = pd.files_dir();
+        for v in &pd.project.variants {
+            let missing: Vec<String> = adtwrap_types::DeploymentKind::ALL
+                .iter()
+                .flat_map(|k| pd.project.actions(*k).iter())
+                .filter(|a| {
+                    a.variant
+                        .as_deref()
+                        .is_some_and(|n| n.trim().eq_ignore_ascii_case(v.name.trim()))
+                })
+                .filter_map(|a| a.params.get("FilePath").and_then(|f| f.as_str()))
+                .filter(|f| !files.join(f).is_file())
+                .map(str::to_string)
+                .collect();
+            if let Some(f) = missing.first() {
+                changes.push(format!(
+                    "the variant {} still names {f}, which is not in this version; add its new installer with Import installer as variant, or point its steps at it",
+                    v.name.trim()
+                ));
+            }
+        }
     }
     update_index(company, &next);
     Ok((next.project(), changes))
@@ -696,5 +767,33 @@ mod variant_tests {
         );
         // The same file twice is refused.
         assert!(import_variant(&made.project_dir, &data.join("7z2409-x64.msi")).is_err());
+
+        // A new version brings no installers; the note says which variant lacks one, and
+        // the next installer for its architecture takes that variant over.
+        let (next, notes) = new_version(&company, &made.project_dir, "24.10", None).unwrap();
+        assert!(
+            notes
+                .iter()
+                .any(|n| n.contains("the variant x64 still names")),
+            "{notes:#?}"
+        );
+        let newer = tmp.path().join("7z2410-x64.msi");
+        std::fs::copy(data.join("7z2409-x64.msi"), &newer).unwrap();
+        let changes = import_variant(&next, &newer).unwrap();
+        assert!(
+            changes
+                .iter()
+                .any(|c| c.contains("the variant `x64` now installs 7z2410-x64.msi")),
+            "{changes:#?}"
+        );
+        let p = ProjectDir::open(&next).unwrap().project;
+        assert_eq!(p.variants.len(), 2);
+        assert!(p.install.iter().any(|a| a.variant.as_deref() == Some("x64")
+            && a.params.get("FilePath").and_then(|f| f.as_str()) == Some("7z2410-x64.msi")));
+        assert!(
+            !p.install.iter().any(
+                |a| a.params.get("FilePath").and_then(|f| f.as_str()) == Some("7z2409-x64.msi")
+            )
+        );
     }
 }

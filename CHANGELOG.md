@@ -137,6 +137,13 @@ All notable changes to adtwrap are listed here. The format follows
 - An uninstall that failed is not taken as what to clean up after.
 - A new version from an installer for another architecture takes that architecture.
 - Where no variant is for the computer, the toolkit log says so.
+- A Windows Sandbox step that is still running after 30 minutes (an uninstaller waiting for
+  an open app, a dialog nobody answers) is stopped with exit code -2 and says why.
+- A new version of a package with variants names the variants whose installer is missing,
+  and the next installer for that architecture takes the variant over instead of adding
+  another; `adtwrap import --variant` does the same from the command line.
+- An EXE without a ProductVersion takes the version in its product name ("Meshmixer 3.5")
+  rather than the setup stub's FileVersion.
 
 ## [0.5.0] - 2026-11-17
 
