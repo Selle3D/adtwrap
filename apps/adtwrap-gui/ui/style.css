@@ -340,12 +340,15 @@ table.list td { padding: 6px 8px; border-bottom: 1px solid var(--line); vertical
 
 @media (max-width: 1100px) {
   .editor { grid-template-columns: 180px minmax(0, 1fr); }
-  .script { grid-column: 1 / -1; max-height: 50vh; }
+  .script { grid-column: 2; max-height: 50vh; }
   .main { overflow-y: auto; } .editor { height: auto; }
+  /* The steps stay in reach while the panel and the script below it scroll. */
+  .rail { grid-row: span 2; position: sticky; top: 0; align-self: start; height: calc(100vh - 92px); }
 }
 @media (max-width: 720px) {
   .editor, .start, .split { grid-template-columns: minmax(0, 1fr); }
-  .rail { flex-direction: row; overflow-x: auto; border-right: 0; border-bottom: 1px solid var(--line); }
+  .rail { flex-direction: row; overflow-x: auto; border-right: 0; border-bottom: 1px solid var(--line); grid-row: auto; position: static; height: auto; }
+  .script { grid-column: 1 / -1; }
   .rail h4 { display: none; }
   .step { grid-template-columns: auto auto; white-space: nowrap; }
   .step .dot { display: none; }

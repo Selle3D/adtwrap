@@ -125,6 +125,13 @@ All notable changes to adtwrap are listed here. The format follows
   gets the focus back.
 - The packaging report names each step's variant and has a blank line before Test runs.
 - The command line takes the version folder as well as its `Project` folder.
+- Importing an installer into a package with variants no longer adds a package-wide detection
+  rule that no other variant's computer could match.
+- `adtwrap publish sign-in` with no tenant or app registration says so before mentioning a
+  browser.
+- On the Publish step the values for the admin center follow edits at once; a dependency on a
+  package the company does not have is pointed out on the card; the step rail stays in view
+  at 960 px; lock times are shown in a readable form.
 
 ## [0.5.0] - 2026-11-17
 

@@ -1187,6 +1187,10 @@ impl Ctx {
                         );
                     }
                     self.save.set(Save::Saved);
+                    // The admin center values on the Publish step are read from the file.
+                    if self.step.get_untracked() == Step::Publish {
+                        self.load_release(false);
+                    }
                     // A template chosen: its functions are the steps' now.
                     self.catalog_follows();
                 }

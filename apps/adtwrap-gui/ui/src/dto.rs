@@ -320,6 +320,14 @@ pub struct LockInfo {
     pub since: String,
 }
 
+impl LockInfo {
+    /// When it was taken, to the minute: `2026-11-18 20:00` from the stored RFC 3339 time.
+    pub fn since_short(&self) -> String {
+        let s = self.since.get(..16).unwrap_or(&self.since);
+        s.replace('T', " ")
+    }
+}
+
 /// The `lock-lost` event: someone took over the package this window had open.
 #[derive(Debug, Clone, Deserialize)]
 pub struct LockLost {

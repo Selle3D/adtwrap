@@ -187,7 +187,13 @@ pub fn import_installer(project_dir: &Path, installer: &Path) -> Result<Vec<Stri
             changes.push(format!("added {} steps from the installer", kind.key()));
         }
     }
-    if p.detection.is_empty() && !s.detection.is_empty() {
+    // With variants each has its own rules: a package-wide rule for one installer would
+    // have to match on every computer and fail where another variant applies.
+    if !p.variants.is_empty() {
+        changes.push(
+            "left the detection rules alone: the package has variants, each with its own; use Import installer as variant for another one".into(),
+        );
+    } else if p.detection.is_empty() && !s.detection.is_empty() {
         p.detection = s.detection;
         changes.push("added detection rules from the installer".into());
     }

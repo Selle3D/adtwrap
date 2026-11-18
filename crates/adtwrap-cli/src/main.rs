@@ -918,6 +918,8 @@ fn publish_cmd(
     // Ctrl+C ends the process; nothing else cancels here.
     let cancel = std::sync::atomic::AtomicBool::new(false);
     let sign_in = |company: &Company| -> Result<()> {
+        // No tenant or app registration: said before any browser is mentioned.
+        intune::client(company)?;
         println!(
             "Sign in to Intune for {} in the browser that opens…",
             company.name

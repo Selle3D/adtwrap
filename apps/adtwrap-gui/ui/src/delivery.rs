@@ -24,7 +24,7 @@ pub const RESTART: &[(&str, &str)] = &[
 const REQUIREMENT_HINT: &str = "The device may have the app when the script writes True.";
 const DEPENDENCY_HINT: &str =
     "A package is taken in its newest version published to Intune from adtwrap; publish it first.";
-pub const NATIVE_HINT: &str = "Sent as Intune's MSI, file and registry rules, readable in the admin center. A script rule, an HKCU rule or a file date keeps the detection script.";
+pub const NATIVE_HINT: &str = "Sent as Intune's MSI, file and registry rules, readable in the admin center. A script rule, an HKCU rule, a file date or variants with rules of their own keep the detection script.";
 
 /// A change to the delivery settings.
 pub type Edit = Box<dyn FnOnce(&mut IntuneDelivery) + Send + Sync>;
@@ -546,6 +546,32 @@ pub fn shared_section() -> impl IntoView {
             </div>
         }
     };
+    // A package named that the company's index does not hold: neither tool finds it there.
+    let missing = move |i: usize| {
+        let name = dep(i, |d| d.package.clone());
+        let parts: Vec<&str> = name
+            .split(['\\', '/'])
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .collect();
+        if !(2..=3).contains(&parts.len())
+            || (!dep(i, |d| d.intune_app_id.clone()).is_empty()
+                && !dep(i, |d| d.configmgr_application.clone()).is_empty())
+        {
+            return None;
+        }
+        c.index.with(|ix| {
+            let ix = ix.as_ref()?;
+            let found = ix.entries.iter().any(|e| {
+                e.vendor.eq_ignore_ascii_case(parts[0])
+                    && e.app.eq_ignore_ascii_case(parts[1])
+                    && parts.get(2).is_none_or(|v| e.version.eq_ignore_ascii_case(v))
+            });
+            (!found).then(|| {
+                format!("No package {name} in this company: a tool without its app id or application does not get this dependency.")
+            })
+        })
+    };
     let row = move |i: usize| {
         let at = format!("dependencies[{i}]");
         let (k1, k2) = (at.clone(), format!("{at}.auto_install"));
@@ -574,6 +600,7 @@ pub fn shared_section() -> impl IntoView {
                         <span>"Install it automatically"<small>"Off: the app waits until it is there."</small></span>
                     </label>
                 </div>
+                {move || missing(i).map(|m| view! { <p class="warn-text">{m}</p> })}
             </div>
         }
     };

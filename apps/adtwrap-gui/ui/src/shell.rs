@@ -243,7 +243,7 @@ fn ActivityList() -> impl IntoView {
             let items = move || {
                 let list = c.activity.get();
                 if list.is_empty() {
-                    return view! { <li class="empty">"Nothing yet. Builds, tests, imports and changes of Install for are listed here."</li> }.into_any();
+                    return view! { <li class="empty">"Nothing yet. Builds, tests, imports and changes to Install for (General) are listed here."</li> }.into_any();
                 }
                 list.into_iter()
                     .rev()
@@ -358,7 +358,9 @@ pub fn take_over(c: Ctx, dir: String, holder: Option<crate::dto::LockInfo>) {
     let text = match holder {
         Some(h) => format!(
             "{} has this package open on {} since {}. Their window turns read-only, and what they have not saved yet is not written. Better ask them to close it first.",
-            h.user, h.machine, h.since
+            h.user,
+            h.machine,
+            h.since_short()
         ),
         None => "Nobody holds the lock now; the package opens for editing here.".into(),
     };
@@ -378,7 +380,7 @@ fn EditorView() -> impl IntoView {
                 <div class="panel" id="step-panel" role="tabpanel"
                     aria-labelledby=move || format!("step-{}", c.step.get().key())>
                     {move || c.open.with(|o| o.as_ref().filter(|o| o.read_only).map(|o| {
-                        let who = o.held_by.as_ref().map(|h| format!("{} on {} since {}", h.user, h.machine, h.since))
+                        let who = o.held_by.as_ref().map(|h| format!("{} on {} since {}", h.user, h.machine, h.since_short()))
                             // None: opened read-only by choice, no lock to read, or its file was
                             // busy a moment ago (a share that is slow to let go of it).
                             .unwrap_or_else(|| "Opened without the lock; Take over lock opens it for editing here".into());
