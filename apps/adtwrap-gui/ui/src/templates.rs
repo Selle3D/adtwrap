@@ -260,6 +260,16 @@ const INTUNE: &[Spec] = &[
         built_in: "return codes",
     },
     Spec {
+        key: "intune.native_detection",
+        label: "Intune's own detection rules",
+        kind: Kind::Choice(ON_OFF),
+        built_in: "off",
+    },
+];
+
+/// Kept under the template's Intune settings, but every deployment tool gets them.
+const REQUIREMENTS: &[Spec] = &[
+    Spec {
         key: "intune.min_free_disk_mb",
         label: "Minimum free disk space (MB)",
         kind: Kind::Number,
@@ -282,12 +292,6 @@ const INTUNE: &[Spec] = &[
         label: "Minimum CPU speed (MHz)",
         kind: Kind::Number,
         built_in: "none",
-    },
-    Spec {
-        key: "intune.native_detection",
-        label: "Intune's own detection rules",
-        kind: Kind::Choice(ON_OFF),
-        built_in: "off",
     },
 ];
 
@@ -749,7 +753,11 @@ fn editor(tp: Tp, name: String) -> impl IntoView {
             <p class="note">"Categories are comma separated."</p></section>
         <section class="group" data-feature="intune"><h3>"Intune delivery"</h3>
             <p class="note gap-below">"Taken by a package when the template is chosen; the lists only when they have entries. Intune's own detection rules: "{crate::delivery::NATIVE_HINT}</p>
-            <div class="grid">{fields(INTUNE)}</div>
+            <div class="grid">{fields(INTUNE)}</div></section>
+        // Shared by Intune and Configuration Manager, so not hidden with Intune.
+        <section class="group" data-feature="requirements"><h3>"Requirements and dependencies"</h3>
+            <p class="note gap-below">"For every deployment tool, taken by a package when the template is chosen; requirement scripts are for Intune only."</p>
+            <div class="grid">{fields(REQUIREMENTS)}</div>
             {delivery(tp)}</section>
         <section class="group"><h3>"Toolkit config (config.psd1)"</h3>
             <p class="note gap-below">"Copied into the package's config.psd1 overrides when the template is chosen."</p>
@@ -847,6 +855,10 @@ fn steps(tp: Tp) -> impl IntoView {
     let snippets = RwSignal::new(Vec::<crate::dto::Snippet>::new());
     spawn_local(async move {
         if let Ok(s) = api::call::<Snippets>("snippets", api::None {}).await {
+            // As in a package's steps: a company snippets file that cannot be read is said.
+            for p in &s.problems {
+                c.say(p.clone());
+            }
             snippets.try_set(s.snippets);
         }
     });

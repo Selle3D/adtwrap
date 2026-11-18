@@ -63,10 +63,13 @@ html, body { height: 100%; }
 body { background: var(--bg); color: var(--fg); font: 14px/1.45 var(--font-ui); }
 * { box-sizing: border-box; }
 button, input, select, textarea { font: inherit; color: inherit; }
+/* A select outside a field (the template picker, a config section) looks like the others;
+   any class rule wins over this one. */
+:where(select) { padding: 5px 8px; border: 1px solid var(--line); border-radius: var(--r); background: var(--surface-2); }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .mono { font-family: var(--font-mono); font-size: 12.5px; }
 
-.app { display: grid; grid-template-rows: auto 1fr auto; height: 100%; }
+.app { display: grid; grid-template-rows: auto 1fr auto; grid-template-columns: minmax(0, 1fr); height: 100%; }
 
 /* title bar */
 .titlebar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding-block: 8px;
@@ -126,6 +129,7 @@ section.group > h3 { margin: 0 0 12px; font-size: 12px; text-transform: uppercas
 .field textarea { min-height: 60px; resize: vertical; }
 .field input.from { border-color: var(--from); background: var(--from-soft); }
 .from-note { font-size: 11.5px; color: var(--from); }
+.warn-text { color: var(--warn); font-size: 12px; margin: 6px 0 0; }
 .inherit { font-size: 11px; color: var(--faint); text-transform: none; letter-spacing: 0; font-weight: 400; }
 .badge { display: inline-flex; align-items: center; gap: 4px; padding: 1px 7px; border-radius: 999px; font-size: 11.5px; font-weight: 600; background: var(--surface-2); border: 1px solid var(--line); color: var(--muted); white-space: nowrap; }
 .badge.ok { color: var(--ok); } .badge.warn { color: var(--warn); } .badge.err { color: var(--danger); } .badge.from { color: var(--from); border-color: var(--from); background: var(--from-soft); }

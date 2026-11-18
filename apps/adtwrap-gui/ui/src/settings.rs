@@ -305,6 +305,9 @@ fn personal_text(c: Ctx, key: &str) -> String {
 
 // ------------------------------------------------------------------------------ App
 
+/// What the build names packages by when settings do not say.
+const DEFAULT_PATTERN: &str = "{vendor}_{name}_{version}_{arch}_{lang}_{rev}";
+
 fn app_tab() -> impl IntoView {
     let c = ctx();
     let s = move || settings(c);
@@ -316,13 +319,63 @@ fn app_tab() -> impl IntoView {
         let lang = Some(personal_text(c, "lang"))
             .filter(|l| !l.trim().is_empty())
             .unwrap_or_else(|| "EN".into());
-        s().package_pattern
-            .replace("{vendor}", "Igor_Pavlov")
+        let raw = s()
+            .package_pattern
+            .replace("{vendor}", "Igor Pavlov")
             .replace("{name}", "7-Zip")
             .replace("{version}", "24.09")
             .replace("{arch}", "x64")
             .replace("{lang}", &lang)
-            .replace("{rev}", "01")
+            .replace("{rev}", "01");
+        // As the build names the package: anything but letters, digits and . - _ + becomes
+        // one underscore, and underscores at the ends go.
+        let mut out = String::with_capacity(raw.len());
+        for ch in raw.chars() {
+            let ch = if ch.is_alphanumeric() || matches!(ch, '.' | '-' | '_' | '+') {
+                ch
+            } else {
+                '_'
+            };
+            if !(ch == '_' && out.ends_with('_')) {
+                out.push(ch);
+            }
+        }
+        out.trim_matches('_').to_string()
+    };
+    // A placeholder the build does not know is kept as text, and a pattern without
+    // {version} gives every version of an app the same package name.
+    let pattern_warning = move || {
+        let p = s().package_pattern;
+        let mut rest = p.as_str();
+        let mut unknown = Vec::new();
+        while let Some(i) = rest.find('{') {
+            let tail = &rest[i..];
+            let end = tail.find('}').map_or(tail.len(), |e| e + 1);
+            let token = &tail[..end];
+            if ![
+                "{vendor}",
+                "{name}",
+                "{version}",
+                "{arch}",
+                "{lang}",
+                "{rev}",
+            ]
+            .contains(&token)
+            {
+                unknown.push(token.to_string());
+            }
+            rest = &tail[end..];
+        }
+        if !unknown.is_empty() {
+            Some(format!("Not a placeholder: {}.", unknown.join(", ")))
+        } else if !p.contains("{version}") {
+            Some(
+                "Without {version}, every version of an app gets the same package name."
+                    .to_string(),
+            )
+        } else {
+            None
+        }
     };
     let theme = move || s().appearance.theme;
     let personal = move |key: &'static str, label: &'static str, placeholder: Signal<String>| {
@@ -365,9 +418,16 @@ fn app_tab() -> impl IntoView {
             <div class="grid">
                 <div class="field wide"><label>"Pattern"</label>
                     <input type="text" class="mono" aria-label="Pattern" prop:value=move || s().package_pattern
-                        on:change=move |ev| c.patch_settings(json!({ "package_pattern": event_target_value(&ev) })) /></div>
+                        on:change=move |ev| {
+                            // An empty pattern would name every package nothing: it goes back to the built-in one.
+                            let p = event_target_value(&ev);
+                            let p = if p.trim().is_empty() { DEFAULT_PATTERN.to_string() } else { p };
+                            c.patch_settings(json!({ "package_pattern": p }))
+                        } /></div>
             </div>
             <p class="from-note" style="color:var(--muted);margin:8px 0 0">"Example: "<span class="mono">{example}</span></p>
+            <p class="note">"Placeholders: {vendor} {name} {version} {arch} {lang} {rev}. Any character but a letter, a digit or . - _ + becomes _. Empty is the built-in pattern."</p>
+            {move || pattern_warning().map(|w| view! { <p class="warn-text" role="note">{w}</p> })}
         </section>
     }
 }

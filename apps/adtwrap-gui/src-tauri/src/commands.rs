@@ -694,9 +694,7 @@ pub async fn template_pick_image(
 ) -> R<Option<String>> {
     let c = state.named(&company)?;
     c.template(&name).map_err(e)?;
-    let picked = app
-        .dialog()
-        .file()
+    let picked = file_dialog(&app)
         .add_filter("Images", &["png", "jpg", "jpeg"])
         .blocking_pick_file();
     let Some(f) = picked else { return Ok(None) };
@@ -1364,9 +1362,19 @@ pub async fn build(
 
 // ---------------------------------------------------------------- installers
 
+/// A file dialog owned by the main window, so the window waits for it: a second click on
+/// a Browse button does not open a second dialog.
+fn file_dialog(app: &AppHandle) -> tauri_plugin_dialog::FileDialogBuilder<tauri::Wry> {
+    let d = app.dialog().file();
+    match app.get_webview_window("main") {
+        Some(w) => d.set_parent(&w),
+        None => d,
+    }
+}
+
 #[tauri::command(rename_all = "snake_case")]
 pub async fn pick_file(app: AppHandle, kind: String) -> R<Option<String>> {
-    let d = app.dialog().file();
+    let d = file_dialog(&app);
     let d = match kind.as_str() {
         "installer" => d.add_filter(
             "Installers",
@@ -1384,7 +1392,7 @@ pub async fn pick_file(app: AppHandle, kind: String) -> R<Option<String>> {
 
 #[tauri::command(rename_all = "snake_case")]
 pub async fn pick_folder(app: AppHandle) -> R<Option<String>> {
-    match app.dialog().file().blocking_pick_folder() {
+    match file_dialog(&app).blocking_pick_folder() {
         Some(f) => Ok(Some(f.into_path().map_err(e)?.display().to_string())),
         None => Ok(None),
     }

@@ -387,9 +387,10 @@ fn new_package(initial: Option<String>, start_vendor: Option<String>) -> impl In
         format!(
             "{}\\\n└── {}\\\n    └── {}\\\n        └── {}\\\n            ├── Documentation\\\n            ├── Project\\\n            └── Release\\",
             root.get_value(),
-            vendor.get(),
-            name.get(),
-            version.get()
+            // An empty field shows its name, not a folder without one.
+            or_label(vendor.get(), "Vendor"),
+            or_label(name.get(), "Application"),
+            or_label(version.get(), "Version")
         )
     };
 
@@ -537,7 +538,23 @@ fn new_package(initial: Option<String>, start_vendor: Option<String>) -> impl In
             i.as_ref().map(|i| {
                 let mut all = i.info.notes.clone();
                 if !i.missing.is_empty() {
-                    all.push(format!("Not in the installer: {}", i.missing.join(", ")));
+                    // The fields by their labels here, not their keys in adtwrap.toml.
+                    let fields: Vec<&str> = i
+                        .missing
+                        .iter()
+                        .map(|m| match m.as_str() {
+                            "app.vendor" => "Vendor",
+                            "app.name" => "Application",
+                            "app.version" => "Version",
+                            "app.arch" => "Architecture",
+                            "app.lang" => "Language",
+                            other => other,
+                        })
+                        .collect();
+                    all.push(format!(
+                        "Not in the installer, fill in: {}",
+                        fields.join(", ")
+                    ));
                 }
                 all.into_iter()
                     .map(|n| view! { <li>{n}</li> })
@@ -600,8 +617,12 @@ fn new_package(initial: Option<String>, start_vendor: Option<String>) -> impl In
                 {input("Language", lang, None)}
                 <div class="field"><label>"Template"</label>
                     <select aria-label="Template" on:change=move |ev| template.set(event_target_value(&ev))>
-                        <option value="" selected=true>{move || format!("{} (company default)", default_template.get().unwrap_or_else(|| "builtin".into()))}</option>
-                        <option value="builtin">"builtin"</option>
+                        // "builtin" is the toolkit's own settings: named as the Templates tab names it.
+                        <option value="" selected=true>{move || match default_template.get().filter(|t| t != "builtin") {
+                            Some(t) => format!("{t} (company default)"),
+                            None => "Company default (none)".to_string(),
+                        }}</option>
+                        <option value="builtin">"None (the toolkit's own)"</option>
                         {move || templates.get().into_iter().map(|t| { let v = t.clone(); view! { <option value=v>{t}</option> } }).collect_view()}
                     </select>
                     // The company's templates could not be listed (its share is away).
@@ -651,6 +672,7 @@ fn new_package(initial: Option<String>, start_vendor: Option<String>) -> impl In
     };
     let footer = view! {
         <span class="hint">{move || match making.get() {
+            Making::Package if installer.with(Option::is_none) => "The package starts without steps; import an installer later under Source.",
             Making::Package => "Install and uninstall steps, processes to close and a detection rule are filled in from the installer.",
             Making::Version => "The new version opens when it is created.",
             Making::Import => "Undo (Ctrl+Z) takes the changes to the project back; the file stays in Files.",
@@ -659,6 +681,15 @@ fn new_package(initial: Option<String>, start_vendor: Option<String>) -> impl In
         <button class="btn primary" type="button" prop:disabled=move || busy.get() || reading.get() on:click=create>{action}</button>
     };
     dialog("New package".into(), false, body, footer)
+}
+
+/// `text`, or `<label>` while it is empty.
+fn or_label(text: String, label: &str) -> String {
+    if text.trim().is_empty() {
+        format!("<{label}>")
+    } else {
+        text
+    }
 }
 
 /// A text default (`lang`, `author`) from a `package_defaults` table; `None` when unset.
@@ -673,6 +704,15 @@ fn default_text(defaults: &Value, key: &str) -> Option<String> {
 
 fn new_version(project_dir: String, from: String) -> impl IntoView {
     let c = ctx();
+    // "7-Zip 24.09": the application is the folder above the version's, as the company
+    // lays packages out (Vendor\App\Version\Project).
+    let from = project_dir
+        .trim_end_matches('\\')
+        .rsplit('\\')
+        .skip_while(|part| part.eq_ignore_ascii_case("Project"))
+        .nth(1)
+        .filter(|app| !app.is_empty())
+        .map_or_else(|| from.clone(), |app| format!("{app} {from}"));
     let version = RwSignal::new(String::new());
     let installer = RwSignal::new(None::<String>);
     let busy = RwSignal::new(false);
@@ -696,9 +736,12 @@ fn new_version(project_dir: String, from: String) -> impl IntoView {
         });
     };
     let dir = StoredValue::new(project_dir);
+    let from_note = StoredValue::new(from.clone());
     let create = move |_| {
         busy.set(true);
         error.set(None);
+        // Taken now: the dialog and its signals are gone once the version is made.
+        let (next_version, from_note) = (version.get_untracked(), from_note.get_value());
         spawn_local(async move {
             match api::call::<(String, Vec<String>)>(
                 "new_version",
@@ -708,7 +751,12 @@ fn new_version(project_dir: String, from: String) -> impl IntoView {
             {
                 Ok((next, notes)) => {
                     c.modal.set(Modal::None);
-                    c.say(notes.join("; "));
+                    // Kept in Activity too: the notes say what still points at the old version.
+                    c.note(format!(
+                        "New version {} from {from_note}: {}",
+                        next_version.trim(),
+                        notes.join("; ")
+                    ));
                     c.check_index();
                     c.open_package(next, "normal");
                 }

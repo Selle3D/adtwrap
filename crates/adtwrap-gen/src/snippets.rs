@@ -261,7 +261,22 @@ Remove-ADTFile -Path "$envProgramData\Vendor\App\DefaultAssociations.xml""#,
 /// A company's snippets file, or the reason it cannot be read.
 pub fn parse(text: &str) -> Result<Vec<Snippet>, String> {
     toml::from_str::<File>(text)
-        .map(|f| f.snippet)
+        .map(|f| {
+            f.snippet
+                .into_iter()
+                .map(|mut s| {
+                    // As the built-in ones: the step is described by its title.
+                    if s.action
+                        .description
+                        .as_deref()
+                        .is_none_or(|d| d.trim().is_empty())
+                    {
+                        s.action.description = Some(s.title.clone());
+                    }
+                    s
+                })
+                .collect()
+        })
         .map_err(|e| e.to_string())
 }
 
@@ -314,5 +329,9 @@ mod tests {
         .unwrap();
         assert_eq!(list[0].action.command.as_deref(), Some("Copy-ADTFile"));
         assert_eq!(list[0].action.phase, Phase::Post);
+        assert_eq!(
+            list[0].action.description.as_deref(),
+            Some("Contoso licence file")
+        );
     }
 }

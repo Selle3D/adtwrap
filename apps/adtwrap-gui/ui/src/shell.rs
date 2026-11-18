@@ -428,7 +428,13 @@ fn StatusBar() -> impl IntoView {
     };
     let template = move || {
         c.preview
-            .with(|p| p.as_ref().map(|p| format!("template {}", p.template)))
+            // "builtin" is no template: the toolkit's own settings, as General names it.
+            .with(|p| {
+                p.as_ref().map(|p| match p.template.as_str() {
+                    "builtin" | "" => "no template".to_string(),
+                    t => format!("template {t}"),
+                })
+            })
     };
     // PowerShell Editor Services, once a script editor has started it.
     let lsp = move || {

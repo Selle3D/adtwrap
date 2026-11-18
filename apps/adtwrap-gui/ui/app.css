@@ -161,9 +161,10 @@ fieldset.lock { display: contents; border: 0; margin: 0; padding: 0; min-width: 
 .inline-row { display: flex; gap: 8px; }
 /* The title bar stays one row down to the window's narrowest (960 px, at any scaling): the
    package chip gives way first, then the words that have a shorter form. */
+.titlebar { flex-wrap: nowrap; }
 .titlebar > * { flex: none; }
 .titlebar > .spacer { flex: 1; }
-.titlebar .chip { flex: 0 1 auto; min-width: 60px; overflow: hidden; }
+.titlebar .chip { flex: 0 1 auto; min-width: 44px; overflow: hidden; }
 .titlebar .chip b { overflow: hidden; text-overflow: ellipsis; }
 @media (max-width: 1200px) {
   .titlebar { gap: 6px; }
