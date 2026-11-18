@@ -17,9 +17,11 @@ object.workspace = true
 serde.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
+zip.workspace = true
 
 [dev-dependencies]
 adtwrap-catalog.workspace = true
+tempfile.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows.workspace = true

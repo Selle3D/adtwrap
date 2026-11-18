@@ -42,7 +42,7 @@ Codes 60000–68999 are reserved by PSAppDeployToolkit for toolkit outcomes, not
 
 ## Logs
 
-- Toolkit and MSI logs: `{{ log_path }}`
+- Toolkit{% if not source or source.framework != "MSIX" %} and MSI{% endif %} logs: `{{ log_path }}`
 
 ## Detection
 

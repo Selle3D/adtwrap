@@ -45,7 +45,7 @@ fn terminal_safe(s: &str) -> std::borrow::Cow<'_, str> {
 #[command(
     name = "adtwrap",
     version,
-    about = "Wrap MSI and EXE installers in PSAppDeployToolkit v4 packages"
+    about = "Wrap MSI, MSIX and EXE installers in PSAppDeployToolkit v4 packages"
 )]
 struct Cli {
     /// Folder holding settings.toml (default: %APPDATA%\adtwrap).

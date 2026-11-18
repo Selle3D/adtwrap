@@ -1,6 +1,6 @@
 # adtwrap
 
-A Windows desktop app (and command line) that wraps MSI and EXE installers in
+A Windows desktop app (and command line) that wraps MSI, MSIX and EXE installers in
 [PSAppDeployToolkit](https://psappdeploytoolkit.com/) v4 packages.
 
 Version 0.5.0. Download the MSI or the portable zip from
@@ -9,7 +9,7 @@ what changed.
 
 **What works**
 
-- An MSI or EXE becomes a verified PSAppDeployToolkit 4.1.8 release with detection, manifest
+- An MSI, MSIX or EXE becomes a verified PSAppDeployToolkit 4.1.8 release with detection, manifest
   and documentation, from the command line or the window.
 - Test runs in Windows Sandbox or on this machine, with leftover checks, scenario checks and
   detection suggestions.
@@ -279,7 +279,7 @@ shared cache) is fetched and verified again. Later builds are offline.
 crates\adtwrap-types      serde types shared by backend and front end
 crates\adtwrap-core       domain model, project file, validation
 crates\adtwrap-catalog    PSADT command catalog
-crates\adtwrap-inspect    MSI/EXE inspection
+crates\adtwrap-inspect    MSI/MSIX/EXE inspection
 crates\adtwrap-gen        script, config and documentation generation
 crates\adtwrap-psadt      toolkit acquisition (local module or verified download)
 crates\adtwrap-workspace  companies, templates and the Vendor\App\Version folder structure

@@ -111,6 +111,14 @@ struct StepGroup {
     items: Vec<Step>,
 }
 
+/// "1 line", "3 lines".
+fn lines(s: &str) -> String {
+    match s.lines().count() {
+        1 => "1 line".into(),
+        n => format!("{n} lines"),
+    }
+}
+
 fn env() -> Environment<'static> {
     let mut env = Environment::new();
     env.set_trim_blocks(true);
@@ -667,7 +675,7 @@ fn summarise(a: &Action) -> String {
                 .collect();
             format!("`{c} {}`", params.join(" ")).replace(" `", "`")
         }
-        (None, Some(s)) => format!("inline script ({} lines)", s.lines().count()),
+        (None, Some(s)) => format!("inline script ({})", lines(s)),
         _ => "nothing".into(),
     };
     match &a.description {
@@ -778,7 +786,7 @@ pub fn describe_rule(rule: &DetectionRule) -> String {
             }
         }
         DetectionRule::Script { script } => {
-            format!("Custom script ({} lines)", script.lines().count())
+            format!("Custom script ({})", lines(script))
         }
     }
 }

@@ -518,7 +518,7 @@ fn new_package(initial: Option<String>, start_vendor: Option<String>) -> impl In
                 let signed = v.info.signature.as_ref().map(|s| {
                     if s.valid { format!("signed by {}", s.signer.clone().unwrap_or_default()) } else { format!("signature: {}", s.status) }
                 }).unwrap_or_else(|| "not signed".into());
-                let kind = if v.info.kind == "msi" { "Windows Installer".to_string() } else {
+                let kind = if v.info.kind == "msi" { "Windows Installer".to_string() } else if v.info.kind == "msix" { "MSIX".to_string() } else {
                     v.info.framework.as_ref().and_then(|f| f.get("name")).and_then(Value::as_str).unwrap_or("EXE").to_string()
                 };
                 view! {
@@ -529,7 +529,7 @@ fn new_package(initial: Option<String>, start_vendor: Option<String>) -> impl In
                     </div>
                 }.into_any()
             }
-            None => view! { <div><div class="file">"No installer"</div><div class="hint">"Drop an MSI or EXE on the window, or choose one. You can also start empty."</div></div> }.into_any(),
+            None => view! { <div><div class="file">"No installer"</div><div class="hint">"Drop an MSI, MSIX or EXE on the window, or choose one. You can also start empty."</div></div> }.into_any(),
         }
     };
     let notes = move || {

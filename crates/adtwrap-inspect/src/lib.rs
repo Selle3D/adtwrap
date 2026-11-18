@@ -15,6 +15,7 @@ mod exe;
 mod framework;
 mod icon;
 mod msi_file;
+mod msix;
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod sign;
@@ -32,10 +33,12 @@ pub use transform::{TransformInfo, read_transform};
 pub enum Error {
     #[error("could not read {0}: {1}")]
     Io(String, std::io::Error),
-    #[error("{0} is not an MSI or a Windows executable")]
+    #[error("{0} is not an MSI, an MSIX or a Windows executable")]
     Unknown(String),
     #[error("{0} could not be read as an MSI: {1}")]
     Msi(String, String),
+    #[error("{0} could not be read as an MSIX: {1}")]
+    Msix(String, String),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -45,6 +48,20 @@ pub type Result<T> = std::result::Result<T, Error>;
 pub enum InstallerKind {
     Msi,
     Exe,
+    /// An MSIX or APPX package or bundle.
+    Msix,
+}
+
+/// Who an MSIX package is, as Windows knows it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct MsixIdentity {
+    /// `Identity Name`, e.g. `Contoso.Notes`.
+    pub name: String,
+    /// The signer's subject, e.g. `CN=Contoso`.
+    pub publisher: String,
+    /// `Name_PublisherId`, what Intune and `Get-AppxPackage` show.
+    pub family_name: String,
+    pub architectures: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
@@ -77,6 +94,8 @@ pub struct InstallerInfo {
     pub executables: Vec<String>,
     /// MSI only: the shortcuts the Shortcut table creates.
     pub shortcuts: Vec<adtwrap_types::SourceShortcut>,
+    /// MSIX only: the package's identity.
+    pub msix: Option<MsixIdentity>,
     /// MSI only: the file types it registers.
     pub file_types: Vec<adtwrap_types::SourceFileType>,
     /// MSI only: the public properties in its Property table and their values.
@@ -112,6 +131,7 @@ impl InstallerInfo {
             executables: Vec::new(),
             shortcuts: Vec::new(),
             file_types: Vec::new(),
+            msix: None,
             properties: std::collections::BTreeMap::new(),
             icon_png: None,
             icon_source: None,
@@ -123,6 +143,15 @@ impl InstallerInfo {
 const OLE_MAGIC: [u8; 8] = [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
 
 /// Inspects an installer without running it.
+/// `.msix`, `.appx` and their bundles.
+fn is_msix_name(path: &Path) -> bool {
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+        ["msix", "appx", "msixbundle", "appxbundle"]
+            .iter()
+            .any(|x| x.eq_ignore_ascii_case(e))
+    })
+}
+
 pub fn inspect(path: &Path) -> Result<InstallerInfo> {
     let display = path.display().to_string();
     let io = |e| Error::Io(display.clone(), e);
@@ -135,6 +164,10 @@ pub fn inspect(path: &Path) -> Result<InstallerInfo> {
     let mut info = if n == 8 && head == OLE_MAGIC {
         let mut info = InstallerInfo::new(InstallerKind::Msi, path, size, sha256);
         msi_file::read(path, &mut info).map_err(|e| Error::Msi(display.clone(), e))?;
+        info
+    } else if n >= 2 && &head[..2] == b"PK" && is_msix_name(path) {
+        let mut info = InstallerInfo::new(InstallerKind::Msix, path, size, sha256);
+        msix::read(path, &mut info).map_err(|e| Error::Msix(display.clone(), e))?;
         info
     } else if n >= 2 && &head[..2] == b"MZ" {
         let mut info = InstallerInfo::new(InstallerKind::Exe, path, size, sha256);
