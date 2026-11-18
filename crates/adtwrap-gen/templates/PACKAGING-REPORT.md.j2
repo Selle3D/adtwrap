@@ -34,9 +34,20 @@ Shortcuts the MSI creates:
 | {{ s.name }} | {{ s.location }} | `{{ s.target }}` | {{ "yes" if s.advertised else "no" }} |
 {% endfor %}
 {% endif %}
+{% if source.file_types %}
+
+File types the MSI registers:
+
+| Extension | ProgID | Opens with | Advertised |
+|---|---|---|---|
+{% for f in source.file_types %}
+| `{{ f.extension }}` | {{ f.prog_id }} | {% if f.opens_with %}`{{ f.opens_with }}`{% endif %} | {{ "yes" if f.advertised else "no" }} |
+{% endfor %}
+{% endif %}
 {% else %}
 No installer was read for this package.
 {% endif %}
+
 ## Steps
 {% for kind in steps %}
 ### {{ kind.name }}
@@ -47,8 +58,8 @@ No installer was read for this package.
 {% endfor %}{% endfor %}
 ## Behaviour
 
-- Processes to close: {% if processes %}{{ processes | join(", ") }}{% else %}none{% endif %}
-- Welcome dialog: {{ "yes" if behaviour.show_welcome else "no" }}{% if behaviour.show_welcome and behaviour.allow_defer %}, defer {{ behaviour.defer_times }} times{% if behaviour.defer_days %}, up to {{ behaviour.defer_days }} days{% endif %}{% if behaviour.defer_deadline %}, until {{ behaviour.defer_deadline }}{% endif %}{% endif %}
+- Processes to close: {% if processes %}{{ processes | join(", ") }}{% else %}none{% endif %}{{ "" }}
+- Welcome dialog: {{ "yes" if behaviour.show_welcome else "no" }}{% if behaviour.show_welcome and behaviour.allow_defer %}, defer {{ behaviour.defer_times }} times{% if behaviour.defer_days %}, up to {{ behaviour.defer_days }} days{% endif %}{% if behaviour.defer_deadline %}, until {{ behaviour.defer_deadline }}{% endif %}{% endif %}{{ "" }}
 - Deploy mode default: {{ deploy_mode }}
 
 ## Detection

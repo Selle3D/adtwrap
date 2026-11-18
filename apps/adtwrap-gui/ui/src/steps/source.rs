@@ -137,6 +137,45 @@ pub fn view() -> impl IntoView {
             </section>
         })
     };
+    // The file types the MSI registers, read from its Extension and Registry tables.
+    let file_types = move || {
+        let list = c.project.with(|p| {
+            p.as_ref()
+                .and_then(|p| p.source.as_ref())
+                .map(|s| s.file_types.clone())
+                .unwrap_or_default()
+        });
+        if list.is_empty() {
+            return None;
+        }
+        let advertised = list.iter().any(|f| f.advertised);
+        let rows = list
+            .into_iter()
+            .map(|f| {
+                view! {
+                    <tr>
+                        <td class="mono">{f.extension}</td>
+                        <td class="mono">{f.prog_id}</td>
+                        <td class="mono">{f.opens_with}</td>
+                        <td>{if f.advertised { "Yes" } else { "No" }}</td>
+                    </tr>
+                }
+            })
+            .collect_view();
+        Some(view! {
+            <section class="group">
+                <h3>"File types"</h3>
+                <p class="note">"The file types the MSI registers. The steps under File types register others, or set default apps with a policy file."</p>
+                <div class="tablewrap"><table class="list">
+                    <thead><tr><th>"Extension"</th><th>"ProgID"</th><th>"Opens with"</th><th>"Advertised"</th></tr></thead>
+                    <tbody>{rows}</tbody>
+                </table></div>
+                {advertised.then(|| view! {
+                    <p class="note">"Opening a file of an advertised type checks the MSI's feature and can start a Windows Installer repair as the user."</p>
+                })}
+            </section>
+        })
+    };
     view! {
         {head("Source", "The installer and everything else the package carries. Files land in the package's Files folder, SupportFiles next to it.")}
         {diagnostics(Step::Source)}
@@ -155,5 +194,6 @@ pub fn view() -> impl IntoView {
             {move || source().unwrap_or_else(|| view! { <p class="note">"No installer has been read into this package."</p> }.into_any())}
         </section>
         {shortcuts}
+        {file_types}
     }
 }

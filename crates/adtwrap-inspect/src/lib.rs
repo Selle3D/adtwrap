@@ -77,6 +77,8 @@ pub struct InstallerInfo {
     pub executables: Vec<String>,
     /// MSI only: the shortcuts the Shortcut table creates.
     pub shortcuts: Vec<adtwrap_types::SourceShortcut>,
+    /// MSI only: the file types it registers.
+    pub file_types: Vec<adtwrap_types::SourceFileType>,
     /// MSI only: the public properties in its Property table and their values.
     pub properties: std::collections::BTreeMap<String, String>,
     /// The application icon as PNG, when one could be extracted.
@@ -109,6 +111,7 @@ impl InstallerInfo {
             signature: None,
             executables: Vec::new(),
             shortcuts: Vec::new(),
+            file_types: Vec::new(),
             properties: std::collections::BTreeMap::new(),
             icon_png: None,
             icon_source: None,
