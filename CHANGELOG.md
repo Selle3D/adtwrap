@@ -96,6 +96,18 @@ All notable changes to adtwrap are listed here. The format follows
 - A Windows Sandbox session kept the detection script of its first build after a new build
   was put into it.
 - Validation took an Intune app id without braces for a wrong one.
+- Reading installers: a version written `v1.18.4` keeps no `v`; "PuTTY release 0.85" gives
+  the name PuTTY; a bundle's MSIX takes the version of the packages in it, which Windows
+  shows; launcher stubs and interpreters an app carries (`cli`, `gui`, `python`, ...) are no
+  longer proposed as processes to close; a per-user setup is detected in HKCU.
+- An `Uninstall-ADTApplication` step that removes by a broad name gets the same warning as an
+  Upgrade rule.
+- An empty package name pattern names packages with the built-in one.
+- `adtwrap build .` and other relative project paths work like full ones.
+- `adtwrap import` into a package without Upgrade rules adds the installer's, as `new` does.
+- `adtwrap company find` lists a company it cannot read, with the reason, instead of leaving
+  it out; `adtwrap index` with a filter counts what it listed; a missing vendor, name or
+  version names the option that gives it.
 
 ## [0.5.0] - 2026-11-17
 

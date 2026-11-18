@@ -122,14 +122,14 @@ pub fn new_package(company: &Company, req: &NewRequest, env: &Env) -> Result<New
         );
     }
 
-    for (field, value) in [
-        ("vendor", &project.app.vendor),
-        ("name", &project.app.name),
-        ("version", &project.app.version),
+    for (field, flag, value) in [
+        ("vendor", "--vendor", &project.app.vendor),
+        ("name", "--name", &project.app.name),
+        ("version", "--app-version", &project.app.version),
     ] {
         if value.trim().is_empty() {
             return Err(Error::Other(format!(
-                "the {field} is required; the installer did not supply one"
+                "the {field} is required and the installer does not say it; give it ({flag} on the command line)"
             )));
         }
     }
@@ -190,6 +190,10 @@ pub fn import_installer(project_dir: &Path, installer: &Path) -> Result<Vec<Stri
     if p.detection.is_empty() && !s.detection.is_empty() {
         p.detection = s.detection;
         changes.push("added detection rules from the installer".into());
+    }
+    if p.upgrade.is_empty() && !s.upgrade.is_empty() {
+        p.upgrade = s.upgrade;
+        changes.push("added the rules that remove earlier versions".into());
     }
     if p.behaviour.processes_to_close.is_empty() && !s.behaviour.processes_to_close.is_empty() {
         p.behaviour.processes_to_close = s.behaviour.processes_to_close;

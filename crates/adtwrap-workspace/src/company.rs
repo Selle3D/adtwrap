@@ -303,6 +303,18 @@ pub struct Found {
     pub problem: Option<String>,
 }
 
+/// A folder with a `.adtwrap` folder in it that cannot be looked into: a company this
+/// packager may not read, listed with the reason rather than left out.
+fn unreadable_company(dir: &Path) -> bool {
+    std::fs::read_dir(dir).is_ok_and(|entries| {
+        entries.flatten().any(|e| {
+            e.file_name().to_string_lossy().eq_ignore_ascii_case(DIR)
+                && e.file_type().is_ok_and(|t| t.is_dir())
+                && std::fs::read_dir(e.path()).is_err()
+        })
+    })
+}
+
 /// The company folders in `root`: its subfolders with `.adtwrap\company.toml`, by name, and
 /// `root` itself when it is one. This is how a packager new to a team gets the companies
 /// to work with, from the one folder they all live in.
@@ -320,7 +332,11 @@ pub fn discover(root: &Path) -> Result<Vec<Found>> {
             root: dir.to_path_buf(),
             templates: 0,
             writable: false,
-            problem: Some(e.to_string()),
+            problem: Some(if unreadable_company(dir) {
+                format!("its {DIR} folder cannot be opened with this account")
+            } else {
+                e.to_string()
+            }),
         },
     };
     if Company::is_company(root) {
@@ -330,7 +346,7 @@ pub fn discover(root: &Path) -> Result<Vec<Found>> {
         .map_err(io(root))?
         .flatten()
         .map(|e| e.path())
-        .filter(|p| Company::is_company(p))
+        .filter(|p| Company::is_company(p) || unreadable_company(p))
         .map(|p| found(&p))
         .collect();
     out.sort_by_key(|f| f.name.to_lowercase());

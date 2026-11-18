@@ -72,6 +72,8 @@ impl ProjectDir {
             source,
         })?;
         let project = parse(&file, &text)?;
+        // Absolute, so `.` or `Project` finds its place in the company like a full path.
+        let file = std::path::absolute(&file).unwrap_or(file);
         let root = file.parent().map(Path::to_path_buf).unwrap_or_default();
         Ok(Self { root, project })
     }

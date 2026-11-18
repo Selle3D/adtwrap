@@ -56,6 +56,8 @@ pub fn suggest(info: &InstallerInfo) -> Proposal {
                 "app.version".into(),
                 src(if is_msix {
                     "Identity Version"
+                } else if is_exe {
+                    "ProductVersion or FileVersion"
                 } else {
                     "ProductVersion"
                 }),
@@ -69,7 +71,7 @@ pub fn suggest(info: &InstallerInfo) -> Proposal {
             prov.insert(
                 "app.name".into(),
                 src(if is_msix {
-                    "DisplayName"
+                    "DisplayName or Identity Name"
                 } else {
                     "ProductName"
                 }),
@@ -174,6 +176,15 @@ pub fn suggest(info: &InstallerInfo) -> Proposal {
     let user_setup = info.file_name.to_ascii_lowercase().contains("usersetup")
         || info.framework.is_some_and(|f| f.id == "squirrel");
     if is_exe && user_setup {
+        // It registers itself in the user's own Uninstall key, where detection, run as
+        // that user, looks.
+        for r in &mut project.detection {
+            if let DetectionRule::Registry { hive, key, .. } = r
+                && key.contains("CurrentVersion\\Uninstall")
+            {
+                *hive = "HKCU".into();
+            }
+        }
         project.deployment.install_as = adtwrap_types::InstallAs::User;
         project.deployment.require_admin = false;
         prov.insert(
@@ -375,7 +386,13 @@ fn exe_actions(info: &InstallerInfo, project: &mut Project, prov: &mut Provenanc
 /// `24.09.00.0` → `24.09`; `3.0.21.0` → `3.0.21`. Trailing zero parts are noise in a
 /// package name; the full version stays in the source record and detection.
 fn short_version(v: &str) -> String {
-    let mut parts: Vec<&str> = v.trim().split('.').collect();
+    // `v1.18.4`, as some EXEs write it, is 1.18.4.
+    let v = v.trim();
+    let v = match v.strip_prefix(['v', 'V']) {
+        Some(rest) if rest.starts_with(|c: char| c.is_ascii_digit()) => rest,
+        _ => v,
+    };
+    let mut parts: Vec<&str> = v.split('.').collect();
     while parts.len() > 2 && parts.last().is_some_and(|p| p.chars().all(|c| c == '0')) {
         parts.pop();
     }
@@ -404,10 +421,15 @@ fn clean_name(name: &str, version: Option<&str>) -> String {
         n = n.replace(v, "");
     }
     // A leftover version-looking word at the end goes too.
+    // So do words that only introduced it: `PuTTY release 0.85`.
     let words: Vec<&str> = n.split_whitespace().collect();
     let keep = words
         .iter()
-        .rposition(|w| !w.chars().all(|c| c.is_ascii_digit() || c == '.'))
+        .rposition(|w| {
+            !w.chars().all(|c| c.is_ascii_digit() || c == '.')
+                && !["release", "version", "build", "ver."]
+                    .contains(&w.to_ascii_lowercase().as_str())
+        })
         .map_or(0, |i| i + 1);
     let cleaned = words[..keep].join(" ");
     if cleaned.is_empty() {
@@ -465,7 +487,31 @@ fn name_from_file(file_name: &str) -> Option<(String, Option<String>)> {
 
 fn is_helper(name: &str) -> bool {
     let n = name.to_ascii_lowercase();
-    n.starts_with("unins")
+    // Python's launcher stubs and interpreters that apps carry: closing every `cli` or
+    // `python` would close other programs.
+    const GENERIC: &[&str] = &[
+        "cli",
+        "gui",
+        "cli-32",
+        "cli-64",
+        "cli-arm64",
+        "gui-32",
+        "gui-64",
+        "gui-arm64",
+        "t32",
+        "t64",
+        "w32",
+        "w64",
+        "python",
+        "pythonw",
+        "py",
+        "pyw",
+        "node",
+        "java",
+        "javaw",
+    ];
+    GENERIC.contains(&n.as_str())
+        || n.starts_with("unins")
         || n.contains("uninstall")
         || n.contains("setup")
         || n.contains("update")
@@ -488,6 +534,13 @@ mod tests {
             "7-Zip"
         );
         assert_eq!(clean_name("VLC media player", None), "VLC media player");
+        assert_eq!(
+            clean_name("PuTTY release 0.85 (64-bit)", Some("0.85")),
+            "PuTTY"
+        );
+        assert_eq!(short_version("v1.18.4"), "1.18.4");
+        assert_eq!(short_version("vlc"), "vlc");
+        assert!(is_helper("cli-64") && is_helper("Python") && !is_helper("blender"));
     }
 
     #[test]

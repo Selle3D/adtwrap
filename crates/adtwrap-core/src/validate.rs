@@ -84,6 +84,31 @@ pub fn validate(
         for (i, action) in project.actions(kind).iter().enumerate() {
             let at = format!("{}[{i}]", kind.key());
             out.extend(validate_action(catalog, &at, action));
+            // Uninstall-ADTApplication -Name matches by Contains unless told otherwise.
+            if action.enabled
+                && action
+                    .command
+                    .as_deref()
+                    .is_some_and(|c| c.eq_ignore_ascii_case("Uninstall-ADTApplication"))
+                && let Some(ParamValue::String(name)) = action.params.get("Name")
+            {
+                let how = match action.params.get("NameMatch").and_then(|v| v.as_str()) {
+                    Some(m) if m.eq_ignore_ascii_case("Exact") => adtwrap_types::NameMatch::Exact,
+                    Some(m) if m.eq_ignore_ascii_case("Wildcard") => {
+                        adtwrap_types::NameMatch::Wildcard
+                    }
+                    Some(m) if m.eq_ignore_ascii_case("Regex") => adtwrap_types::NameMatch::Regex,
+                    _ => adtwrap_types::NameMatch::Contains,
+                };
+                if let Some(why) = broad_name(name, how, &project.app.vendor) {
+                    out.push(Diagnostic::warning(
+                        format!("{at}.params.Name"),
+                        format!(
+                            "{why}, so the step may remove other applications too; set NameMatch to Exact with the name Add/Remove Programs shows"
+                        ),
+                    ));
+                }
+            }
             let msi = action.command.as_deref().is_some_and(|c| {
                 [
                     "Start-ADTMsiProcess",
@@ -1791,6 +1816,22 @@ mod tests {
         assert!(d.iter().any(|d| d.location == "upgrade[0].name"
             && d.severity == adtwrap_types::Severity::Error
             && d.message.contains("never closed")));
+    }
+
+    #[test]
+    fn a_broad_uninstall_by_name_is_pointed_out() {
+        let mut p = project();
+        p.uninstall[0] = Action::command(Phase::Main, "Uninstall-ADTApplication", "x")
+            .with("Name", "Git")
+            .with("ApplicationType", "EXE");
+        let warned = |p: &Project| {
+            run(p, &["7z.msi"])
+                .iter()
+                .any(|d| d.location == "uninstall[0].params.Name")
+        };
+        assert!(warned(&p));
+        p.uninstall[0] = p.uninstall[0].clone().with("NameMatch", "Exact");
+        assert!(!warned(&p));
     }
 
     #[test]

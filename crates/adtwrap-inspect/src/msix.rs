@@ -290,6 +290,11 @@ fn bundle<R: Read + Seek>(
         && let Some(x) = read_entry(&mut inner, "AppxManifest.xml")
         && let Some(p) = parse_manifest(&text(x))
     {
+        // The bundle's own version can differ (Windows Terminal's 3001.x holds 1.x
+        // packages); what is provisioned and listed is the package's.
+        if !p.version.is_empty() {
+            m.version = p.version;
+        }
         m.display_name = p.display_name;
         m.publisher_display_name = p.publisher_display_name;
         m.executables = p.executables;

@@ -71,7 +71,7 @@ enum Command {
     Company(CompanyCmd),
     /// Create a package from an installer and/or typed values.
     New {
-        /// MSI or EXE to read and copy into Files.
+        /// MSI, MSIX or EXE to read and copy into Files.
         #[arg(long, value_name = "FILE")]
         from: Option<PathBuf>,
         #[arg(long)]
@@ -612,13 +612,18 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 }
             };
             let f = filter.map(|f| f.to_ascii_lowercase());
-            for e in index.entries.iter().filter(|e| {
-                f.as_ref().is_none_or(|f| {
-                    format!("{} {} {}", e.vendor, e.app, e.version)
-                        .to_ascii_lowercase()
-                        .contains(f)
+            let listed: Vec<_> = index
+                .entries
+                .iter()
+                .filter(|e| {
+                    f.as_ref().is_none_or(|f| {
+                        format!("{} {} {}", e.vendor, e.app, e.version)
+                            .to_ascii_lowercase()
+                            .contains(f)
+                    })
                 })
-            }) {
+                .collect();
+            for e in &listed {
                 println!(
                     "{:<6} {:<28} {:<32} {:<16} {}",
                     format!("{:?}", e.status).to_lowercase(),
@@ -628,11 +633,13 @@ fn run(cli: Cli) -> Result<ExitCode> {
                     e.built.as_deref().unwrap_or("-")
                 );
             }
-            println!(
-                "{} apps, {} versions",
-                index.app_count(),
-                index.entries.len()
-            );
+            let mut apps: Vec<(String, String)> = listed
+                .iter()
+                .map(|e| (e.vendor.to_ascii_lowercase(), e.app.to_ascii_lowercase()))
+                .collect();
+            apps.sort();
+            apps.dedup();
+            println!("{} apps, {} versions", apps.len(), listed.len());
         }
         Command::Catalog(cmd) => {
             let cat = adtwrap_catalog::get_or_latest(&settings.psadt.default_version);
