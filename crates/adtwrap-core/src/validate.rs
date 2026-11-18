@@ -773,6 +773,172 @@ fn file_names(value: &ParamValue) -> Vec<&str> {
     }
 }
 
+/// Words in many applications' names: a rule that only names one of them reaches far.
+const COMMON_WORDS: &[&str] = &[
+    "microsoft",
+    "adobe",
+    "google",
+    "oracle",
+    "apple",
+    "intel",
+    "amd",
+    "nvidia",
+    "dell",
+    "hp",
+    "lenovo",
+    "java",
+    "update",
+    "updater",
+    "runtime",
+    "redistributable",
+    "visual c++",
+    ".net",
+    "driver",
+    "drivers",
+    "tools",
+    "tool",
+    "client",
+    "service",
+    "services",
+    "app",
+    "application",
+    "software",
+    "setup",
+    "installer",
+    "plugin",
+    "plug-in",
+    "add-in",
+    "sdk",
+    "framework",
+    "library",
+    "office",
+    "windows",
+    "x64",
+    "x86",
+    "64-bit",
+    "32-bit",
+];
+
+/// What keeps .NET from reading `pattern` as a regular expression, for the mistakes that
+/// happen: brackets and parentheses that do not close, a quantifier with nothing before it,
+/// a backslash at the end. A pattern this passes can still be wrong in subtler ways, which
+/// Check on this computer shows.
+fn regex_problem(pattern: &str) -> Option<&'static str> {
+    let mut depth = 0usize;
+    // Whether a quantifier may follow: something to repeat came just before.
+    let mut atom = false;
+    let mut chars = pattern.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => {
+                if chars.next().is_none() {
+                    return Some("it ends with a lone backslash");
+                }
+                atom = true;
+            }
+            '[' => {
+                // A `]` first in the class, after an optional `^`, is a literal.
+                if chars.peek() == Some(&'^') {
+                    chars.next();
+                }
+                if chars.peek() == Some(&']') {
+                    chars.next();
+                }
+                loop {
+                    match chars.next() {
+                        None => return Some("a [ is never closed"),
+                        Some('\\') => {
+                            chars.next();
+                        }
+                        Some(']') => break,
+                        Some(_) => {}
+                    }
+                }
+                atom = true;
+            }
+            '(' => {
+                depth += 1;
+                // `(?:`, `(?<name>`, `(?i)` and the like.
+                if chars.peek() == Some(&'?') {
+                    chars.next();
+                }
+                atom = false;
+            }
+            ')' => {
+                if depth == 0 {
+                    return Some("a ) has no ( before it");
+                }
+                depth -= 1;
+                atom = true;
+            }
+            '|' => atom = false,
+            '*' | '+' | '?' => {
+                if !atom {
+                    return Some("a quantifier has nothing before it to repeat");
+                }
+                // A lazy or possessive quantifier such as `*?` is one.
+                if chars.peek() == Some(&'?') {
+                    chars.next();
+                }
+                atom = false;
+            }
+            '{' => {
+                // `{2}`, `{2,}`, `{2,5}` repeat; anything else is a literal brace.
+                let rest: String = chars.clone().take_while(|c| *c != '}').collect();
+                let counted = !rest.is_empty()
+                    && rest.chars().all(|c| c.is_ascii_digit() || c == ',')
+                    && rest.chars().next().is_some_and(|c| c.is_ascii_digit());
+                if counted {
+                    if !atom {
+                        return Some("a quantifier has nothing before it to repeat");
+                    }
+                    for _ in 0..=rest.len() {
+                        chars.next();
+                    }
+                    atom = false;
+                } else {
+                    atom = true;
+                }
+            }
+            _ => atom = true,
+        }
+    }
+    (depth > 0).then_some("a ( is never closed")
+}
+
+/// Why a name rule would match far more than one application, if it would.
+fn broad_name(name: &str, how: adtwrap_types::NameMatch, vendor: &str) -> Option<String> {
+    use adtwrap_types::NameMatch;
+    let name = name.trim();
+    // What is left of the pattern once its wildcards and regular-expression syntax are gone.
+    let letters: String = match how {
+        NameMatch::Contains | NameMatch::Exact => name.to_string(),
+        NameMatch::Wildcard => name.replace(['*', '?'], ""),
+        NameMatch::Regex => name
+            .replace("\\.", ".")
+            .chars()
+            .filter(|c| !"^$.*+?()[]{}|\\".contains(*c))
+            .collect(),
+    };
+    let letters = letters.trim();
+    if how == NameMatch::Exact {
+        return None;
+    }
+    if letters.chars().filter(|c| c.is_alphanumeric()).count() < 4 {
+        return Some(format!("`{name}` is very short"));
+    }
+    let lower = letters.to_ascii_lowercase();
+    if COMMON_WORDS.contains(&lower.as_str()) {
+        return Some(format!("`{name}` is in the names of many applications"));
+    }
+    if !vendor.trim().is_empty() && lower == vendor.trim().to_ascii_lowercase() {
+        return Some(format!(
+            "`{name}` is the vendor, whose other applications it matches"
+        ));
+    }
+    None
+}
+
 fn validate_upgrade(project: &Project, out: &mut Vec<Diagnostic>) {
     for (i, rule) in project.upgrade.iter().enumerate() {
         let at = format!("upgrade[{i}]");
@@ -787,6 +953,7 @@ fn validate_upgrade(project: &Project, out: &mut Vec<Diagnostic>) {
             }
             UpgradeRule::Name {
                 name,
+                name_match,
                 application_type,
                 older_than,
                 exe_arguments,
@@ -795,6 +962,24 @@ fn validate_upgrade(project: &Project, out: &mut Vec<Diagnostic>) {
                 if name.trim().is_empty() {
                     // An empty name with Contains would match every application.
                     out.push(Diagnostic::error(&at, "the name to remove is empty"));
+                } else if let Some(why) = (*name_match == adtwrap_types::NameMatch::Regex)
+                    .then(|| regex_problem(name))
+                    .flatten()
+                {
+                    out.push(Diagnostic::error(
+                        format!("{at}.name"),
+                        format!(
+                            "`{}` is not a regular expression: {why}; Uninstall-ADTApplication stops with an error and the deployment fails",
+                            name.trim()
+                        ),
+                    ));
+                } else if let Some(why) = broad_name(name, *name_match, &project.app.vendor) {
+                    out.push(Diagnostic::warning(
+                        format!("{at}.name"),
+                        format!(
+                            "{why}, so the rule may remove other applications too; make it narrower, and see what it matches with Check on this computer"
+                        ),
+                    ));
                 }
                 // [System.Version] needs two to four parts; anything else would match nothing.
                 if older_than
@@ -1570,6 +1755,83 @@ mod tests {
                 ),
         );
         assert_eq!(at(&p), ["install[2].params.ArgumentList"]);
+    }
+
+    #[test]
+    fn a_regular_expression_that_does_not_parse_is_an_error() {
+        for bad in [
+            "([", "(abc", "abc)", "*abc", "a|+b", "abc\\", "[a-z", "(?:x", "{2}x",
+        ] {
+            assert!(regex_problem(bad).is_some(), "{bad}");
+        }
+        for good in [
+            "^7-Zip \\d+",
+            "^Microsoft \\.NET (Host|Runtime) - 8\\.",
+            "[]a]",
+            "[^]]+",
+            "a{2,5}b",
+            "(?i)zip",
+            "(?<n>x)+?",
+            "a{x}",
+            "\\(x\\)",
+            "x*?",
+        ] {
+            assert_eq!(regex_problem(good), None, "{good}");
+        }
+        let mut p = project();
+        p.upgrade.push(UpgradeRule::Name {
+            name: "7-Zip ([".into(),
+            name_match: adtwrap_types::NameMatch::Regex,
+            application_type: ApplicationType::Msi,
+            older_than: None,
+            exe_arguments: None,
+            description: None,
+        });
+        let d = run(&p, &["7z.msi"]);
+        assert!(d.iter().any(|d| d.location == "upgrade[0].name"
+            && d.severity == adtwrap_types::Severity::Error
+            && d.message.contains("never closed")));
+    }
+
+    #[test]
+    fn a_broad_upgrade_rule_is_pointed_out() {
+        use adtwrap_types::NameMatch::{Contains, Exact, Regex, Wildcard};
+        let v = "Igor Pavlov";
+        for (name, how) in [
+            ("7z", Contains),
+            ("Microsoft", Contains),
+            ("visual C++", Contains),
+            ("Igor Pavlov", Contains),
+            ("*Update*", Wildcard),
+            ("a*", Wildcard),
+            ("^.*$", Regex),
+            ("^Java", Regex),
+        ] {
+            assert!(broad_name(name, how, v).is_some(), "{name}");
+        }
+        for (name, how) in [
+            ("7-Zip", Contains),
+            ("7z", Exact),
+            ("Microsoft", Exact),
+            ("7-Zip *(x64*", Wildcard),
+            ("^7-Zip \\d", Regex),
+        ] {
+            assert!(broad_name(name, how, v).is_none(), "{name}");
+        }
+        let mut p = project();
+        p.upgrade.push(UpgradeRule::Name {
+            name: "Microsoft".into(),
+            name_match: Contains,
+            application_type: ApplicationType::Msi,
+            older_than: None,
+            exe_arguments: None,
+            description: None,
+        });
+        assert!(
+            run(&p, &["7z.msi"])
+                .iter()
+                .any(|d| d.location == "upgrade[0].name" && d.message.contains("many applications"))
+        );
     }
 
     #[test]

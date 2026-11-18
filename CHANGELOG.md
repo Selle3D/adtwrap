@@ -59,7 +59,12 @@ All notable changes to adtwrap are listed here. The format follows
   an MSI still shows its properties.
 - "Check on this computer" in the Upgrade step: the installed applications each rule
   matches and whether the toolkit would remove them, with the reason when it would not, read
-  from the registry as `Uninstall-ADTApplication` reads it. Nothing is removed.
+  from the registry as `Uninstall-ADTApplication` reads it. Nothing is removed. Validation
+  warns about a name rule that reaches far: a very short name or pattern, a word in many
+  applications' names (Microsoft, Update, Runtime, ...), or the vendor's name. A regular
+  expression that does not parse (an unclosed bracket or parenthesis, a quantifier with
+  nothing to repeat, a lone backslash at the end) is an error, as the deployment would stop on
+  it.
 - Return codes by type: besides success and restart codes, a package names its hard restart
   codes, retry codes (the install did not run) and failure codes (`hard_reboot_exit_codes`,
   `retry_exit_codes`, `failure_exit_codes`). Intune gets each code with its type, Configuration
