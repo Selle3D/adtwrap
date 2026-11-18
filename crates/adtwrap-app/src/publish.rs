@@ -30,11 +30,52 @@ use crate::{Env, Error, Result, io};
 
 pub const SCCM_SCRIPT: &str = "Publish-SCCM.ps1";
 
+/// The application name the Publish-SCCM.ps1 of the package `Vendor\App` (its newest
+/// version) or `Vendor\App\Version` creates.
+pub(crate) fn configmgr_application(
+    settings: &Settings,
+    company: &Company,
+    named: &str,
+) -> Option<String> {
+    let parts: Vec<&str> = named
+        .split(['\\', '/'])
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .collect();
+    let (vendor, app, version) = match parts.as_slice() {
+        [v, a] => (*v, *a, None),
+        [v, a, n] => (*v, *a, Some(*n)),
+        _ => return None,
+    };
+    let probe = PackagePath::new(&company.root, vendor, app, version.unwrap_or("0")).ok()?;
+    let versions = match version {
+        Some(_) => vec![probe.version.clone()],
+        None => probe.siblings(),
+    };
+    versions.into_iter().find_map(|v| {
+        let p = PackagePath {
+            version: v,
+            ..probe.clone()
+        };
+        let pd = ProjectDir::open(&p.project()).ok()?;
+        Some(adtwrap_gen::package_name(
+            &settings.package_pattern,
+            &pd.project.app,
+        ))
+    })
+}
+
 /// The Configuration Manager script for `project`, exactly as a build writes it.
 pub fn sccm_script(settings: &Settings, company: &Company, project: &Project, env: &Env) -> String {
     let package_name = adtwrap_gen::package_name(&settings.package_pattern, &project.app);
     let detect_name = crate::build::detect_script_name(project);
     let s = &company.config.sccm;
+    // The shared requirements and dependencies, with a package named by the application
+    // its newest (or named) version's script creates.
+    let mut resolved = project.clone();
+    resolved.configmgr =
+        project.configmgr_delivery(&|pkg| configmgr_application(settings, company, pkg));
+    let project = &resolved;
     adtwrap_gen::sccm::render(
         project,
         &adtwrap_gen::sccm::SccmInfo {
@@ -430,6 +471,54 @@ mod tests {
                 .to_string(),
         )
         .unwrap();
+    }
+
+    #[test]
+    fn a_package_dependency_gets_its_configmgr_application_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        let company = Company::init("Contoso", &tmp.path().join("Contoso")).unwrap();
+        let settings = Settings::default();
+        for v in ["8.0", "9.0"] {
+            PackagePath::new(&company.root, "Microsoft", "Runtime", v)
+                .unwrap()
+                .create(
+                    Project::new(adtwrap_types::App::new("Microsoft", "Runtime", v)),
+                    "",
+                )
+                .unwrap();
+        }
+        let newest = adtwrap_gen::package_name(
+            &settings.package_pattern,
+            &adtwrap_types::App::new("Microsoft", "Runtime", "9.0"),
+        );
+        assert_eq!(
+            configmgr_application(&settings, &company, "Microsoft\\Runtime").as_deref(),
+            Some(newest.as_str())
+        );
+        let named = adtwrap_gen::package_name(
+            &settings.package_pattern,
+            &adtwrap_types::App::new("Microsoft", "Runtime", "8.0"),
+        );
+        assert_eq!(
+            configmgr_application(&settings, &company, "Microsoft/Runtime/8.0").as_deref(),
+            Some(named.as_str())
+        );
+        assert!(configmgr_application(&settings, &company, "Nobody\\Nothing").is_none());
+
+        let mut p = Project::new(adtwrap_types::App::new("V", "A", "1.0"));
+        p.dependencies.push(adtwrap_types::Dependency {
+            package: Some("Microsoft\\Runtime".into()),
+            ..Default::default()
+        });
+        p.requirements.min_memory_mb = Some(4096);
+        let script = sccm_script(
+            &settings,
+            &company,
+            &p,
+            &Env::fixed("A. Selle", "2026-10-25"),
+        );
+        assert!(script.contains(&format!("Name = '{newest}'")), "{script}");
+        assert!(script.contains("Total physical memory"), "{script}");
     }
 
     #[test]
