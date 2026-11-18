@@ -181,6 +181,15 @@ pub fn build(
     )?;
     write_text(&script_path, &script.text)?;
     log("wrote Invoke-AppDeployToolkit.ps1");
+    // A script step the packager wrote can break the whole script: found here, it names
+    // the step instead of failing on every computer the package reaches.
+    let problems = parse_problems(&script_path, &script);
+    if !problems.is_empty() {
+        return Err(Error::Other(format!(
+            "Invoke-AppDeployToolkit.ps1 does not parse: {}",
+            problems.join("; ")
+        )));
+    }
 
     // 5. config.psd1 and strings.
     let changed = patch_config(company, project, &pd.root, &release, &mut diags)?;
@@ -411,6 +420,43 @@ pub fn build(
 }
 
 /// Writes a file whole or not at all, so that nobody reading it sees half of it.
+/// What Windows PowerShell's parser finds wrong in the written script, each with the step
+/// whose lines it is on. Nothing when PowerShell cannot be started: the check is a help,
+/// and the toolkit's own run still says it.
+fn parse_problems(path: &Path, script: &adtwrap_gen::script::Script) -> Vec<String> {
+    const CHECK: &str = "$e = $null; [void][System.Management.Automation.Language.Parser]::ParseFile($env:ADTWRAP_PARSE, [ref]$null, [ref]$e); foreach ($x in $e) { '{0}|{1}' -f $x.Extent.StartLineNumber, $x.Message }";
+    let mut cmd = adtwrap_process::powershell_command();
+    cmd.env_remove("PSModulePath");
+    cmd.env("ADTWRAP_PARSE", path);
+    cmd.args([
+        "-NoProfile",
+        "-NonInteractive",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-EncodedCommand",
+        &adtwrap_psadt::encode_command(CHECK),
+    ]);
+    let Ok(out) = cmd.output() else {
+        return Vec::new();
+    };
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|l| {
+            let (line, message) = l.split_once('|')?;
+            let line: usize = line.trim().parse().ok()?;
+            // The narrowest field that wrote the line: the step, not the whole phase.
+            let step = script
+                .fields
+                .iter()
+                .filter(|f| (f.start..=f.end).contains(&line) && !f.key.contains('.'))
+                .min_by_key(|f| f.end - f.start)
+                .map(|f| format!("{} ", f.key))
+                .unwrap_or_default();
+            Some(format!("{step}line {line}: {}", message.trim()))
+        })
+        .collect()
+}
+
 pub(crate) fn write_text(path: &Path, text: &str) -> Result<()> {
     adtwrap_core::write_atomic(path, text.as_bytes()).map_err(io(path))
 }
@@ -1059,6 +1105,47 @@ mod tests {
             files: Default::default(),
         };
         (tmp, toolkit, release, template)
+    }
+
+    /// A script that does not parse is said with the step its broken line belongs to.
+    #[test]
+    fn a_script_that_does_not_parse_names_the_step() {
+        if !cfg!(windows) {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("Invoke-AppDeployToolkit.ps1");
+        let text = "function Install-ADTDeployment\n{\n    Write-ADTLogEntry 'a'\n    if ($x -eq ) { }\n}\n";
+        std::fs::write(&path, text).unwrap();
+        let script = adtwrap_gen::script::Script {
+            text: text.into(),
+            spans: Vec::new(),
+            fields: vec![
+                adtwrap_gen::FieldSpan {
+                    key: "install[0]".into(),
+                    start: 3,
+                    end: 3,
+                },
+                adtwrap_gen::FieldSpan {
+                    key: "install[1]".into(),
+                    start: 4,
+                    end: 4,
+                },
+                adtwrap_gen::FieldSpan {
+                    key: "install[1].script".into(),
+                    start: 4,
+                    end: 4,
+                },
+            ],
+        };
+        let problems = parse_problems(&path, &script);
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(
+            problems[0].starts_with("install[1] line 4: "),
+            "{problems:?}"
+        );
+        std::fs::write(&path, "Write-ADTLogEntry 'fine'\n").unwrap();
+        assert!(parse_problems(&path, &script).is_empty());
     }
 
     /// A junction in SupportFiles pointing outside the package is refused, not followed.

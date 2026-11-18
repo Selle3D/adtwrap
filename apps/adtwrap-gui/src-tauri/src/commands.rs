@@ -1313,9 +1313,13 @@ pub async fn save_project(
     state: tauri::State<'_, State>,
     project_dir: String,
     project: Project,
+    base: Option<Project>,
 ) -> R<Project> {
     let (_, dir) = writable(&state, &project_dir)?;
-    adtwrap_app::save_project(&dir, &project).map_err(e)
+    match base {
+        Some(base) => adtwrap_app::save_project_since(&dir, &base, &project).map_err(e),
+        None => adtwrap_app::save_project(&dir, &project).map_err(e),
+    }
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -2533,12 +2537,13 @@ pub fn per_user_detection(project: Project) -> Vec<adtwrap_types::DetectionRule>
     adtwrap_gen::per_user::detection_rules(&project)
 }
 
-/// The folder of a package that `folder` names: `files` (Files) or `per-user`
-/// (SupportFiles\PerUser).
+/// The folder of a package that `folder` names: `files` (Files), `support-files`
+/// (SupportFiles) or `per-user` (SupportFiles\PerUser).
 fn package_folder(dir: &Path, folder: &str) -> R<PathBuf> {
     let pd = ProjectDir::open(dir).map_err(e)?;
     match folder {
         "files" => Ok(pd.files_dir()),
+        "support-files" => Ok(pd.support_files_dir()),
         "per-user" => Ok(pd.support_files_dir().join("PerUser")),
         other => Err(format!("Unknown package folder `{other}`")),
     }

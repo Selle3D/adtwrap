@@ -60,7 +60,13 @@ impl ProjectDir {
     /// Opens `path`, which may be the project file or the folder holding it.
     pub fn open(path: &Path) -> Result<Self> {
         let file = if path.is_dir() {
-            path.join(PROJECT_FILE)
+            // The version folder holds the project in `Project`; a packager stands there.
+            let inside = path.join("Project").join(PROJECT_FILE);
+            if !path.join(PROJECT_FILE).is_file() && inside.is_file() {
+                inside
+            } else {
+                path.join(PROJECT_FILE)
+            }
         } else {
             path.to_path_buf()
         };

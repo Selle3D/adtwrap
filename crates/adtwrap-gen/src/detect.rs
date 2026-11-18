@@ -25,6 +25,10 @@ const HELPERS: &str = r#"function ConvertTo-DetectVersion([string]$Value)
 }
 "#;
 
+/// Runs the script again in 64-bit PowerShell when it was started in 32-bit PowerShell on
+/// 64-bit Windows, and ends with that run's exit code.
+const RUN_64_BIT: &str = "if ($env:PROCESSOR_ARCHITEW6432 -and $PSCommandPath)\r\n{\r\n    & (Join-Path -Path $env:SystemRoot -ChildPath 'Sysnative\\WindowsPowerShell\\v1.0\\powershell.exe') -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $PSCommandPath\r\n    exit $LASTEXITCODE\r\n}\r\n";
+
 /// How the script reports that the application is installed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Style {
@@ -64,6 +68,10 @@ pub fn render_tagged(project: &Project, generator: &str, style: Style) -> Tagged
         Style::Stdout => "# Writes 'Installed' and exits 0 when every rule matches; otherwise exits 0 with no output.\r\n",
         Style::ExitCode => "# Exits 0 when every rule matches (installed); otherwise exits 1.\r\n",
     });
+    // A deployment tool can run the script in 32-bit PowerShell (Intune's "Run script as
+    // 32-bit process"), which sees the 32-bit registry and Program Files: run it again in
+    // the 64-bit one, passing on what it writes and its exit code.
+    out.push(RUN_64_BIT);
     out.push("$ErrorActionPreference = 'SilentlyContinue'\r\n\r\n");
 
     // Variants that say where they apply: their rules count only there.
@@ -718,6 +726,68 @@ mod tests {
             out.status.code().unwrap(),
             String::from_utf8_lossy(&out.stdout).trim().to_string(),
         )
+    }
+
+    /// Started in 32-bit PowerShell, the script still reads the 64-bit registry: there
+    /// `ProgramFilesDir` is `C:\Program Files`, which the 32-bit view gives as
+    /// `C:\Program Files (x86)`. Both styles pass on what the 64-bit run says.
+    #[test]
+    fn a_32_bit_powershell_detects_in_the_64_bit_view() {
+        use adtwrap_types::RegistryCheck;
+        let wow = std::env::var_os("SystemRoot")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_default()
+            .join(r"SysWOW64\WindowsPowerShell\v1.0\powershell.exe");
+        if !cfg!(windows) || !wow.is_file() {
+            return;
+        }
+        let program_files =
+            std::env::var("ProgramW6432").unwrap_or_else(|_| r"C:\Program Files".into());
+        let mut p = Project::new(App::new("V", "App", "1.0"));
+        p.detection.push(DetectionRule::Registry {
+            hive: "HKLM".into(),
+            key: r"SOFTWARE\Microsoft\Windows\CurrentVersion".into(),
+            value: Some("ProgramFilesDir".into()),
+            check: RegistryCheck::StringEquals,
+            data: Some(program_files),
+            wow6432: false,
+        });
+        let run32 = |script: &str| {
+            let dir = tempfile::tempdir().unwrap();
+            let f = dir.path().join("Detect.ps1");
+            std::fs::write(&f, script).unwrap();
+            let out = std::process::Command::new(&wow)
+                .args([
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-File",
+                ])
+                .arg(&f)
+                .output()
+                .unwrap();
+            (
+                out.status.code().unwrap(),
+                String::from_utf8_lossy(&out.stdout).trim().to_string(),
+            )
+        };
+        assert_eq!(
+            run32(&render_with(&p, "t", Style::Stdout)),
+            (0, "Installed".to_string())
+        );
+        assert_eq!(run32(&render_with(&p, "t", Style::ExitCode)).0, 0);
+        // Not installed stays not installed.
+        if let DetectionRule::Registry { data, .. } = &mut p.detection[0] {
+            *data = Some(r"C:\Nowhere".into());
+        }
+        assert_eq!(
+            run32(&render_with(&p, "t", Style::Stdout)),
+            (0, String::new())
+        );
+        assert_eq!(run32(&render_with(&p, "t", Style::ExitCode)).0, 1);
+        // In 64-bit PowerShell nothing is started again.
+        assert_eq!(run(&render_with(&p, "t", Style::ExitCode)).0, 1);
     }
 
     /// Each variant's rules count only where it applies: on this computer the variant for

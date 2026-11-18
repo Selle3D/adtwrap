@@ -108,6 +108,23 @@ All notable changes to adtwrap are listed here. The format follows
 - `adtwrap company find` lists a company it cannot read, with the reason, instead of leaving
   it out; `adtwrap index` with a filter counts what it listed; a missing vendor, name or
   version names the option that gives it.
+- A detection script run in 32-bit PowerShell (Intune's "Run script as 32-bit process") read
+  the 32-bit registry and Program Files and missed a 64-bit install; it now runs itself again
+  in 64-bit PowerShell.
+- The window wrote its own copy of `adtwrap.toml` over changes made outside it meanwhile
+  (`adtwrap import`, an edit by hand); now only what changed in the window is written, the
+  rest is kept and shown.
+- A script step that does not parse stops the build, naming the step and line, instead of
+  giving a package that fails on every computer.
+- A package with an x86 or Arm64 variant is offered on those Windows architectures in Intune
+  and the deploy notes, not only on the app's own.
+- The warning that a transform changes the ProductCode also names a variant's MSI rule.
+- Validation warns when the success codes leave out 0.
+- "Every user" for an MSI installer starts it quietly (`/qn`) with the step's MSI arguments.
+- Files added to Files or SupportFiles while a package is open are offered when the window
+  gets the focus back.
+- The packaging report names each step's variant and has a blank line before Test runs.
+- The command line takes the version folder as well as its `Project` folder.
 
 ## [0.5.0] - 2026-11-17
 

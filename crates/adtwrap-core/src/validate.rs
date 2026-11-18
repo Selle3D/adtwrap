@@ -468,6 +468,12 @@ fn validate_return_codes(project: &Project, out: &mut Vec<Diagnostic>) {
             ));
         }
     }
+    if !d.success_exit_codes.is_empty() && !d.success_exit_codes.contains(&0) {
+        out.push(Diagnostic::warning(
+            "deployment.success_exit_codes",
+            "0 is not a success code here, so an installer that ends normally is a failure; add 0",
+        ));
+    }
     let lists: [(&str, &[i64]); 4] = [
         ("deployment.success_exit_codes", &d.success_exit_codes),
         ("deployment.reboot_exit_codes", &d.reboot_exit_codes),
@@ -1816,6 +1822,19 @@ mod tests {
         assert!(d.iter().any(|d| d.location == "upgrade[0].name"
             && d.severity == adtwrap_types::Severity::Error
             && d.message.contains("never closed")));
+    }
+
+    #[test]
+    fn success_codes_without_zero_are_pointed_out() {
+        let mut p = project();
+        let warned = |p: &Project| {
+            run(p, &["7z.msi"]).iter().any(|d| {
+                d.location == "deployment.success_exit_codes" && d.message.contains("add 0")
+            })
+        };
+        assert!(!warned(&p));
+        p.deployment.success_exit_codes = vec![42];
+        assert!(warned(&p));
     }
 
     #[test]

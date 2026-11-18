@@ -472,12 +472,7 @@ fn win32_app(
                 )
             })
             .collect(),
-        architectures: match a.arch {
-            adtwrap_types::Arch::X86 => "x86,x64",
-            adtwrap_types::Arch::X64 => "x64",
-            adtwrap_types::Arch::Arm64 => "arm64",
-        }
-        .into(),
+        architectures: project.os_architectures().join(","),
         min_windows_release: a.min_windows_release,
         detection_script,
         detection_rules: Vec::new(),

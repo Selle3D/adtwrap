@@ -103,7 +103,7 @@ Add > Application File.
 2. Details and Images:
    - Name: {{ app.vendor }} {{ app.name }}
    - Version: {{ app.version }}
-   - Supported Processor Architecture: {{ app.arch }}
+   - Supported Processor Architecture: {{ os_architectures }}
 {% if app.description %}
    - Description: {{ app.description }}
 {% endif %}

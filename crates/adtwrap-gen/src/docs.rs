@@ -147,13 +147,23 @@ fn render(name: &str, p: &Project, info: &DocsInfo) -> Result<String, Error> {
                 .map(|a| Step {
                     phase: phase_name(a.phase),
                     enabled: a.enabled,
-                    summary: summarise(a),
+                    // A step of a variant says which, or two variants' steps read alike.
+                    summary: match a
+                        .variant
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|v| !v.is_empty())
+                    {
+                        Some(v) => format!("{} (variant {v})", summarise(a)),
+                        None => summarise(a),
+                    },
                 })
                 .collect(),
         })
         .collect();
     let ctx = context! {
         app => &p.app,
+        os_architectures => p.os_architectures().join(", "),
         portal => &p.portal,
         behaviour => &p.behaviour,
         source => &p.source,
@@ -535,12 +545,15 @@ pub fn intune_values(p: &Project, intunewin: &str, detect_script: &str) -> Vec<I
     add(
         "Requirements",
         "Operating system architecture",
-        match app.arch {
-            adtwrap_types::Arch::X86 => "32-bit and 64-bit",
-            adtwrap_types::Arch::X64 => "64-bit",
-            adtwrap_types::Arch::Arm64 => "ARM64",
-        }
-        .into(),
+        p.os_architectures()
+            .iter()
+            .map(|a| match *a {
+                "x86" => "32-bit",
+                "x64" => "64-bit",
+                _ => "ARM64",
+            })
+            .collect::<Vec<_>>()
+            .join(" and "),
     );
     add(
         "Requirements",

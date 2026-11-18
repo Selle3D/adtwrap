@@ -95,7 +95,24 @@ pub(super) fn every_user(p: &mut Project) -> Vec<String> {
         let file = source
             .or_else(|| from_step("FilePath").map(|f| relative_to_files(&f)))
             .unwrap_or_default();
-        let arguments = from_step("ArgumentList").unwrap_or_default();
+        // An MSI started without arguments opens its full dialog at every user's logon:
+        // msiexec gets /qn, as Start-ADTMsiProcess would have given it, and the step's
+        // extra properties come along.
+        let is_msi = file.to_ascii_lowercase().ends_with(".msi")
+            || step.is_some_and(|i| {
+                p.install[i]
+                    .command
+                    .as_deref()
+                    .is_some_and(|c| c.eq_ignore_ascii_case("Start-ADTMsiProcess"))
+            });
+        let arguments = match from_step("ArgumentList") {
+            Some(a) => a,
+            None if is_msi => {
+                let extra = from_step("AdditionalArgumentList").unwrap_or_default();
+                format!("/qn {extra}").trim().to_string()
+            }
+            None => String::new(),
+        };
         p.per_user.installer = Some(PerUserInstaller {
             file,
             arguments,
@@ -867,6 +884,25 @@ mod tests {
         assert_eq!(step, Some(1));
         assert!(p.install[1].enabled && p.per_user.installer.is_none());
         assert_eq!(keys, ["per_user.installer", "install[1].enabled"]);
+    }
+
+    #[test]
+    fn every_user_runs_an_msi_quietly() {
+        let mut p = project();
+        p.source.as_mut().unwrap().file = "App.msi".into();
+        p.install[1] = Action::command(Phase::Main, "Start-ADTMsiProcess", "Install")
+            .with("Action", "Install")
+            .with("FilePath", "App.msi")
+            .with(
+                "AdditionalArgumentList",
+                ParamValue::Array(vec![ParamValue::String("ALLUSERS=1".into())]),
+            );
+        every_user(&mut p);
+        let inst = p.per_user.installer.unwrap();
+        assert_eq!(
+            (inst.file.as_str(), inst.arguments.as_str()),
+            ("App.msi", "/qn ALLUSERS=1")
+        );
     }
 
     #[test]

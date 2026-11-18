@@ -474,6 +474,9 @@ pub struct Ctx {
     generation: StoredValue<u64>,
     /// A save of the project is on its way to disk; the next one waits for it.
     saving: StoredValue<bool>,
+    /// The project as the file held it when last read or written: what a save compares
+    /// with, so a change made outside the window since is kept, not written over.
+    disk: StoredValue<Option<Project>>,
     notes_gen: StoredValue<u64>,
     /// NOTES.md text waiting to be saved, with the package it belongs to.
     notes_pending: StoredValue<Option<(String, String)>>,
@@ -571,6 +574,7 @@ impl Ctx {
             pending_unkeyed: StoredValue::new(false),
             generation: StoredValue::new(0),
             saving: StoredValue::new(false),
+            disk: StoredValue::new(None),
             notes_gen: StoredValue::new(0),
             notes_pending: StoredValue::new(None),
             docs: StoredValue::new(Vec::new()),
@@ -1163,12 +1167,25 @@ impl Ctx {
             self.saving.set_value(true);
             let saved = api::call::<Project>(
                 "save_project",
-                json!({ "project_dir": dir, "project": project }),
+                json!({ "project_dir": dir, "project": project, "base": self.disk.get_value() }),
             )
             .await;
             self.saving.set_value(false);
             match saved {
-                Ok(_) => {
+                Ok(written) => {
+                    self.disk.set_value(Some(written.clone()));
+                    // The file had changes from outside the window: they were kept, and the
+                    // window shows them now, unless an edit came in meanwhile.
+                    if written != project
+                        && self
+                            .project
+                            .with_untracked(|p| p.as_ref() == Some(&project))
+                    {
+                        self.project.set(Some(written));
+                        self.note(
+                            "adtwrap.toml was changed outside the window; those changes are kept",
+                        );
+                    }
                     self.save.set(Save::Saved);
                     // A template chosen: its functions are the steps' now.
                     self.catalog_follows();
@@ -1582,6 +1599,11 @@ impl Ctx {
         if self.busy().is_some() || self.modal.get_untracked() != Modal::None || self.no_company() {
             return;
         }
+        // Files dropped into Files or SupportFiles meanwhile (a transform, a patch) are
+        // offered at once, without waiting for the refresh below.
+        if let Some(dir) = self.project_dir() {
+            spawn_local(self.refresh_files(dir));
+        }
         let now = js_sys::Date::now();
         if now - self.last_refresh.get_value() < REFRESH_MS {
             return;
@@ -1598,6 +1620,37 @@ impl Ctx {
             // After the tree, so a version that is gone is no longer asked about.
             self.refreshed.update(|n| *n += 1);
         });
+    }
+
+    /// Reads the open package's Files and SupportFiles again, the list the steps offer.
+    async fn refresh_files(self, dir: String) {
+        let mut all = Vec::new();
+        for folder in ["files", "support-files"] {
+            match api::call::<Vec<String>>(
+                "package_folder_files",
+                json!({ "project_dir": dir.clone(), "folder": folder }),
+            )
+            .await
+            {
+                Ok(v) => all.extend(v),
+                Err(_) => return,
+            }
+        }
+        all.sort();
+        if self.project_dir().as_deref() != Some(dir.as_str()) {
+            return;
+        }
+        let changed = self
+            .open
+            .with_untracked(|o| o.as_ref().is_some_and(|o| o.files != all));
+        if changed {
+            crate::editor::set_files(&all);
+            self.open.update(|o| {
+                if let Some(o) = o {
+                    o.files = all;
+                }
+            });
+        }
     }
 
     pub fn open_package(self, project_dir: String, mode: &'static str) {
@@ -1662,6 +1715,7 @@ impl Ctx {
                         ));
                     }
                     self.project.set(Some(o.project.clone()));
+                    self.disk.set_value(Some(o.project.clone()));
                     self.clear_history();
                     crate::editor::set_files(&o.files);
                     let dir = o.project_dir.clone();
@@ -1789,6 +1843,7 @@ impl Ctx {
                         self.record(before);
                     }
                     self.project.set(Some(o.project.clone()));
+                    self.disk.set_value(Some(o.project.clone()));
                     crate::editor::set_files(&o.files);
                     self.open.set(Some(o));
                     self.refresh_preview(Refresh::External).await;
@@ -1830,6 +1885,7 @@ impl Ctx {
                 && self.project_dir().as_deref() == Some(o.project_dir.as_str())
             {
                 self.project.set(Some(o.project.clone()));
+                self.disk.set_value(Some(o.project.clone()));
                 crate::editor::set_files(&o.files);
                 self.open.set(Some(o));
                 self.save.set(Save::Saved);

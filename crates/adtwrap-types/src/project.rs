@@ -1671,6 +1671,33 @@ impl Variant {
 }
 
 impl Project {
+    /// The Windows architectures the package can be offered on, as `x86`, `x64`, `arm64`:
+    /// what its variants are for, else what the app's own architecture runs on (a 32-bit
+    /// app runs on 64-bit Windows too).
+    pub fn os_architectures(&self) -> Vec<&'static str> {
+        let mut out: Vec<&'static str> = self
+            .variants
+            .iter()
+            .filter_map(|v| v.arch)
+            .map(|a| match a {
+                VariantArch::X86 => "x86",
+                VariantArch::X64 => "x64",
+                VariantArch::Arm64 => "arm64",
+            })
+            .collect();
+        if out.is_empty() || self.variants.iter().any(|v| v.arch.is_none()) {
+            out.extend(match self.app.arch {
+                Arch::X86 => &["x86", "x64"][..],
+                Arch::X64 => &["x64"][..],
+                Arch::Arm64 => &["arm64"][..],
+            });
+        }
+        let order = |a: &&str| ["x86", "x64", "arm64"].iter().position(|x| x == a);
+        out.sort_by_key(order);
+        out.dedup();
+        out
+    }
+
     /// Whether a variant has detection rules of its own, which only a script can apply.
     pub fn has_variant_detection(&self) -> bool {
         self.variants
@@ -1813,6 +1840,35 @@ impl DetectionRule {
 #[cfg(test)]
 mod requirement_tests {
     use super::*;
+
+    #[test]
+    fn a_package_is_offered_where_its_variants_run() {
+        let mut p = Project::new(App::new("V", "A", "1.0"));
+        assert_eq!(p.os_architectures(), ["x64"]);
+        p.app.arch = Arch::X86;
+        assert_eq!(p.os_architectures(), ["x86", "x64"]);
+        p.app.arch = Arch::X64;
+        p.variants = vec![
+            Variant {
+                name: "x64".into(),
+                arch: Some(VariantArch::X64),
+                ..Default::default()
+            },
+            Variant {
+                name: "x86".into(),
+                arch: Some(VariantArch::X86),
+                ..Default::default()
+            },
+        ];
+        assert_eq!(p.os_architectures(), ["x86", "x64"]);
+        // A variant for a language only runs on the app's own architecture.
+        p.variants = vec![Variant {
+            name: "sv".into(),
+            language: Some("SV".into()),
+            ..Default::default()
+        }];
+        assert_eq!(p.os_architectures(), ["x64"]);
+    }
 
     #[test]
     fn shared_requirements_win_and_older_ones_still_count() {
