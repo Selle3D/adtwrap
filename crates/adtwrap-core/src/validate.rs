@@ -84,6 +84,47 @@ pub fn validate(
         for (i, action) in project.actions(kind).iter().enumerate() {
             let at = format!("{}[{i}]", kind.key());
             out.extend(validate_action(catalog, &at, action));
+            let msi = action.command.as_deref().is_some_and(|c| {
+                [
+                    "Start-ADTMsiProcess",
+                    "Start-ADTMsiProcessAsUser",
+                    "Start-ADTMspProcess",
+                ]
+                .iter()
+                .any(|m| m.eq_ignore_ascii_case(c))
+            });
+            if action.enabled
+                && action.hides_arguments()
+                && msi
+                && let Some(key) = action.secret_looking_param()
+            {
+                out.push(Diagnostic::warning(
+                    format!("{at}.params.{key}"),
+                    format!(
+                        "{key} is kept out of the toolkit log, but Windows Installer's own log \
+                         of the MSI still shows it in plain text"
+                    ),
+                ));
+            }
+            if action.enabled
+                && !action.hides_arguments()
+                && let Some(key) = action.secret_looking_param()
+            {
+                out.push(Diagnostic::warning(
+                    format!("{at}.params.{key}"),
+                    if action.can_hide_arguments() {
+                        format!(
+                            "{key} looks like it holds a licence key or password; turn on \
+                             \"Hide the arguments\" to keep it out of the log and the documents"
+                        )
+                    } else {
+                        format!(
+                            "{key} looks like it holds a licence key or password, and this \
+                             command cannot keep it out of the log"
+                        )
+                    },
+                ));
+            }
             for (key, value) in &action.params {
                 if FILE_PARAMS.iter().any(|p| p.eq_ignore_ascii_case(key)) {
                     for name in file_names(value) {
@@ -1328,6 +1369,46 @@ mod tests {
         p.source.as_mut().unwrap().shortcuts[0].advertised = false;
         p.install[0].params.shift_remove("AdditionalArgumentList");
         assert!(!warned(&p));
+    }
+
+    #[test]
+    fn a_licence_key_in_the_arguments_is_flagged_until_hidden() {
+        let at = |p: &Project| {
+            run(p, &["7z.msi", "setup.exe"])
+                .into_iter()
+                .filter(|d| d.message.contains("licence key"))
+                .map(|d| d.location)
+                .collect::<Vec<_>>()
+        };
+        let mut p = project();
+        assert!(at(&p).is_empty());
+        p.install[0] = p.install[0]
+            .clone()
+            .with("AdditionalArgumentList", "PIDKEY=ABCDE-12345");
+        assert_eq!(at(&p), ["install[0].params.AdditionalArgumentList"]);
+        p.install[0] = p.install[0].clone().with("SecureArgumentList", true);
+        assert!(at(&p).is_empty());
+        // The MSI's own log still has it.
+        assert!(
+            run(&p, &["7z.msi"])
+                .iter()
+                .any(|d| d.location == "install[0].params.AdditionalArgumentList"
+                    && d.message.contains("Windows Installer's own log"))
+        );
+        // A script step cannot hide anything, and is not looked at.
+        p.install.push(
+            Action::command(Phase::Post, "Write-ADTLogEntry", "x").with("Message", "PASSWORD=1"),
+        );
+        assert!(at(&p).is_empty());
+        p.install.push(
+            Action::command(Phase::Post, "Start-ADTProcess", "x")
+                .with("FilePath", "setup.exe")
+                .with(
+                    "ArgumentList",
+                    ParamValue::Array(vec!["/S".into(), "/serialnumber=1".into()]),
+                ),
+        );
+        assert_eq!(at(&p), ["install[2].params.ArgumentList"]);
     }
 
     #[test]
