@@ -26,6 +26,9 @@ pub struct Project {
     /// How Intune delivers the app beyond what the package itself says.
     #[serde(default, skip_serializing_if = "IntuneDelivery::is_empty")]
     pub intune: IntuneDelivery,
+    /// How Configuration Manager delivers the app: the deployment type's settings.
+    #[serde(default, skip_serializing_if = "ConfigMgrDelivery::is_empty")]
+    pub configmgr: ConfigMgrDelivery,
     #[serde(default)]
     pub behaviour: Behaviour,
     /// Overrides for `Config\config.psd1`, keyed by section then key.
@@ -65,6 +68,7 @@ impl Project {
             deployment: Deployment::default(),
             portal: Portal::default(),
             intune: IntuneDelivery::default(),
+            configmgr: ConfigMgrDelivery::default(),
             behaviour: Behaviour::default(),
             config: BTreeMap::new(),
             source: None,
@@ -777,6 +781,118 @@ impl IntuneDelivery {
     pub fn is_empty(&self) -> bool {
         *self == Self::default()
     }
+}
+
+/// How Configuration Manager delivers the app: the script deployment type's run time, user
+/// experience, restart, requirements, dependencies and the applications it supersedes.
+/// Nothing here deploys the app to a collection: that is done in the console.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct ConfigMgrDelivery {
+    /// Maximum allowed run time in minutes; 60 when not set.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_run_minutes: Option<u32>,
+    /// Estimated installation time in minutes; 15 when not set.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub estimated_run_minutes: Option<u32>,
+    /// Installation program visibility; hidden when not set.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub visibility: Option<CmVisibility>,
+    /// "Allow users to view and interact with the program installation": needed for the
+    /// toolkit's dialogs to reach the user when it runs as SYSTEM in Interactive mode.
+    #[serde(skip_serializing_if = "is_false")]
+    pub user_interaction: bool,
+    /// What Configuration Manager does about a restart; by default the return code says.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub restart: Option<CmRestart>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min_free_disk_mb: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min_memory_mb: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min_processors: Option<u32>,
+    /// Applications that must be on the device first, by their name in Configuration Manager.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub dependencies: Vec<CmDependency>,
+    /// Applications this one supersedes, by their name in Configuration Manager.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub supersedes: Vec<CmSupersedence>,
+}
+
+impl ConfigMgrDelivery {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// Installation program visibility (`-UserInteractionMode`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CmVisibility {
+    #[default]
+    Hidden,
+    Normal,
+    Minimized,
+    Maximized,
+}
+
+impl CmVisibility {
+    pub fn cmdlet(self) -> &'static str {
+        match self {
+            Self::Hidden => "Hidden",
+            Self::Normal => "Normal",
+            Self::Minimized => "Minimized",
+            Self::Maximized => "Maximized",
+        }
+    }
+}
+
+/// What Configuration Manager does after the install (`-RebootBehavior`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CmRestart {
+    /// As the return code says.
+    #[default]
+    BasedOnExitCode,
+    /// No specific action.
+    NoAction,
+    /// The program might force a restart.
+    ProgramReboot,
+    /// Configuration Manager forces a mandatory restart.
+    ForceReboot,
+}
+
+impl CmRestart {
+    pub fn cmdlet(self) -> &'static str {
+        match self {
+            Self::BasedOnExitCode => "BasedOnExitCode",
+            Self::NoAction => "NoAction",
+            Self::ProgramReboot => "ProgramReboot",
+            Self::ForceReboot => "ForceReboot",
+        }
+    }
+}
+
+/// An application that must be on the device before this one.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CmDependency {
+    /// The application's name in Configuration Manager.
+    pub application: String,
+    /// Install it automatically when it is missing.
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    pub auto_install: bool,
+}
+
+/// An application this one supersedes.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CmSupersedence {
+    /// The application's name in Configuration Manager.
+    pub application: String,
+    /// Uninstall it before this one is installed; otherwise this one upgrades it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub uninstall: bool,
 }
 
 /// What Intune does about a restart after the install (`deviceRestartBehavior`).

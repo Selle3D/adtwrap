@@ -1090,7 +1090,9 @@ fn msi_options(c: Ctx, k: DeploymentKind, i: usize) -> impl IntoView {
         })
         .flatten()
     };
-    let is_install = move || {
+    // Memos, so that an edit elsewhere in the project does not rebuild the panel and its
+    // inputs (which would drop the focus).
+    let is_install = Memo::new(move |_| {
         get(c, k, i, |a| {
             a.command
                 .as_deref()
@@ -1101,7 +1103,7 @@ fn msi_options(c: Ctx, k: DeploymentKind, i: usize) -> impl IntoView {
                 .as_ref()
                 .and_then(ParamValue::as_str)
                 .is_none_or(|v| v.eq_ignore_ascii_case("Install"))
-    };
+    });
     // Writes a list parameter under its existing spelling; an empty list removes it.
     let put = move |name: &'static str, list: Vec<String>| {
         set(c, k, i, &format!("params.{name}"), |a| {
@@ -1136,7 +1138,7 @@ fn msi_options(c: Ctx, k: DeploymentKind, i: usize) -> impl IntoView {
         })
     };
     // The MSI's own public properties, when the step installs the source MSI.
-    let properties = move || {
+    let properties = Memo::new(move |_| {
         let file = param("FilePath")
             .as_ref()
             .and_then(ParamValue::as_str)
@@ -1149,7 +1151,7 @@ fn msi_options(c: Ctx, k: DeploymentKind, i: usize) -> impl IntoView {
                 .map(|s| s.properties.clone())
                 .unwrap_or_default()
         })
-    };
+    });
     let transforms_view = move || {
         let chosen = string_list(param("Transforms").as_ref());
         let available: Vec<String> = package_files(".mst")
@@ -1227,7 +1229,7 @@ fn msi_options(c: Ctx, k: DeploymentKind, i: usize) -> impl IntoView {
             .into_any()
     };
     let properties_view = move || {
-        let props = properties();
+        let props = properties.get();
         if props.is_empty() {
             return None;
         }
@@ -1263,7 +1265,7 @@ fn msi_options(c: Ctx, k: DeploymentKind, i: usize) -> impl IntoView {
     };
     let log_id = format!("{}[{i}].msi.LogFileName", k.key());
     move || {
-        is_install().then(|| {
+        is_install.get().then(|| {
             let log_id = log_id.clone();
             view! {
                 <div class="field-label mt-10">"MSI options"</div>

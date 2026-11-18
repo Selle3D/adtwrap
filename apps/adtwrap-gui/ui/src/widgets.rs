@@ -220,10 +220,11 @@ pub fn select(
             <label>{label}</label>
             <select aria-label=label
                 prop:disabled=move || c.read_only()
+                prop:value=move || read(get)
                 on:change=move |ev| { let v = event_target_value(&ev); c.edit_at(key, |p| set(p, v)) }>
                 {options.iter().map(|(v, l)| {
                     let v = *v;
-                    view! { <option value=v selected=move || read(get) == v>{*l}</option> }
+                    view! { <option value=v prop:selected=move || read(get) == v>{*l}</option> }
                 }).collect_view()}
             </select>
         </div>

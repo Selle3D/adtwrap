@@ -93,7 +93,11 @@ The **Publish** step hands a build to the deployment tools. Build first; it uses
 
 - **Configuration Manager.** "Dry run (WhatIf)" shows what `Publish-SCCM.ps1` would do;
   "Publish" copies the content to the company's content share, creates the application and
-  its detection script, and distributes it. The window needs the Configuration Manager console
+  its detection script, and distributes it. "Configuration Manager delivery" sets the
+  deployment type's run times, visibility, user interaction, restart, minimum requirements
+  (disk space, memory, processors), dependencies and the applications it supersedes; the
+  script checks that those applications are in the site before it copies anything. The
+  window needs the Configuration Manager console
   on the same computer. adtwrap makes the script again from the project and company settings
   and refuses to run the one in `Release\SCCM` if it differs, so build again after any change.
   Its output shows line by line, and Cancel (or closing the window) stops it and everything
