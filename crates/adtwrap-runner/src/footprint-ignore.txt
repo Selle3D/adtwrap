@@ -43,6 +43,14 @@ file:C:\Users\*\AppData\Roaming\Microsoft\Windows\PowerShell\PSReadLine\*
 
 # Machine registry
 registry:HKLM\SOFTWARE\Microsoft\Wbem\*
+registry:HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\SRUM\*
+registry:HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModel\StateRepository\*
+registry:HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModel\StateChange\*
+registry:HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModel\StateRepositoryStatus\*
+registry:HKLM\SOFTWARE\Microsoft\SecurityManager\CapAuthz\*
+registry:HKLM\SOFTWARE\WOW6432Node\Microsoft\SecurityManager\CapAuthz\*
+registry:HKCR\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\*
+registry:HKLM\SOFTWARE\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\*
 registry:HKLM\SOFTWARE\Microsoft\Cryptography\*
 registry:HKLM\SOFTWARE\Microsoft\SystemCertificates\*
 registry:HKLM\SOFTWARE\Microsoft\EnterpriseCertificates\*

@@ -132,6 +132,11 @@ All notable changes to adtwrap are listed here. The format follows
 - On the Publish step the values for the admin center follow edits at once; a dependency on a
   package the company does not have is pointed out on the card; the step rail stays in view
   at 960 px; lock times are shown in a readable form.
+- Windows Sandbox tests no longer report Windows's own resource-usage counter, or what
+  Windows records around any MSIX, as left behind by the uninstall.
+- An uninstall that failed is not taken as what to clean up after.
+- A new version from an installer for another architecture takes that architecture.
+- Where no variant is for the computer, the toolkit log says so.
 
 ## [0.5.0] - 2026-11-17
 

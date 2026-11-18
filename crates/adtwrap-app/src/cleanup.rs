@@ -54,6 +54,17 @@ pub fn cleanup_suggestions(
     else {
         return Ok(Cleanup::default());
     };
+    // An uninstall that failed left everything; that is not what to clean up after.
+    if !matches!(run.exit_code, 0 | 1605 | 1641 | 3010) {
+        return Ok(Cleanup {
+            when: run.when.clone(),
+            suggestions: Vec::new(),
+            notes: vec![format!(
+                "The last uninstall ended with exit code {}, so what it left is not cleanup: make the uninstall work first.",
+                run.exit_code
+            )],
+        });
+    }
     // Judged again with today's ignore lists: a run from before a noise pattern was added
     // would suggest removing Windows's own entries.
     let mut fp = run.footprint.clone().expect("checked");

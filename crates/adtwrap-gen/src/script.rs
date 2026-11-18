@@ -389,6 +389,22 @@ fn deployment_function(kind: DeploymentKind, p: &Project, catalog: &Catalog) -> 
             Phase::Post => "    $adtSession.InstallPhase = \"Post-$($adtSession.DeploymentType)\"",
         }));
         if phase == Phase::Pre {
+            // Where no variant is for this computer the variants' steps all skip; the log
+            // says so, or the deployment ends well having done nothing.
+            let places: Vec<String> = p
+                .variants
+                .iter()
+                .filter_map(|v| v.deploy_condition())
+                .map(|c| format!("({c})"))
+                .collect();
+            if !places.is_empty() && places.len() == p.variants.len() {
+                let t = |s: String| tagged("variants", s).fields(["variants".to_string()]);
+                out.push(t(String::new()));
+                out.push(t(format!("    if (-not ({}))", places.join(" -or "))));
+                out.push(t("    {".into()));
+                out.push(t("        Write-ADTLogEntry -Message 'No variant of this package is for this computer (architecture or Windows display language): its steps are skipped.' -Severity 2".into()));
+                out.push(t("    }".into()));
+            }
             out.extend(pre_behaviour(kind, &p.behaviour));
             if kind == DeploymentKind::Install {
                 out.extend(upgrade(&p.upgrade));
@@ -1111,6 +1127,14 @@ mod tests {
                 "if ($envOSArchitecture -eq 'X86' -and $currentUILanguage -eq 'SV') # Swedish x86",
             )
             .unwrap_or_else(|| panic!("{text}"));
+        // Where no variant applies, the log says why nothing ran.
+        assert!(
+            text.contains(
+                "if (-not (($envOSArchitecture -eq 'X86' -and $currentUILanguage -eq 'SV')))"
+            ),
+            "{text}"
+        );
+        assert!(text.contains("No variant of this package is for this computer"));
         // The step's own condition sits inside.
         assert!(text[at..].find("if (Test-Path 'a')").is_some());
         if let Some(parsed) = crate::ps::parsed::parse(text) {

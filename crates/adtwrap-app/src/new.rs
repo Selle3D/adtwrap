@@ -385,7 +385,17 @@ pub fn new_version(
         std::fs::copy(i, &dest).map_err(io(&dest))?;
         let old = ProjectDir::open(project_dir)?.project.source;
         let mut pd = ProjectDir::open(&next.project())?;
-        let new = adtwrap_inspect::suggest(&info).project.source;
+        let proposal = adtwrap_inspect::suggest(&info).project;
+        // An installer for another architecture: the package is for that one now.
+        if info.arch.is_some() && proposal.app.arch != pd.project.app.arch {
+            changes.push(format!(
+                "the architecture is now {}, the new installer's (it was {})",
+                proposal.app.arch.as_str(),
+                pd.project.app.arch.as_str()
+            ));
+            pd.project.app.arch = proposal.app.arch;
+        }
+        let new = proposal.source;
         let moved = match (&old, &new) {
             (Some(o), Some(n)) => retarget(&mut pd.project, o, n),
             _ => 0,
