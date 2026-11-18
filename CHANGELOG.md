@@ -7,12 +7,59 @@ All notable changes to adtwrap are listed here. The format follows
 
 ### Added
 
-- Intune delivery: the maximum installation time, the device restart behaviour, minimum
-  disk space, memory, processors and CPU speed, requirement scripts and dependencies are set
-  per package (`[intune]` in `adtwrap.toml`) or as a template's standard, and sent when the
-  app is published. A dependency is another package of the company, found in its newest
-  version published to Intune, or an Intune app id. Detection can go to Intune as its own
-  MSI, file and registry rules. The app is still assigned in the admin center.
+- Intune delivery: the maximum installation time, the device restart behaviour and
+  requirement scripts are set per package (`[intune]` in `adtwrap.toml`) or as a template's
+  standard, and sent when the app is published. Detection can go to Intune as its own MSI,
+  file and registry rules. The app is still assigned in the admin center.
+- Requirements and dependencies once for every deployment tool (`[requirements]` and
+  `[[dependencies]]`, the Publish step's "Requirements and dependencies" card): minimum disk
+  space, memory, processors and CPU speed (Intune only), and apps that must be there first.
+  A dependency is another package of the company, `Vendor\App` (its newest version) or
+  `Vendor\App\Version`, an Intune app id, a Configuration Manager application, or several of
+  these. Intune finds a package in its newest version published from adtwrap;
+  `Publish-SCCM.ps1` names it by the application that package's own script creates, and a
+  build warns about a package it cannot find. Templates fill these.
+- Configuration Manager delivery on par with Intune (`[configmgr]`, the Publish step's
+  "Configuration Manager delivery" card): maximum and estimated run time, installation
+  program visibility, user interaction, restart behaviour, and the applications this one
+  supersedes. `Publish-SCCM.ps1` checks that every named application is in the site before
+  it copies anything, and README-DEPLOY lists the deployment type's settings.
+- Installer variants: one package with an installer for each architecture (x64, x86, Arm64)
+  or Windows display language. A step that belongs to a variant runs only there, and a
+  variant's own detection rules count only there. "Import installer as variant…" adds a
+  second installer with its steps and rules, and makes the first one a variant too.
+- MSIX and APPX packages and bundles: read from their manifest (name, publisher, version,
+  architectures, applications, logo, package family name) and provisioned for every user,
+  removed for every user on uninstall, and detected by the provisioned package and version.
+  The device must trust the package's signer; the install says so when it does not.
+- MSI options in the Actions step: the MSI's own public properties with their values,
+  transforms in order, patches and the log name. Warnings when an MSI does not set
+  `ALLUSERS` and would install for SYSTEM, and when a transform changes the ProductCode that
+  detection, uninstall and repair still use.
+- The shortcuts an MSI creates, in the Source step and the packaging report, with a warning
+  for advertised shortcuts (which can start a repair as the user) unless
+  `DISABLEADVTSHORTCUTS=1` is set.
+- The file types an MSI registers (Extension and Registry tables), in the Source step and the
+  packaging report, with a note for advertised ones. New File types snippets: register a file
+  type for the app, remove it again (leaving what other apps registered), set default apps
+  with a policy file, and remove that policy.
+- Installer framework options for EXE setups: install folder, log, components, tasks, answer
+  and response files where the framework takes them (Inno Setup, NSIS, InstallShield, WiX
+  Burn, Advanced Installer, install4j, InstallBuilder), set in a panel under the install step.
+- Unpack an EXE setup's MSI (Advanced Installer, InstallShield) or record an InstallShield
+  `setup.iss` in Windows Sandbox, from the Actions step or `adtwrap sandbox unpack` and
+  `adtwrap sandbox record`, so the vendor's setup never runs on the packager's computer.
+- More welcome dialog options in Behaviour: a last day for deferral, deferral only while the
+  apps to close run, a pause before asking again after a deferral, what the countdown does
+  when it runs out (close the apps, close them even while deferral is possible, or go on
+  installing), asking to save documents, and the disk space the install needs.
+- "Hide the arguments" on the steps whose command takes `-SecureArgumentList`: licence keys
+  and passwords stay out of the toolkit log and the package documents. Validation warns when
+  an argument looks like one and is not hidden, and says that Windows Installer's own log of
+  an MSI still shows its properties.
+- "Check on this computer" in the Upgrade step: the installed applications each rule
+  matches and whether the toolkit would remove them, with the reason when it would not, read
+  from the registry as `Uninstall-ADTApplication` reads it. Nothing is removed.
 - Return codes by type: besides success and restart codes, a package names its hard restart
   codes, retry codes (the install did not run) and failure codes (`hard_reboot_exit_codes`,
   `retry_exit_codes`, `failure_exit_codes`). Intune gets each code with its type, Configuration
@@ -23,6 +70,27 @@ All notable changes to adtwrap are listed here. The format follows
   disable a scheduled task, and import a certificate for the machine and remove it.
 - Validation warns when a package installed as SYSTEM detects through HKCU or the user's
   profile, which detection running as SYSTEM never finds.
+
+### Changed
+
+- Requirements and dependencies kept under `[intune]` or `[configmgr]` by an earlier adtwrap
+  still count, but the shared ones win; validation points them out, and "Move them here" on
+  the Publish step moves them, keeping the stricter requirement.
+- With deferral allowed, the welcome dialog gets the number of deferrals and the number of
+  days together; before, a number of days replaced the number of deferrals.
+- "Use what the test found" leaves out the uninstall step's arguments when the installer
+  registers a quiet uninstall command, which the toolkit then runs as it is.
+
+### Fixed
+
+- A drop-down list showed the wrong choice after Undo or Redo, and some fields lost focus
+  while typing.
+- The packaging report ran its Behaviour items together on one line and missed blank lines
+  before some headings; README-DEPLOY missed them before its Configuration Manager and Intune
+  headings.
+- A Windows Sandbox session kept the detection script of its first build after a new build
+  was put into it.
+- Validation took an Intune app id without braces for a wrong one.
 
 ## [0.5.0] - 2026-11-17
 
