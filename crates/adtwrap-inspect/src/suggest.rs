@@ -27,12 +27,12 @@ pub fn suggest(info: &InstallerInfo) -> Proposal {
     let mut prov = Provenance::new();
     let mut missing = Vec::new();
     let is_msi = info.kind == InstallerKind::Msi;
-    let src = |field: &str| {
-        if is_msi {
-            format!("MSI {field}")
-        } else {
-            format!("EXE version info {field}")
-        }
+    let is_msix = info.kind == InstallerKind::Msix;
+    let is_exe = info.kind == InstallerKind::Exe;
+    let src = |field: &str| match info.kind {
+        InstallerKind::Msi => format!("MSI {field}"),
+        InstallerKind::Msix => format!("MSIX manifest {field}"),
+        InstallerKind::Exe => format!("EXE version info {field}"),
     };
 
     let vendor = info.manufacturer.clone().inspect(|_| {
@@ -40,6 +40,8 @@ pub fn suggest(info: &InstallerInfo) -> Proposal {
             "app.vendor".into(),
             src(if is_msi {
                 "Manufacturer"
+            } else if is_msix {
+                "PublisherDisplayName"
             } else {
                 "CompanyName"
             }),
@@ -50,17 +52,31 @@ pub fn suggest(info: &InstallerInfo) -> Proposal {
         .clone()
         .map(|v| short_version(&v))
         .inspect(|_| {
-            prov.insert("app.version".into(), src("ProductVersion"));
+            prov.insert(
+                "app.version".into(),
+                src(if is_msix {
+                    "Identity Version"
+                } else {
+                    "ProductVersion"
+                }),
+            );
         });
     let name = info
         .product_name
         .clone()
         .map(|n| clean_name(&n, version.as_deref()))
         .inspect(|_| {
-            prov.insert("app.name".into(), src("ProductName"));
+            prov.insert(
+                "app.name".into(),
+                src(if is_msix {
+                    "DisplayName"
+                } else {
+                    "ProductName"
+                }),
+            );
         });
     // An EXE without version information still has a telling file name.
-    let from_file = (!is_msi).then(|| name_from_file(&info.file_name)).flatten();
+    let from_file = is_exe.then(|| name_from_file(&info.file_name)).flatten();
     let name = name.or_else(|| {
         let n = from_file.as_ref().map(|(n, _)| n.clone())?;
         prov.insert("app.name".into(), "file name".into());
@@ -100,13 +116,15 @@ pub fn suggest(info: &InstallerInfo) -> Proposal {
                     "MSI summary Template {}",
                     info.template.as_deref().unwrap_or_default()
                 )
+            } else if is_msix {
+                "MSIX manifest ProcessorArchitecture".into()
             } else {
                 "EXE PE header (stub)".into()
             },
         );
     }
     // A 32-bit stub says little; a file name that says 64-bit says more.
-    if !is_msi && app.arch == Arch::X86 && says_64_bit(&info.file_name) {
+    if is_exe && app.arch == Arch::X86 && says_64_bit(&info.file_name) {
         app.arch = Arch::X64;
         prov.insert(
             "app.arch".into(),
@@ -125,7 +143,11 @@ pub fn suggest(info: &InstallerInfo) -> Proposal {
     project.source = Some(SourceInfo {
         file: info.file_name.clone(),
         sha256: Some(info.sha256.clone()),
-        framework: info.framework.map(|f| f.name.to_string()),
+        framework: if is_msix {
+            Some("MSIX".into())
+        } else {
+            info.framework.map(|f| f.name.to_string())
+        },
         product_code: info.product_code.clone(),
         upgrade_code: info.upgrade_code.clone(),
         product_version: info.product_version.clone(),
@@ -141,17 +163,17 @@ pub fn suggest(info: &InstallerInfo) -> Proposal {
         properties: info.properties.clone(),
     });
 
-    if is_msi {
-        msi_actions(info, &mut project, &mut prov);
-    } else {
-        exe_actions(info, &mut project, &mut prov);
+    match info.kind {
+        InstallerKind::Msi => msi_actions(info, &mut project, &mut prov),
+        InstallerKind::Msix => msix_actions(info, &mut project, &mut prov),
+        InstallerKind::Exe => exe_actions(info, &mut project, &mut prov),
     }
 
     // Installers that only install for the user who runs them (VS Code's "UserSetup",
     // Squirrel) are deployed in that user's context, without administrator rights.
     let user_setup = info.file_name.to_ascii_lowercase().contains("usersetup")
         || info.framework.is_some_and(|f| f.id == "squirrel");
-    if !is_msi && user_setup {
+    if is_exe && user_setup {
         project.deployment.install_as = adtwrap_types::InstallAs::User;
         project.deployment.require_admin = false;
         prov.insert(
@@ -176,7 +198,11 @@ pub fn suggest(info: &InstallerInfo) -> Proposal {
     if !procs.is_empty() {
         prov.insert(
             "behaviour.processes_to_close".into(),
-            "MSI File table".into(),
+            if is_msix {
+                "MSIX manifest Applications".into()
+            } else {
+                "MSI File table".into()
+            },
         );
         project.behaviour.processes_to_close = procs;
     }
@@ -253,6 +279,48 @@ fn msi_actions(info: &InstallerInfo, project: &mut Project, prov: &mut Provenanc
             "MSI ProductCode and ProductVersion".into(),
         );
     }
+}
+
+/// A PowerShell string in single quotes.
+fn ps_text(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "''"))
+}
+
+/// An MSIX is provisioned: installed for every user of the device, those who sign in later
+/// too. Uninstall removes the provisioning and the copies users already have. Detection
+/// looks for the provisioned package at this version or later.
+fn msix_actions(info: &InstallerInfo, project: &mut Project, prov: &mut Provenance) {
+    let Some(id) = &info.msix else {
+        return;
+    };
+    let name = ps_text(&id.name);
+    let version = ps_text(info.product_version.as_deref().unwrap_or("0.0.0.0"));
+    project.install.push(Action {
+        description: Some("Provision the MSIX for every user".into()),
+        phase: Phase::Main,
+        script: Some(format!(
+            "try {{\n    Add-AppxProvisionedPackage -Online -PackagePath (Join-Path -Path $adtSession.DirFiles -ChildPath {}) -SkipLicense | Out-Null\n}}\ncatch {{\n    # 0x800B0109: the signer's certificate chains to a root the device does not trust.\n    if (\"$_\" -match '0x800b0109') {{\n        throw \"The device does not trust the MSIX's signer; deploy its certificate to Trusted People or Trusted Root first. $_\"\n    }}\n    throw\n}}",
+            ps_text(&info.file_name)
+        )),
+        ..Action::default()
+    });
+    prov.insert("install[0]".into(), "MSIX".into());
+    project.uninstall.push(Action {
+        description: Some("Remove the MSIX for every user".into()),
+        phase: Phase::Main,
+        script: Some(format!(
+            "Get-AppxProvisionedPackage -Online | Where-Object -Property DisplayName -EQ -Value {name} | Remove-AppxProvisionedPackage -Online | Out-Null\nGet-AppxPackage -AllUsers -Name {name} | Remove-AppxPackage -AllUsers"
+        )),
+        ..Action::default()
+    });
+    prov.insert("uninstall[0]".into(), "MSIX".into());
+    project.detection.push(DetectionRule::Script {
+        script: format!(
+            "# The package provisioned at this version or later; {family}.\n$p = Get-AppxProvisionedPackage -Online | Where-Object {{ $_.DisplayName -eq {name} -and [System.Version]$_.Version -ge [System.Version]{version} }}\nif ($p) {{ 'Installed' }}",
+            family = id.family_name
+        ),
+    });
+    prov.insert("detection[0]".into(), "MSIX manifest Identity".into());
 }
 
 fn exe_actions(info: &InstallerInfo, project: &mut Project, prov: &mut Provenance) {
@@ -458,6 +526,50 @@ mod tests {
         };
         assert_eq!(signer(true).as_deref(), Some("Google LLC"));
         assert_eq!(signer(false), None);
+    }
+
+    #[test]
+    fn an_msix_is_provisioned_and_detected_by_its_name() {
+        let mut info = InstallerInfo::new(
+            InstallerKind::Msix,
+            std::path::Path::new("Contoso's Notes.msix"),
+            0,
+            String::new(),
+        );
+        info.product_name = Some("Contoso Notes".into());
+        info.manufacturer = Some("Contoso".into());
+        info.product_version = Some("2.4.1.0".into());
+        info.arch = Some("x64".into());
+        info.executables = vec!["Notes.exe".into()];
+        info.msix = Some(crate::MsixIdentity {
+            name: "Contoso.Notes".into(),
+            publisher: "CN=Contoso".into(),
+            family_name: "Contoso.Notes_abc".into(),
+            architectures: vec!["x64".into()],
+        });
+        let p = suggest(&info).project;
+        assert_eq!(p.app.name, "Contoso Notes");
+        assert_eq!(p.app.version, "2.4.1");
+        assert_eq!(
+            p.source.as_ref().unwrap().framework.as_deref(),
+            Some("MSIX")
+        );
+        let install = p.install[0].script.as_deref().unwrap();
+        assert!(install.contains("Add-AppxProvisionedPackage -Online -PackagePath (Join-Path -Path $adtSession.DirFiles -ChildPath 'Contoso''s Notes.msix') -SkipLicense"), "{install}");
+        let uninstall = p.uninstall[0].script.as_deref().unwrap();
+        assert!(uninstall.contains("Remove-AppxProvisionedPackage -Online"));
+        assert!(uninstall.contains(
+            "Get-AppxPackage -AllUsers -Name 'Contoso.Notes' | Remove-AppxPackage -AllUsers"
+        ));
+        let DetectionRule::Script { script } = &p.detection[0] else {
+            panic!("{:?}", p.detection);
+        };
+        assert!(
+            script.contains("$_.DisplayName -eq 'Contoso.Notes'")
+                && script.contains("[System.Version]'2.4.1.0'"),
+            "{script}"
+        );
+        assert_eq!(p.behaviour.processes_to_close.len(), 1);
     }
 
     #[test]

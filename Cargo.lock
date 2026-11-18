@@ -99,8 +99,10 @@ dependencies = [
  "object",
  "serde",
  "sha2",
+ "tempfile",
  "thiserror",
  "windows",
+ "zip",
 ]
 
 [[package]]

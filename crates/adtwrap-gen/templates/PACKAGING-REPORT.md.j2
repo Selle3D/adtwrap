@@ -21,7 +21,7 @@ PSAppDeployToolkit {{ psadt_version }} ({{ psadt_source }}). Template: `{{ templ
 | UpgradeCode | `{{ source.upgrade_code }}` |
 {% endif %}
 {% if source.product_version %}
-| ProductVersion | {{ source.product_version }} |
+| {{ "Version" if source.framework == "MSIX" else "ProductVersion" }} | {{ source.product_version }} |
 {% endif %}
 | Signer | {{ source.signer or "not signed" }} |
 {% if source.shortcuts %}

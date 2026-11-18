@@ -1368,7 +1368,10 @@ pub async fn build(
 pub async fn pick_file(app: AppHandle, kind: String) -> R<Option<String>> {
     let d = app.dialog().file();
     let d = match kind.as_str() {
-        "installer" => d.add_filter("Installers", &["msi", "exe"]),
+        "installer" => d.add_filter(
+            "Installers",
+            &["msi", "exe", "msix", "msixbundle", "appx", "appxbundle"],
+        ),
         "icon" => d.add_filter("Icons", &["png", "ico", "exe", "msi"]),
         "reg" => d.add_filter("Registry files", &["reg"]),
         _ => d,

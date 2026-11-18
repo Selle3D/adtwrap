@@ -186,16 +186,18 @@ fn dropped(c: Ctx, paths: Vec<String>) {
             .map(|(_, x)| x.to_ascii_lowercase())
             .unwrap_or_default()
     };
-    let Some(path) = paths
-        .into_iter()
-        .find(|p| matches!(ext(p).as_str(), "msi" | "exe" | "reg" | "png" | "ico"))
-    else {
-        c.say("Drop an installer (MSI or EXE), a .reg file or an icon (PNG or ICO)");
+    let Some(path) = paths.into_iter().find(|p| {
+        matches!(
+            ext(p).as_str(),
+            "msi" | "exe" | "msix" | "msixbundle" | "appx" | "appxbundle" | "reg" | "png" | "ico"
+        )
+    }) else {
+        c.say("Drop an installer (MSI, MSIX or EXE), a .reg file or an icon (PNG or ICO)");
         return;
     };
     let editing = c.view.get_untracked() == View::Editor && c.project_dir().is_some();
     match ext(&path).as_str() {
-        "msi" | "exe" => {
+        "msi" | "exe" | "msix" | "msixbundle" | "appx" | "appxbundle" => {
             let has_company = c.info.with_untracked(|i| {
                 i.as_ref()
                     .is_some_and(|i| i.settings.active_company.is_some())
