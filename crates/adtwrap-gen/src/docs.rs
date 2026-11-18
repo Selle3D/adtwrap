@@ -180,6 +180,7 @@ fn render(name: &str, p: &Project, info: &DocsInfo) -> Result<String, Error> {
             DetectionRule::Msi { product_code, .. } => Some(product_code.as_str()),
             _ => None,
         }).collect::<Vec<_>>(),
+        configmgr => configmgr_lines(p),
         steps,
         ..minijinja::Value::from_serialize(info),
     };
@@ -189,6 +190,86 @@ fn render(name: &str, p: &Project, info: &DocsInfo) -> Result<String, Error> {
         .render(ctx)
         .map_err(|e| Error::Template(e.to_string()))?;
     Ok(collapse_blank_lines(&text))
+}
+
+/// The Configuration Manager deployment type's settings, one per line, as the console
+/// names them.
+fn configmgr_lines(p: &Project) -> Vec<String> {
+    let cm = &p.configmgr;
+    let mut out = vec![format!(
+        "User experience: installation program visibility {}{}, maximum run time {} minutes, estimated run time {} minutes.",
+        cm.visibility.unwrap_or_default().cmdlet(),
+        if cm.user_interaction {
+            ", users may view and interact with the installation"
+        } else {
+            ""
+        },
+        cm.max_run_minutes.unwrap_or(60),
+        cm.estimated_run_minutes.unwrap_or(15),
+    )];
+    out.push(format!(
+        "Device restart: {}.",
+        match cm.restart.unwrap_or_default() {
+            adtwrap_types::CmRestart::BasedOnExitCode => "determine behavior based on return codes",
+            adtwrap_types::CmRestart::NoAction => "no specific action",
+            adtwrap_types::CmRestart::ProgramReboot =>
+                "the software install program might force a device restart",
+            adtwrap_types::CmRestart::ForceReboot =>
+                "Configuration Manager client will force a mandatory device restart",
+        }
+    ));
+    let mut req = Vec::new();
+    if let Some(v) = cm.min_free_disk_mb {
+        req.push(format!("Disk space on the system drive at least {v} MB"));
+    }
+    if let Some(v) = cm.min_memory_mb {
+        req.push(format!("Total physical memory at least {v} MB"));
+    }
+    if let Some(v) = cm.min_processors {
+        req.push(format!("Number of processors at least {v}"));
+    }
+    if !req.is_empty() {
+        out.push(format!("Requirements: {}.", req.join("; ")));
+    }
+    let named = |v: Vec<String>| v.join(", ");
+    let deps: Vec<String> = cm
+        .dependencies
+        .iter()
+        .filter(|d| !d.application.trim().is_empty())
+        .map(|d| {
+            format!(
+                "`{}`{}",
+                d.application.trim(),
+                if d.auto_install {
+                    " (auto install)"
+                } else {
+                    ""
+                }
+            )
+        })
+        .collect();
+    if !deps.is_empty() {
+        out.push(format!("Dependencies, in one group: {}.", named(deps)));
+    }
+    let sups: Vec<String> = cm
+        .supersedes
+        .iter()
+        .filter(|s| !s.application.trim().is_empty())
+        .map(|s| {
+            format!(
+                "`{}`{}",
+                s.application.trim(),
+                if s.uninstall { " (uninstall)" } else { "" }
+            )
+        })
+        .collect();
+    if !sups.is_empty() {
+        out.push(format!(
+            "Supersedence: every deployment type of {}.",
+            named(sups)
+        ));
+    }
+    out
 }
 
 /// One value to enter in the Intune admin center for a Win32 app, in the order the
@@ -1080,5 +1161,45 @@ mod tests {
             "{second}"
         );
         assert_eq!(second.matches("# Changelog").count(), 1);
+    }
+
+    #[test]
+    fn readme_deploy_names_the_configmgr_delivery() {
+        let mut p = project();
+        let r = readme_deploy(&p, &info(true, true, false)).unwrap();
+        // Headings stand on their own, after a blank line.
+        assert!(
+            r.contains(
+                "together.
+
+## Configuration Manager"
+            ),
+            "{r}"
+        );
+        assert!(
+            r.contains(
+                ".
+
+## Intune"
+            ),
+            "{r}"
+        );
+        assert!(r.contains("6. User experience: installation program visibility Hidden, maximum run time 60 minutes, estimated run time 15 minutes.
+7. Device restart: determine behavior based on return codes.
+"), "{r}");
+        p.configmgr.min_memory_mb = Some(4096);
+        p.configmgr.supersedes.push(adtwrap_types::CmSupersedence {
+            application: "7-Zip 24.08".into(),
+            uninstall: true,
+        });
+        let r = readme_deploy(&p, &info(false, true, false)).unwrap();
+        assert!(
+            r.contains(
+                "8. Requirements: Total physical memory at least 4096 MB.
+9. Supersedence: every deployment type of `7-Zip 24.08` (uninstall).
+"
+            ),
+            "{r}"
+        );
     }
 }

@@ -53,6 +53,7 @@ Codes 60000–68999 are reserved by PSAppDeployToolkit for toolkit outcomes, not
 {% endfor %}
 The script `Release\Detection\{{ detect_script }}` implements all of them together.
 {% if sccm %}
+
 ## Configuration Manager
 
 `Release\SCCM\Publish-SCCM.ps1` does all of the following from a machine with the
@@ -67,7 +68,10 @@ Configuration Manager console (try it with `-WhatIf` first). By hand:
 {% endif %}
 4. Detection method: custom script, `Release\Detection\{{ detect_script }}` (PowerShell).
 5. Return codes: add the restart codes above as soft or hard reboot as listed.
-{% endif %}{% if intune %}
+{% for line in configmgr %}
+{{ loop.index + 5 }}. {{ line }}
+{% endfor %}{% endif %}{% if intune %}
+
 ## Intune
 
 adtwrap's Publish step (or `adtwrap publish intune`) adds the app with these values through

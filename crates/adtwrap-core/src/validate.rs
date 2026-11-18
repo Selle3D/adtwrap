@@ -118,7 +118,52 @@ pub fn validate(
     validate_return_codes(project, &mut out);
     validate_shortcuts(project, &mut out);
     validate_allusers(project, &mut out);
+    validate_configmgr(project, &mut out);
     out
+}
+
+/// What the Configuration Manager console would refuse or what makes no sense.
+fn validate_configmgr(project: &Project, out: &mut Vec<Diagnostic>) {
+    let cm = &project.configmgr;
+    let max = cm.max_run_minutes.unwrap_or(60);
+    if !(15..=720).contains(&max) {
+        out.push(Diagnostic::warning(
+            "configmgr.max_run_minutes",
+            "Configuration Manager takes a maximum run time from 15 to 720 minutes",
+        ));
+    }
+    if cm.estimated_run_minutes.unwrap_or(15) > max {
+        out.push(Diagnostic::warning(
+            "configmgr.estimated_run_minutes",
+            format!("the estimated run time is longer than the maximum run time of {max} minutes"),
+        ));
+    }
+    let lists = cm
+        .dependencies
+        .iter()
+        .map(|d| ("dependencies", &d.application))
+        .enumerate()
+        .chain(
+            cm.supersedes
+                .iter()
+                .map(|s| ("supersedes", &s.application))
+                .enumerate(),
+        );
+    for (i, (list, name)) in lists {
+        if name.trim().is_empty() {
+            out.push(Diagnostic::warning(
+                format!("configmgr.{list}[{i}]"),
+                format!(
+                    "the {} row has no application name and is left out",
+                    if list == "dependencies" {
+                        "dependency"
+                    } else {
+                        "supersedence"
+                    }
+                ),
+            ));
+        }
+    }
 }
 
 /// The MSI property assignments (`NAME=value`) in an MSI step's argument lists, with the
@@ -1213,5 +1258,32 @@ mod tests {
         p.source.as_mut().unwrap().shortcuts[0].advertised = false;
         p.install[0].params.shift_remove("AdditionalArgumentList");
         assert!(!warned(&p));
+    }
+
+    #[test]
+    fn configmgr_run_times_and_names() {
+        let at = |p: &Project| {
+            run(p, &["7z.msi"])
+                .into_iter()
+                .filter(|d| d.location.starts_with("configmgr"))
+                .map(|d| d.location)
+                .collect::<Vec<_>>()
+        };
+        let mut p = project();
+        assert!(at(&p).is_empty());
+        p.configmgr.max_run_minutes = Some(10);
+        assert_eq!(
+            at(&p),
+            [
+                "configmgr.max_run_minutes",
+                "configmgr.estimated_run_minutes"
+            ]
+        );
+        p.configmgr.max_run_minutes = Some(120);
+        p.configmgr.estimated_run_minutes = Some(30);
+        p.configmgr
+            .supersedes
+            .push(adtwrap_types::CmSupersedence::default());
+        assert_eq!(at(&p), ["configmgr.supersedes[0]"]);
     }
 }

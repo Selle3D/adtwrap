@@ -312,3 +312,175 @@ pub fn package_section() -> impl IntoView {
         </section>
     }
 }
+
+/// The Configuration Manager visibility choices, in the console's words.
+pub const CM_VISIBILITY: &[(&str, &str)] = &[
+    ("hidden", "Hidden"),
+    ("normal", "Normal"),
+    ("minimized", "Minimized"),
+    ("maximized", "Maximized"),
+];
+
+/// The Configuration Manager restart choices, in the console's words.
+pub const CM_RESTART: &[(&str, &str)] = &[
+    (
+        "based-on-exit-code",
+        "Determine behavior based on return codes",
+    ),
+    ("no-action", "No specific action"),
+    (
+        "program-reboot",
+        "The software install program might force a device restart",
+    ),
+    (
+        "force-reboot",
+        "Configuration Manager client will force a mandatory device restart",
+    ),
+];
+
+/// Configuration Manager delivery for the open package, on the Publish step: what
+/// Publish-SCCM.ps1 gives the deployment type.
+pub fn configmgr_section() -> impl IntoView {
+    use adtwrap_types::{CmDependency, CmRestart, CmSupersedence, CmVisibility};
+    let c = ctx();
+    let deps = move || {
+        c.project
+            .with(|p| p.as_ref().map_or(0, |p| p.configmgr.dependencies.len()))
+    };
+    let sups = move || {
+        c.project
+            .with(|p| p.as_ref().map_or(0, |p| p.configmgr.supersedes.len()))
+    };
+    let problems = move || {
+        let list: Vec<_> = c.preview.with(|p| {
+            p.iter()
+                .flat_map(|p| p.diagnostics.iter())
+                .filter(|d| d.location.starts_with("configmgr"))
+                .cloned()
+                .collect()
+        });
+        (!list.is_empty()).then(|| crate::steps::diag_list(list))
+    };
+    // One row of either list: the application's name, a switch, Remove.
+    let row = move |list: &'static str, i: usize| {
+        let deps = list == "dependencies";
+        let key = format!("configmgr.{list}[{i}]");
+        let (k1, k2, k3) = (key.clone(), key.clone(), key.clone());
+        let name = move || {
+            c.project.with(|p| {
+                p.as_ref()
+                    .and_then(|p| {
+                        let cm = &p.configmgr;
+                        if deps {
+                            cm.dependencies.get(i).map(|d| d.application.clone())
+                        } else {
+                            cm.supersedes.get(i).map(|s| s.application.clone())
+                        }
+                    })
+                    .unwrap_or_default()
+            })
+        };
+        let flag = move || {
+            c.project.with(|p| {
+                p.as_ref().is_some_and(|p| {
+                    let cm = &p.configmgr;
+                    if deps {
+                        cm.dependencies.get(i).is_some_and(|d| d.auto_install)
+                    } else {
+                        cm.supersedes.get(i).is_some_and(|s| s.uninstall)
+                    }
+                })
+            })
+        };
+        let title = if deps { "Dependency" } else { "Supersedes" };
+        view! {
+            <div class="delivery-item" data-key=key>
+                <div class="item-head">
+                    <b>{format!("{title} {}", i + 1)}</b><span class="spacer"></span>
+                    <button class="btn small" type="button" prop:disabled=move || c.read_only()
+                        on:click=move |_| c.edit_at(k1.clone(), move |p| {
+                            let cm = &mut p.configmgr;
+                            if deps { if i < cm.dependencies.len() { cm.dependencies.remove(i); } }
+                            else if i < cm.supersedes.len() { cm.supersedes.remove(i); }
+                        })>"Remove"</button>
+                </div>
+                <div class="grid">
+                    <div class="field wide">
+                        <label>"Application name in Configuration Manager"</label>
+                        <input type="text" aria-label=format!("{title} {} application", i + 1)
+                            prop:value=name prop:readOnly=move || c.read_only()
+                            on:input=move |ev| {
+                                let v = event_target_value(&ev);
+                                c.edit_at(k2.clone(), move |p| {
+                                    let cm = &mut p.configmgr;
+                                    if deps { if let Some(d) = cm.dependencies.get_mut(i) { d.application = v; } }
+                                    else if let Some(s) = cm.supersedes.get_mut(i) { s.application = v; }
+                                })
+                            } />
+                    </div>
+                    <label class="toggle">
+                        <input type="checkbox" prop:checked=flag prop:disabled=move || c.read_only()
+                            on:change=move |ev| {
+                                let v = event_target_checked(&ev);
+                                c.edit_at(k3.clone(), move |p| {
+                                    let cm = &mut p.configmgr;
+                                    if deps { if let Some(d) = cm.dependencies.get_mut(i) { d.auto_install = v; } }
+                                    else if let Some(s) = cm.supersedes.get_mut(i) { s.uninstall = v; }
+                                })
+                            } />
+                        {if deps {
+                            view! { <span>"Install it automatically"<small>"Off: the app waits until it is there."</small></span> }.into_any()
+                        } else {
+                            view! { <span>"Uninstall it first"<small>"Off: this app upgrades it."</small></span> }.into_any()
+                        }}
+                    </label>
+                </div>
+            </div>
+        }
+    };
+    view! {
+        <section class="group" data-feature="sccm">
+            <h3>"Configuration Manager delivery"</h3>
+            <p class="note gap-below">"Given to the deployment type by Publish-SCCM.ps1. Deploy the app to collections in the console."</p>
+            {problems}
+            <div class="grid">
+                {number_opt("Max run time (minutes)", "configmgr.max_run_minutes", |p| p.configmgr.max_run_minutes, |p, v| p.configmgr.max_run_minutes = v)}
+                {number_opt("Estimated run time (minutes)", "configmgr.estimated_run_minutes", |p| p.configmgr.estimated_run_minutes, |p, v| p.configmgr.estimated_run_minutes = v)}
+                {select("Installation program visibility", "configmgr.visibility", CM_VISIBILITY,
+                    |p| tag(&p.configmgr.visibility.unwrap_or_default()),
+                    |p, v| p.configmgr.visibility = untag::<CmVisibility>(&v).filter(|x| *x != CmVisibility::Hidden))}
+                {select("Device restart", "configmgr.restart", CM_RESTART,
+                    |p| tag(&p.configmgr.restart.unwrap_or_default()),
+                    |p, v| p.configmgr.restart = untag::<CmRestart>(&v).filter(|x| *x != CmRestart::BasedOnExitCode))}
+            </div>
+            <p class="note">"Empty run times: 60 and 15 minutes."</p>
+            <div class="toggles">
+                {toggle("Allow users to view and interact with the installation", "configmgr.user_interaction",
+                    "Only for an install in the system context.",
+                    |p| p.configmgr.user_interaction,
+                    |p, v| p.configmgr.user_interaction = v)}
+            </div>
+            <h4 class="delivery-sub">"Minimum requirements"</h4>
+            <p class="note gap-below">"Empty: not required. Rules on the global conditions Disk space (system drive), Total physical memory and Number of processors."</p>
+            <div class="grid">
+                {number_opt("Free disk space (MB)", "configmgr.min_free_disk_mb", |p| p.configmgr.min_free_disk_mb, |p, v| p.configmgr.min_free_disk_mb = v)}
+                {number_opt("Physical memory (MB)", "configmgr.min_memory_mb", |p| p.configmgr.min_memory_mb, |p, v| p.configmgr.min_memory_mb = v)}
+                {number_opt("Processors", "configmgr.min_processors", |p| p.configmgr.min_processors, |p, v| p.configmgr.min_processors = v)}
+            </div>
+            <h4 class="delivery-sub">"Dependencies"</h4>
+            <p class="note gap-below">"Applications that must be in the site already; the script stops before copying anything when one is not."</p>
+            <For each=move || 0..deps() key=|i| *i children=move |i| row("dependencies", i) />
+            <div class="row-actions">
+                <button class="btn small" type="button" prop:disabled=move || c.read_only()
+                    on:click=move |_| c.edit_at("configmgr.dependencies", |p| p.configmgr.dependencies.push(CmDependency { application: String::new(), auto_install: true }))>"+ Dependency"</button>
+            </div>
+            <h4 class="delivery-sub">"Supersedence"</h4>
+            <p class="note gap-below">"Every deployment type of the application named is superseded."</p>
+            <For each=move || 0..sups() key=|i| *i children=move |i| row("supersedes", i) />
+            <div class="row-actions">
+                <button class="btn small" type="button" prop:disabled=move || c.read_only()
+                    on:click=move |_| c.edit_at("configmgr.supersedes", |p| p.configmgr.supersedes.push(CmSupersedence::default()))>"+ Superseded application"</button>
+            </div>
+        </section>
+    }
+}

@@ -81,6 +81,94 @@ pub fn render(p: &Project, info: &SccmInfo<'_>) -> String {
             ))
         )
     };
+    let cm = &p.configmgr;
+    // The applications it depends on and supersedes must be in the site before anything
+    // is copied; the script names them as data.
+    let depends_on = cm
+        .dependencies
+        .iter()
+        .filter(|d| !d.application.trim().is_empty())
+        .map(|d| {
+            format!(
+                "@{{ Name = {}; Auto = ${} }}",
+                quote(d.application.trim()),
+                d.auto_install
+            )
+        })
+        .collect::<Vec<_>>();
+    let supersedes = cm
+        .supersedes
+        .iter()
+        .filter(|s| !s.application.trim().is_empty())
+        .map(|s| {
+            format!(
+                "@{{ Name = {}; Uninstall = ${} }}",
+                quote(s.application.trim()),
+                s.uninstall
+            )
+        })
+        .collect::<Vec<_>>();
+    let lists = format!(
+        "$dependsOn = @({})\n$supersedes = @({})\n",
+        depends_on.join(", "),
+        supersedes.join(", ")
+    );
+    let others_check = if depends_on.is_empty() && supersedes.is_empty() {
+        String::new()
+    } else {
+        "\n    foreach ($name in @($dependsOn | ForEach-Object { $_.Name }) + @($supersedes | ForEach-Object { $_.Name })) {\n        if (-not (Get-CMApplication -Name $name -Fast)) {\n            throw \"Application $name is not in Configuration Manager. Nothing was copied.\"\n        }\n    }".to_string()
+    };
+    let mut rules = Vec::new();
+    if let Some(mb) = cm.min_free_disk_mb {
+        rules.push(format!(
+            "Get-CMGlobalCondition -Name 'Disk space' | New-CMRequirementRuleFreeDiskSpaceValue -PartitionOption System -RuleOperator GreaterEquals -Value1 {mb}"
+        ));
+    }
+    if let Some(mb) = cm.min_memory_mb {
+        rules.push(format!(
+            "Get-CMGlobalCondition -Name 'Total physical memory' | New-CMRequirementRuleCommonValue -RuleOperator GreaterEquals -Value1 {mb}"
+        ));
+    }
+    if let Some(n) = cm.min_processors {
+        rules.push(format!(
+            "Get-CMGlobalCondition -Name 'Number of processors' | New-CMRequirementRuleCommonValue -RuleOperator GreaterEquals -Value1 {n}"
+        ));
+    }
+    let requirements = rules
+        .iter()
+        .map(|r| format!("        $requirements += {r}\n"))
+        .collect::<String>();
+    let requirements = if rules.is_empty() {
+        String::new()
+    } else {
+        format!("        $requirements = @()\n{requirements}")
+    };
+    let add_requirements = if rules.is_empty() {
+        ""
+    } else {
+        " -AddRequirement $requirements"
+    };
+    let relations = if depends_on.is_empty() && supersedes.is_empty() {
+        String::new()
+    } else {
+        let mut s = String::from("\n        $dtName = \"$ApplicationName (PSADT)\"");
+        if !depends_on.is_empty() {
+            s.push_str(
+                "\n        $group = Get-CMDeploymentType -ApplicationName $ApplicationName -DeploymentTypeName $dtName |\n            New-CMDeploymentTypeDependencyGroup -GroupName 'Dependencies'\n        foreach ($d in $dependsOn) {\n            $group | Add-CMDeploymentTypeDependency -DeploymentTypeDependency (Get-CMDeploymentType -ApplicationName $d.Name) `\n                -IsAutoInstall $d.Auto | Out-Null\n        }",
+            );
+        }
+        if !supersedes.is_empty() {
+            s.push_str(
+                "\n        $dt = Get-CMDeploymentType -ApplicationName $ApplicationName -DeploymentTypeName $dtName\n        foreach ($s in $supersedes) {\n            foreach ($old in Get-CMDeploymentType -ApplicationName $s.Name) {\n                Add-CMDeploymentTypeSupersedence -SupersedingDeploymentType $dt -SupersededDeploymentType $old `\n                    -IsUninstall $s.Uninstall | Out-Null\n            }\n        }",
+            );
+        }
+        s
+    };
+    let user_interaction = if cm.user_interaction {
+        " -RequireUserInteraction"
+    } else {
+        ""
+    };
     let script = format!(
         r#"<#
 .SYNOPSIS
@@ -112,7 +200,7 @@ if (-not $SiteCode -or -not $ContentShare) {{
 }}
 $source = $Content
 $detection = $Detection
-# A folder per application: another revision, architecture or language of the same version
+{lists}# A folder per application: another revision, architecture or language of the same version
 # is another application, and mirroring into its folder would change what it distributes.
 $content = Join-Path $ContentShare ({vendor} + '\' + {app} + '\' + $ApplicationName)
 
@@ -127,7 +215,7 @@ Push-Location "$($SiteCode):"
 try {{
     if (Get-CMApplication -Name $ApplicationName -Fast) {{
         throw "An application named $ApplicationName already exists. Nothing was copied."
-    }}
+    }}{others_check}
 }}
 finally {{
     Pop-Location
@@ -142,7 +230,7 @@ if ($PSCmdlet.ShouldProcess($content, 'Copy the package content')) {{
 Push-Location "$($SiteCode):"
 try {{
     if ($PSCmdlet.ShouldProcess($ApplicationName, 'Create the application')) {{
-        New-CMApplication -Name $ApplicationName -Publisher {vendor} -SoftwareVersion {version} `
+{requirements}        New-CMApplication -Name $ApplicationName -Publisher {vendor} -SoftwareVersion {version} `
             -Description {description} -LocalizedApplicationName {display} | Out-Null
         Add-CMScriptDeploymentType -ApplicationName $ApplicationName -DeploymentTypeName "$ApplicationName (PSADT)" `
             -ContentLocation $content `
@@ -151,7 +239,8 @@ try {{
             -RepairCommand {repair} `
             -ScriptLanguage PowerShell -ScriptText (Get-Content -LiteralPath $detection -Raw) `
             -InstallationBehaviorType {behaviour} `
-            -UserInteractionMode Hidden -MaximumRuntimeMins 60 -EstimatedRuntimeMins 15 | Out-Null
+            -UserInteractionMode {visibility}{user_interaction} -RebootBehavior {restart} `
+            -MaximumRuntimeMins {max_run} -EstimatedRuntimeMins {estimated_run}{add_requirements} | Out-Null{relations}
     }}
     foreach ($group in $DistributionPointGroup) {{
         if ($PSCmdlet.ShouldProcess($group, 'Distribute the content')) {{
@@ -190,6 +279,16 @@ finally {{
             d.deploy_mode
         )),
         return_codes = return_codes,
+        lists = lists,
+        others_check = others_check,
+        requirements = requirements,
+        add_requirements = add_requirements,
+        relations = relations,
+        user_interaction = user_interaction,
+        visibility = cm.visibility.unwrap_or_default().cmdlet(),
+        restart = cm.restart.unwrap_or_default().cmdlet(),
+        max_run = cm.max_run_minutes.unwrap_or(60),
+        estimated_run = cm.estimated_run_minutes.unwrap_or(15),
         display = quote(&format!("{} {}", a.name, a.version)),
         // A per-user package installs in the signed-in user's context, so only then.
         behaviour = if p.deployment.install_as.is_system() {
@@ -364,6 +463,63 @@ mod tests {
                 .iter()
                 .any(|s| s.replace('\r', "") == v.replace('\r', ""));
             assert!(found, "{v}: {:?}", parsed.strings);
+        }
+    }
+
+    #[test]
+    fn delivery_settings_reach_the_deployment_type() {
+        use adtwrap_types::{CmDependency, CmRestart, CmSupersedence, CmVisibility};
+        let mut p = Project::new(App::new("V", "A", "1.0"));
+        let s = render_for(&p);
+        assert!(s.contains(
+            "-UserInteractionMode Hidden -RebootBehavior BasedOnExitCode `\r\n            -MaximumRuntimeMins 60 -EstimatedRuntimeMins 15 | Out-Null\r\n"
+        ), "{s}");
+        assert!(!s.contains("$requirements") && !s.contains("Add-CMDeploymentType"));
+
+        let cm = &mut p.configmgr;
+        cm.max_run_minutes = Some(120);
+        cm.estimated_run_minutes = Some(30);
+        cm.visibility = Some(CmVisibility::Normal);
+        cm.user_interaction = true;
+        cm.restart = Some(CmRestart::ForceReboot);
+        cm.min_free_disk_mb = Some(2048);
+        cm.min_memory_mb = Some(4096);
+        cm.min_processors = Some(2);
+        cm.dependencies = vec![
+            CmDependency {
+                application: "Microsoft VC Redist 2022".into(),
+                auto_install: true,
+            },
+            CmDependency {
+                application: "O'Brien Tools".into(),
+                auto_install: false,
+            },
+        ];
+        cm.supersedes = vec![CmSupersedence {
+            application: "V A 0.9".into(),
+            uninstall: true,
+        }];
+        let s = render_for(&p);
+        assert!(s.contains(
+            "-UserInteractionMode Normal -RequireUserInteraction -RebootBehavior ForceReboot `\r\n            -MaximumRuntimeMins 120 -EstimatedRuntimeMins 30 -AddRequirement $requirements | Out-Null"
+        ), "{s}");
+        assert!(s.contains("New-CMRequirementRuleFreeDiskSpaceValue -PartitionOption System -RuleOperator GreaterEquals -Value1 2048"));
+        assert!(s.contains("-Name 'Total physical memory' | New-CMRequirementRuleCommonValue -RuleOperator GreaterEquals -Value1 4096"));
+        assert!(s.contains("-Name 'Number of processors' | New-CMRequirementRuleCommonValue -RuleOperator GreaterEquals -Value1 2"));
+        assert!(s.contains(
+            "$dependsOn = @(@{ Name = 'Microsoft VC Redist 2022'; Auto = $true }, @{ Name = 'O''Brien Tools'; Auto = $false })"
+        ));
+        assert!(s.contains("$supersedes = @(@{ Name = 'V A 0.9'; Uninstall = $true })"));
+        // The applications are looked up before anything is copied.
+        assert!(
+            s.find("is not in Configuration Manager").unwrap() < s.find("robocopy.exe").unwrap()
+        );
+        assert!(
+            s.contains("Add-CMDeploymentTypeDependency")
+                && s.contains("Add-CMDeploymentTypeSupersedence")
+        );
+        if let Some(parsed) = crate::ps::parsed::parse(&s) {
+            assert_eq!(parsed.errors, Vec::<String>::new());
         }
     }
 }
