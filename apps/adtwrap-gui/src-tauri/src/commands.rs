@@ -1052,6 +1052,8 @@ pub struct PackageView {
     project: Vec<String>,
     release: Vec<String>,
     versions: Vec<String>,
+    /// The architectures the package installs for: its own and its variants', lowercase.
+    archs: Vec<String>,
 }
 
 /// The text under the first heading that mentions "handover", up to the next heading.
@@ -1134,6 +1136,17 @@ pub async fn package(
         project: project_files,
         release,
         versions: p.siblings(),
+        archs: project.as_ref().map_or_else(Vec::new, |pd| {
+            let own = &pd.project;
+            let mut all = vec![own.app.arch.as_str().to_string()];
+            all.extend(
+                own.variants
+                    .iter()
+                    .filter_map(|v| v.arch)
+                    .map(|a| a.os_architecture().to_ascii_lowercase()),
+            );
+            all
+        }),
     })
 }
 

@@ -354,6 +354,9 @@ pub struct PackageView {
     pub project: Vec<String>,
     pub release: Vec<String>,
     pub versions: Vec<String>,
+    /// The architectures it installs for: its own and its variants'.
+    #[serde(default)]
+    pub archs: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]

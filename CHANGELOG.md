@@ -142,6 +142,9 @@ All notable changes to adtwrap are listed here. The format follows
 - A new version of a package with variants names the variants whose installer is missing,
   and the next installer for that architecture takes the variant over instead of adding
   another; `adtwrap import --variant` does the same from the command line.
+- The New package dialog, given an installer for a version the company already has, offers
+  to add it as a variant (another architecture) or import it into that package, and no
+  longer preselects a new version that already exists.
 - An EXE without a ProductVersion takes the version in its product name ("Meshmixer 3.5")
   rather than the setup stub's FileVersion.
 

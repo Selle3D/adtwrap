@@ -212,8 +212,11 @@ enum Making {
     Package,
     /// A new version of an application the company already has.
     Version,
-    /// The installer read into the package open.
+    /// The installer read into a package of the same version: the one open, or the
+    /// company's.
     Import,
+    /// The installer added to the company's package of the same version as a variant.
+    Variant,
 }
 
 /// The three choices of Install for, as the dialog offers them.
@@ -345,6 +348,41 @@ fn new_package(initial: Option<String>, start_vendor: Option<String>) -> impl In
                 .cloned()
         })
     });
+    // The company's package of this very version, when it has one already.
+    let same = Memo::new(move |_| {
+        let (v, n, ver) = (vendor.get(), name.get(), version.get());
+        let (v, n, ver) = (v.trim(), n.trim(), ver.trim());
+        if v.is_empty() || n.is_empty() || ver.is_empty() {
+            return None;
+        }
+        c.index.with(|i| {
+            i.iter()
+                .flat_map(|i| i.entries.iter())
+                .find(|e| {
+                    e.vendor.eq_ignore_ascii_case(v)
+                        && e.app.eq_ignore_ascii_case(n)
+                        && e.version.eq_ignore_ascii_case(ver)
+                })
+                .cloned()
+        })
+    });
+    // Its project folder and the architectures it installs for, once read.
+    let same_pkg = RwSignal::new(None::<(String, Vec<String>)>);
+    Effect::new(move |_| {
+        same_pkg.set(None);
+        let Some(e) = same.get() else { return };
+        spawn_local(async move {
+            if let Ok(p) = api::call::<PackageView>(
+                "package",
+                json!({ "vendor": e.vendor, "app": e.app, "version": e.version }),
+            )
+            .await
+                && same.try_get_untracked().flatten().as_ref() == Some(&e)
+            {
+                same_pkg.try_set(Some((p.project_dir, p.archs)));
+            }
+        });
+    });
     // The package open, when it can take the installer.
     let open = move || {
         c.open.with(|o| {
@@ -354,10 +392,16 @@ fn new_package(initial: Option<String>, start_vendor: Option<String>) -> impl In
         })
     };
     let can_import = move || installer.with(Option::is_some) && open().is_some();
-    // The dialog's pick, until the packager makes one: the version open when it is this
-    // one, a new version when the company has the application, else a new package.
+    // The dialog's pick, until the packager makes one: the company's package of this
+    // version (as a variant when it is for another architecture), the version open when it
+    // is this one, a new version when the company has the application, else a new package.
     Effect::new(move |_| {
         let found = existing.get();
+        let this = same.get().is_some() && installer.with(Option::is_some);
+        let other_arch = same_pkg.with(|s| {
+            s.as_ref()
+                .is_some_and(|(_, archs)| !archs.iter().any(|a| *a == tag(&arch.get())))
+        });
         let same_as_open = open().is_some_and(|(_, app)| {
             app.vendor.eq_ignore_ascii_case(vendor.get().trim())
                 && app.name.eq_ignore_ascii_case(name.get().trim())
@@ -366,7 +410,9 @@ fn new_package(initial: Option<String>, start_vendor: Option<String>) -> impl In
         if picked.get_untracked() {
             return;
         }
-        making.set(if same_as_open && can_import() {
+        making.set(if this && other_arch {
+            Making::Variant
+        } else if this || (same_as_open && can_import()) {
             Making::Import
         } else if found.is_some() {
             Making::Version
@@ -468,36 +514,86 @@ fn new_package(initial: Option<String>, start_vendor: Option<String>) -> impl In
             busy.set(false);
         });
     };
-    let import = move || {
-        let (Some((dir, app)), Some(file)) = (open(), installer.get_untracked()) else {
+    // The package an import goes into: the company's of this version, else the one open.
+    let target = move || match same.get() {
+        Some(e) => Some((
+            same_pkg.with(|s| s.as_ref().map(|(d, _)| d.clone())),
+            format!("{} {} {}", e.vendor, e.app, e.version),
+        )),
+        None => open().filter(|_| can_import()).map(|(d, app)| {
+            (
+                Some(d),
+                format!("{} {} {}", app.vendor, app.name, app.version),
+            )
+        }),
+    };
+    let import = move |variant: bool| {
+        let (Some((dir, label)), Some(file)) = (untrack(target), installer.get_untracked()) else {
             busy.set(false);
             return;
         };
-        spawn_local(async move {
-            // What is waiting goes first: the import rewrites the project file.
-            c.save_now().await;
-            match api::call::<Vec<String>>(
-                "import_installer",
-                json!({ "project_dir": dir, "installer": file.clone() }),
-            )
-            .await
-            {
-                Ok(changes) => {
-                    c.modal.set(Modal::None);
-                    c.note(format!(
-                        "Imported {} into {} {}: {}",
-                        crate::steps::file_name(&file),
-                        app.name,
-                        app.version,
-                        changes.join("; ")
-                    ));
-                    c.view.set(View::Editor);
-                    c.reload();
-                }
-                Err(e) => error.set(Some(e)),
-            }
+        let Some(dir) = dir else {
+            error.set(Some(format!("{label} is still being read; try again")));
             busy.set(false);
-        });
+            return;
+        };
+        let (command, how) = if variant {
+            ("import_variant", " as a variant")
+        } else {
+            ("import_installer", "")
+        };
+        let run = move |c: crate::state::Ctx| {
+            spawn_local(async move {
+                // What is waiting goes first: the import rewrites the project file.
+                c.save_now().await;
+                let dir = c.project_dir().unwrap_or_default();
+                match api::call::<Vec<String>>(
+                    command,
+                    json!({ "project_dir": dir, "installer": file.clone() }),
+                )
+                .await
+                {
+                    Ok(changes) => {
+                        c.modal.set(Modal::None);
+                        c.note(format!(
+                            "Imported {} into {label}{how}: {}",
+                            crate::steps::file_name(&file),
+                            changes.join("; ")
+                        ));
+                        c.check_index();
+                        c.view.set(View::Editor);
+                        c.reload();
+                    }
+                    Err(e) => {
+                        error.try_set(Some(e));
+                    }
+                }
+                busy.try_set(false);
+            });
+        };
+        // The package is opened first when it is not the one open.
+        let is_open = !c.read_only()
+            && c.project_dir()
+                .is_some_and(|d| d.eq_ignore_ascii_case(&dir));
+        if is_open {
+            run(c);
+        } else {
+            c.open_package_then(dir, "normal", None, run);
+        }
+    };
+    // What cannot be made: a package or version that exists already.
+    let conflict = move || {
+        match making.get() {
+        Making::Package | Making::Version => same.get().map(|e| {
+            let what = format!("{} {} {}", e.vendor, e.app, e.version);
+            if installer.with(Option::is_some) {
+                format!("{what} exists already: import the installer into it, or choose another version.")
+            } else {
+                format!("{what} exists already: choose another version.")
+            }
+        }),
+        Making::Import | Making::Variant => None,
+    }
     };
     let create = move |_| {
         busy.set(true);
@@ -505,7 +601,8 @@ fn new_package(initial: Option<String>, start_vendor: Option<String>) -> impl In
         match making.get_untracked() {
             Making::Package => create_package(),
             Making::Version => create_version(),
-            Making::Import => import(),
+            Making::Import => import(false),
+            Making::Variant => import(true),
         }
     };
 
@@ -565,7 +662,10 @@ fn new_package(initial: Option<String>, start_vendor: Option<String>) -> impl In
     // What to make: only asked when there is more than a new package to choose from.
     let choice = move || {
         let found = existing.get();
-        let into = open().filter(|_| can_import());
+        let into = target().filter(|_| installer.with(Option::is_some));
+        let variant = same.get().is_some() && into.is_some();
+        // A new version only for a version the company does not have.
+        let found = found.filter(|_| same.get().is_none() || making.get() == Making::Version);
         (found.is_some() || into.is_some()).then(|| {
             let pick = move |m: Making| {
                 move |_| {
@@ -583,9 +683,13 @@ fn new_package(initial: Option<String>, start_vendor: Option<String>) -> impl In
                             <button type="button" aria-pressed=pressed(Making::Version) on:click=pick(Making::Version)>
                                 {format!("A new version of {} (from {})", e.app, e.version)}</button>
                         })}
-                        {into.map(|(_, app)| view! {
+                        {into.clone().map(|(_, label)| view! {
                             <button type="button" aria-pressed=pressed(Making::Import) on:click=pick(Making::Import)>
-                                {format!("Import into {} {}", app.name, app.version)}</button>
+                                {format!("Import into {label}")}</button>
+                        })}
+                        {into.filter(|_| variant).map(|(_, label)| view! {
+                            <button type="button" aria-pressed=pressed(Making::Variant) on:click=pick(Making::Variant)>
+                                {format!("Add to {label} as a variant")}</button>
                         })}
                     </div>
                 </div>
@@ -651,12 +755,16 @@ fn new_package(initial: Option<String>, start_vendor: Option<String>) -> impl In
         Making::Import => view! {
             <p class="hint" style="margin:14px 0 0">"Copies the installer into the package's Files folder, records it under Source and fills in the steps, detection and processes to close the package does not have yet. Steps you wrote stay."</p>
         }.into_any(),
+        Making::Variant => view! {
+            <p class="hint" style="margin:14px 0 0">"Copies the installer into the package's Files folder and adds its install, uninstall and repair steps and its detection for this variant only. The installer already there becomes a variant too."</p>
+        }.into_any(),
     }
     };
     let action = move || match making.get() {
         Making::Package => "Create package",
         Making::Version => "Create version",
         Making::Import => "Import",
+        Making::Variant => "Add variant",
     };
 
     let body = view! {
@@ -668,6 +776,7 @@ fn new_package(initial: Option<String>, start_vendor: Option<String>) -> impl In
         <ul class="hint" style="margin:8px 0 0">{notes}</ul>
         {choice}
         {fields}
+        {move || conflict().map(|e| view! { <p class="err-text" role="alert">{e}</p> })}
         {move || error.get().map(|e| view! { <p class="err-text">{e}</p> })}
     };
     let footer = view! {
@@ -675,10 +784,10 @@ fn new_package(initial: Option<String>, start_vendor: Option<String>) -> impl In
             Making::Package if installer.with(Option::is_none) => "The package starts without steps; import an installer later under Source.",
             Making::Package => "Install and uninstall steps, processes to close and a detection rule are filled in from the installer.",
             Making::Version => "The new version opens when it is created.",
-            Making::Import => "Undo (Ctrl+Z) takes the changes to the project back; the file stays in Files.",
+            Making::Import | Making::Variant => "Undo (Ctrl+Z) takes the changes to the project back; the file stays in Files.",
         }}</span>
         <button class="btn" type="button" on:click=|_| close()>"Cancel"</button>
-        <button class="btn primary" type="button" prop:disabled=move || busy.get() || reading.get() on:click=create>{action}</button>
+        <button class="btn primary" type="button" prop:disabled=move || busy.get() || reading.get() || conflict().is_some() on:click=create>{action}</button>
     };
     dialog("New package".into(), false, body, footer)
 }
