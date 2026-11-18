@@ -6,6 +6,7 @@
 pub mod catalog;
 pub mod diag;
 pub mod footprint;
+pub mod preview;
 pub mod project;
 pub mod relpath;
 pub mod template;

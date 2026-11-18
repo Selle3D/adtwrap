@@ -115,6 +115,7 @@ fn main() {
             commands::rejudge_tests,
             commands::apply_test_findings,
             commands::cleanup_suggestions,
+            commands::upgrade_preview,
             commands::ignore_for_company,
             commands::session_status,
             commands::session_start,

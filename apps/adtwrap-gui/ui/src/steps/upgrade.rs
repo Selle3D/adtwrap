@@ -1,8 +1,11 @@
 //! 5 Upgrade: earlier versions removed before the install steps, with
 //! `Uninstall-ADTApplication`. They run in Pre-Install, after the welcome dialog.
 
+use adtwrap_types::preview::RulePreview;
 use adtwrap_types::{ApplicationType, NameMatch, UpgradeRule};
 use leptos::prelude::*;
+use leptos::task::spawn_local;
+use serde_json::json;
 
 use super::{diagnostics, head};
 use crate::state::{Ctx, Step, ctx};
@@ -69,7 +72,68 @@ fn choose(
     }
 }
 
-fn rule_editor(c: Ctx, i: usize, kind: &'static str) -> impl IntoView {
+/// What one rule matched on this computer, from the last preview.
+fn preview_table(found: RulePreview, has_arguments: bool) -> impl IntoView {
+    if !found.error.is_empty() {
+        return view! { <p class="err-text">{found.error}</p> }.into_any();
+    }
+    if found.apps.is_empty() {
+        return view! { <p class="note">"On this computer the rule matches nothing."</p> }
+            .into_any();
+    }
+    let removed = found.apps.iter().filter(|a| a.removed).count();
+    // With arguments of its own the rule already says how to run the uninstaller quietly.
+    let plain = !has_arguments && found.apps.iter().any(|a| a.removed && a.command == "plain");
+    let rows = found
+        .apps
+        .into_iter()
+        .map(|a| {
+            let scope = match a.scope.as_str() {
+                "user" => "this user",
+                "machine32" => "computer (32-bit)",
+                _ => "computer",
+            };
+            let what = if a.removed {
+                if a.msi {
+                    "Removed (MSI)".to_string()
+                } else if a.command == "plain" {
+                    "Removed (EXE, UninstallString)".to_string()
+                } else {
+                    "Removed (EXE)".to_string()
+                }
+            } else {
+                format!("Left: {}", a.why)
+            };
+            view! {
+                <tr class:left=!a.removed>
+                    <td>{a.name}</td>
+                    <td class="mono">{a.version}</td>
+                    <td>{a.publisher}</td>
+                    <td>{scope}</td>
+                    <td>{what}</td>
+                </tr>
+            }
+        })
+        .collect_view();
+    view! {
+        <p class="note">{format!("On this computer the rule removes {removed} of the applications it matches:")}</p>
+        <div class="tablewrap"><table class="list">
+            <thead><tr><th>"Name"</th><th>"Version"</th><th>"Publisher"</th><th>"Installed for"</th><th>"Outcome"</th></tr></thead>
+            <tbody>{rows}</tbody>
+        </table></div>
+        {plain.then(|| view! {
+            <p class="note">"An EXE without a QuietUninstallString is removed with its UninstallString, which may show the uninstaller's own windows. Give the rule the uninstaller's silent arguments."</p>
+        })}
+    }
+    .into_any()
+}
+
+fn rule_editor(
+    c: Ctx,
+    i: usize,
+    kind: &'static str,
+    found: RwSignal<Option<Result<Vec<RulePreview>, String>>>,
+) -> impl IntoView {
     let body = if kind == "product-code" {
         view! {
             <div class="grid">
@@ -119,6 +183,14 @@ fn rule_editor(c: Ctx, i: usize, kind: &'static str) -> impl IntoView {
                     on:click=move |_| c.remove(format!("Upgrade rule {} removed", i + 1), |p| { if i < p.upgrade.len() { p.upgrade.remove(i); } })>"Remove"</button>
             </h3>
             {body}
+            {move || found.with(|f| match f {
+                Some(Ok(list)) => list.iter().find(|r| r.rule == i).cloned().map(|r| {
+                    let args = c.project.with_untracked(|p| p.as_ref().and_then(|p| p.upgrade.get(i)).is_some_and(|r| matches!(r,
+                        UpgradeRule::Name { exe_arguments: Some(a), .. } if !a.trim().is_empty())));
+                    preview_table(r, args).into_any()
+                }),
+                _ => None,
+            })}
         </section>
     }
 }
@@ -164,10 +236,32 @@ pub fn view() -> impl IntoView {
             p.upgrade.push(rule);
         })
     };
+    // What the rules match on this computer; cleared by any edit, as it no longer holds.
+    let found: RwSignal<Option<Result<Vec<RulePreview>, String>>> = RwSignal::new(None);
+    let busy = RwSignal::new(false);
+    Effect::new(move |_| {
+        c.project.track();
+        found.set(None);
+    });
+    let check = move |_| {
+        let Some(project) = c.project.get_untracked() else {
+            return;
+        };
+        busy.set(true);
+        spawn_local(async move {
+            let r = crate::api::call::<Vec<RulePreview>>(
+                "upgrade_preview",
+                json!({ "project": project }),
+            )
+            .await;
+            found.set(Some(r));
+            busy.set(false);
+        });
+    };
     view! {
         {head("Upgrade", "Earlier versions removed before installing, after the welcome dialog has closed the application. Rules run in order.")}
         {diagnostics(Step::Upgrade)}
-        <For each=rows key=|r| *r children=move |(i, kind)| rule_editor(c, i, kind) />
+        <For each=rows key=|r| *r children=move |(i, kind)| rule_editor(c, i, kind, found) />
         <Show when=move || rows().is_empty()>
             <p class="note">"No earlier versions are removed. An MSI that upgrades itself (MajorUpgrade) needs nothing here."</p>
         </Show>
@@ -179,6 +273,14 @@ pub fn view() -> impl IntoView {
                     older_than: None, exe_arguments: None, description: None }))>"+ By name"</button>
             <button class="btn" type="button" prop:disabled=move || c.read_only()
                 on:click=move |_| c.edit(|p| p.upgrade.push(UpgradeRule::ProductCode { product_code: String::new(), description: None }))>"+ Product code"</button>
+            <span class="spacer"></span>
+            <button class="btn" type="button" prop:disabled=move || busy.get() || rows().is_empty()
+                on:click=check>{move || if busy.get() { "Checking…" } else { "Check on this computer" }}</button>
         </div>
+        <p class="note">"Check on this computer lists the installed applications each rule matches and what the toolkit would do with them, read from the registry as Uninstall-ADTApplication reads it. Nothing is removed."</p>
+        {move || found.with(|f| match f {
+            Some(Err(e)) => Some(view! { <p class="err-text">{e.clone()}</p> }),
+            _ => None,
+        })}
     }
 }
