@@ -80,6 +80,12 @@ pub fn cleanup_suggestions(
     // What the uninstall already does is not suggested again.
     out.suggestions
         .retain(|s| !pd.project.uninstall.iter().any(|a| same(a, &s.action)));
+    let mut seen: Vec<String> = Vec::new();
+    out.suggestions.retain(|s| {
+        let fresh = !seen.contains(&s.code);
+        seen.push(s.code.clone());
+        fresh
+    });
     out.when = run.when.clone();
     Ok(out)
 }

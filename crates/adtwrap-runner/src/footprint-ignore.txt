@@ -30,6 +30,7 @@ file:C:\ProgramData\USOShared\*
 file:C:\ProgramData\regid.1991-06.com.microsoft\*
 file:C:\ProgramData\Packages\*
 file:C:\Users\*\AppData\Local\Temp\*
+file:C:\Users\*\AppData\Local\Programs
 file:C:\Users\*\AppData\Local\Microsoft\Windows\*
 file:C:\Users\*\AppData\Local\Microsoft\CLR_v*\UsageLogs\*
 file:C:\Users\*\AppData\Local\Packages\*

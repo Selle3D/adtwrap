@@ -145,6 +145,11 @@ All notable changes to adtwrap are listed here. The format follows
 - The New package dialog, given an installer for a version the company already has, offers
   to add it as a variant (another architecture) or import it into that package, and no
   longer preselects a new version that already exists.
+- A package installed for the user with no processes to close gets a warning: a per-user
+  setup that starts the app when done (VS Code) makes its uninstaller wait or fail unless
+  the app is closed first.
+- Cleanup suggests each step once, and the empty per-user Programs folder is no longer
+  counted as left behind.
 - An EXE without a ProductVersion takes the version in its product name ("Meshmixer 3.5")
   rather than the setup stub's FileVersion.
 

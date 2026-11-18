@@ -214,6 +214,18 @@ fn is_iso_deadline(s: &str) -> bool {
 /// Welcome dialog settings PSADT would refuse or ignore.
 fn validate_behaviour(project: &Project, out: &mut Vec<Diagnostic>) {
     let b = &project.behaviour;
+    if !project.deployment.install_as.is_system()
+        && b.processes_to_close.is_empty()
+        && project
+            .uninstall
+            .iter()
+            .any(|a| a.enabled && a.command.is_some())
+    {
+        out.push(Diagnostic::warning(
+            "behaviour.processes_to_close",
+            "a setup installed for the user often starts the app when it is done, and its uninstaller then waits for the app or fails; name the app's process here so it is closed first",
+        ));
+    }
     if let Some(d) = b.defer_deadline.as_deref().map(str::trim)
         && !d.is_empty()
         && !is_iso_deadline(d)
@@ -1822,6 +1834,21 @@ mod tests {
         assert!(d.iter().any(|d| d.location == "upgrade[0].name"
             && d.severity == adtwrap_types::Severity::Error
             && d.message.contains("never closed")));
+    }
+
+    #[test]
+    fn a_per_user_setup_names_the_app_to_close() {
+        let mut p = project();
+        let warned = |p: &Project| {
+            run(p, &["7z.msi"])
+                .iter()
+                .any(|d| d.location == "behaviour.processes_to_close")
+        };
+        assert!(!warned(&p));
+        p.deployment.install_as = adtwrap_types::InstallAs::User;
+        assert!(warned(&p));
+        p.behaviour.processes_to_close = vec![ProcessToClose::Name("Code".into())];
+        assert!(!warned(&p));
     }
 
     #[test]
