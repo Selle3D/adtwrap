@@ -27,8 +27,8 @@ All notable changes to adtwrap are listed here. The format follows
 - Security review: a build hashes every installer in `Files` and checks its signature. The
   packaging report has a "Security review" section with each installer's SHA-256, signature
   and signer, and the services, scheduled tasks and firewall rules the last tested install
-  added or changed. The build warns when an installer is not signed, when its signature is
-  not valid, or when it is no longer the file read at import. Importing an installer or
+  added or changed, and notes an installer that is not signed. The build warns when an
+  installer's signature is not valid, or when it is no longer the file read at import. Importing an installer or
   starting a new version with one says when its signer differs from the previous one's.
 - Behaviour: "Wait for a pending restart" stops an install with exit code 1618 (try again
   later) while Windows waits for a restart from servicing, Windows Update or Configuration
@@ -125,6 +125,13 @@ All notable changes to adtwrap are listed here. The format follows
 
 ### Fixed
 
+- "Changes since" in the packaging report compares the two project files as adtwrap
+  writes them, so a rewritten file (quoting, order of keys) no longer shows as changed;
+  it is worked out when the report is written, not for every preview.
+- The security review of an upgrade test includes the services, scheduled tasks and
+  firewall rules the earlier version added and the new one keeps.
+- A build reads each installer once for its hash, and the logs of a test run are
+  streamed into their zip instead of read whole into memory.
 - An approval compares the Windows accounts that built and approved the package, read
   from the process, not the names in %USERNAME%, which anyone can set. A build from before
   this is built again before it can be approved where the company requires approval.

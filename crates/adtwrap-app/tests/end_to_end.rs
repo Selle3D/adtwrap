@@ -126,14 +126,8 @@ fn msi_to_release_to_next_version() {
         &mut |l| lines.push(l.to_string()),
     )
     .unwrap();
-    // The 7-Zip MSI is not signed, and the build says so.
-    let warned: Vec<&str> = report.warnings.iter().map(|d| d.message.as_str()).collect();
-    assert_eq!(
-        warned,
-        [
-            r"Files\7z2409-x64.msi is not signed: nothing vouches for who made it or that it is unchanged"
-        ],
-    );
+    // The 7-Zip MSI is not signed: the report says so (below), the build does not warn.
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
     assert_eq!(report.package_name, "Igor_Pavlov_7-Zip_24.09_x64_EN_01");
 
     let release = report.release;
@@ -242,6 +236,11 @@ fn msi_to_release_to_next_version() {
         report_md.contains(&format!("| `7z2409-x64.msi` | `{sha}` | not signed |")),
         "{report_md}"
     );
+    assert!(report_md.contains("An installer that is not signed carries nothing that vouches"));
+    // The manifest's hash of the installer's copy is the one the build read once.
+    let manifest =
+        std::fs::read_to_string(release.join("Detection").join("adtwrap-manifest.json")).unwrap();
+    assert!(manifest.contains(&sha), "{manifest}");
 
     // A value in each user's HKCU and a file in their AppData: the stub is in Files, the
     // script registers it, and the deploy notes say how it reaches the users.
@@ -309,4 +308,35 @@ fn msi_to_release_to_next_version() {
     assert!(notes.contains("Check the file associations."));
     let index = adtwrap_workspace::index::Index::load(&company.root).unwrap();
     assert_eq!(index.entries.len(), 2);
+
+    // The report of the new version lists what differs from 24.09, and only that: the
+    // file is compared as adtwrap writes it, whatever its spelling.
+    build(&settings, &company, &next, &opts, &env, &mut |_| {}).unwrap();
+    let report = std::fs::read_to_string(
+        next.parent()
+            .unwrap()
+            .join("Documentation")
+            .join("PACKAGING-REPORT.md"),
+    )
+    .unwrap();
+    let changes = &report[report
+        .find("## Changes since 24.09")
+        .expect("a changes section")..];
+    let changes = &changes[..changes.find("\n## ").unwrap()];
+    assert!(
+        changes.contains("- version = \"24.09\"\n+ version = \"25.01\""),
+        "{changes}"
+    );
+    // No line is removed and added again as it was: nothing differs only in spelling.
+    let removed: Vec<&str> = changes
+        .lines()
+        .filter_map(|l| l.strip_prefix("- "))
+        .collect();
+    assert!(
+        !changes
+            .lines()
+            .filter_map(|l| l.strip_prefix("+ "))
+            .any(|l| removed.contains(&l)),
+        "{changes}"
+    );
 }

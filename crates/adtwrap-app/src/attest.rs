@@ -53,20 +53,14 @@ pub fn installer_files(root: &Path) -> Result<Vec<InstallerFile>> {
     Ok(out)
 }
 
-/// An installer that is not signed, whose signature is not valid, or that is not the file
-/// read when it was imported.
+/// An installer whose signature is not valid, or that is not the file read when it was
+/// imported. One that is not signed is noted in the report, not warned about.
 pub fn checks(project: &Project, installers: &[InstallerFile]) -> Vec<Diagnostic> {
     let mut out = Vec::new();
     for f in installers {
-        if f.signature == "not signed" {
-            out.push(Diagnostic::warning(
-                "source",
-                format!(
-                    "Files\\{} is not signed: nothing vouches for who made it or that it is unchanged",
-                    f.file
-                ),
-            ));
-        } else if f.signature != "valid" {
+        // Not signed is how many vendors ship; the report says so for each installer. A
+        // signature that does not hold is a warning: the file is not what was signed.
+        if f.signature != "not signed" && f.signature != "valid" {
             out.push(Diagnostic::warning(
                 "source",
                 format!("Files\\{} has a signature that is {}", f.file, f.signature),
@@ -138,10 +132,10 @@ mod tests {
             ],
         );
         let text: Vec<String> = d.iter().map(|d| d.message.clone()).collect();
-        assert_eq!(text.len(), 3, "{text:?}");
+        // Not signed is no warning: the report notes it.
+        assert_eq!(text.len(), 2, "{text:?}");
         assert!(text[0].contains("app.msi is not the file read at import"));
-        assert!(text[1].contains("tool.exe is not signed"));
-        assert!(text[2].contains("x64\\other.exe has a signature that is not valid"));
+        assert!(text[1].contains("x64\\other.exe has a signature that is not valid"));
         assert!(d.iter().all(|d| !d.is_error() && d.location == "source"));
         // The same hash, in another case, is the same file.
         assert!(checks(&p, &[file("APP.msi", "valid", "aaaa")]).is_empty());

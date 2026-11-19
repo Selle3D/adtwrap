@@ -300,6 +300,17 @@ pub fn build(
         crate::sign::sign(company, &files, log)?;
     }
     let warnings: Vec<String> = diags.iter().map(ToString::to_string).collect();
+    // The installers were hashed already; their copies in Files are not read again.
+    let known_hashes: std::collections::HashMap<String, (u64, String)> = installers
+        .iter()
+        .filter_map(|f| {
+            let size = std::fs::metadata(pd.files_dir().join(&f.file)).ok()?.len();
+            Some((
+                format!(r"{}\{}", adtwrap_core::FILES_DIR, f.file).to_ascii_lowercase(),
+                (size, f.sha256.clone()),
+            ))
+        })
+        .collect();
     let manifest = Manifest {
         schema: MANIFEST_SCHEMA,
         generator: &env.generator,
@@ -324,7 +335,7 @@ pub fn build(
         detection: &project.detection,
         detection_script: &detect_name,
         warnings: warnings.clone(),
-        files: list_files(&release)?,
+        files: list_files(&release, &known_hashes)?,
     };
     let manifest_path = detection_dir.join(adtwrap_workspace::index::MANIFEST);
     std::fs::write(
@@ -381,6 +392,7 @@ pub fn build(
         warnings.clone(),
     );
     info.installers = installers;
+    info.changes = changes_since_previous(&package);
     info.approval = Some(crate::approval::report_line(&package));
     let docs_dir = package.documentation();
     std::fs::create_dir_all(&docs_dir).map_err(io(&docs_dir))?;
@@ -714,7 +726,8 @@ pub(crate) fn docs_info(
         tests: package.map(read_tests).unwrap_or_default(),
         installers: Vec::new(),
         approval: None,
-        changes: package.and_then(changes_since_previous),
+        // Read and compared when the report is written, not for every preview.
+        changes: None,
     }
 }
 
@@ -729,8 +742,12 @@ pub(crate) fn changes_since_previous(package: &PackagePath) -> Option<docs::Vers
         version: from.clone(),
         ..package.clone()
     };
+    // Both as adtwrap writes them, so a file written by hand or by an earlier adtwrap
+    // shows what differs, not how it is spelled.
     let read = |p: &PackagePath| {
-        std::fs::read_to_string(p.project().join(adtwrap_types::PROJECT_FILE)).ok()
+        ProjectDir::open(&p.project())
+            .ok()
+            .map(|pd| adtwrap_core::to_toml(&pd.project))
     };
     let (old, new) = (read(&previous)?, read(package)?);
     Some(docs::VersionChanges {
@@ -755,21 +772,32 @@ pub(crate) fn ws1_detect_script_name(project: &Project) -> String {
     )
 }
 
-fn list_files(root: &Path) -> Result<Vec<ManifestFile>> {
+/// Every file under `root` with its size and SHA-256. `known` gives the hash of a file
+/// (by its path in lower case) already read, used when the size is the same.
+fn list_files(
+    root: &Path,
+    known: &std::collections::HashMap<String, (u64, String)>,
+) -> Result<Vec<ManifestFile>> {
     let mut out = Vec::new();
     for e in walkdir::WalkDir::new(root)
         .into_iter()
         .filter_map(std::result::Result::ok)
         .filter(|e| e.file_type().is_file())
     {
+        let path = e
+            .path()
+            .strip_prefix(root)
+            .map(|p| p.display().to_string())
+            .unwrap_or_default();
+        let size = e.metadata().map_or(0, |m| m.len());
+        let sha256 = match known.get(&path.to_ascii_lowercase()) {
+            Some((s, hash)) if *s == size => hash.clone(),
+            _ => adtwrap_inspect::sha256_file(e.path()).map_err(io(e.path()))?,
+        };
         out.push(ManifestFile {
-            path: e
-                .path()
-                .strip_prefix(root)
-                .map(|p| p.display().to_string())
-                .unwrap_or_default(),
-            size: e.metadata().map_or(0, |m| m.len()),
-            sha256: Some(adtwrap_inspect::sha256_file(e.path()).map_err(io(e.path()))?),
+            path,
+            size,
+            sha256: Some(sha256),
         });
     }
     out.sort_by(|a, b| a.path.cmp(&b.path));

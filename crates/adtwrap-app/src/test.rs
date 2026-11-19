@@ -474,9 +474,10 @@ pub fn collect_logs(out: &Path, dest: &Path) -> Result<usize> {
             .unwrap_or(f)
             .to_string_lossy()
             .replace('\\', "/");
-        let bytes = std::fs::read(f).map_err(io(f))?;
+        // Streamed: a verbose MSI log can be hundreds of MB.
+        let mut from = std::fs::File::open(f).map_err(io(f))?;
         z.start_file(name, opts).map_err(zip_err)?;
-        z.write_all(&bytes).map_err(io(dest))?;
+        std::io::copy(&mut from, &mut z).map_err(io(f))?;
     }
     z.finish().map_err(zip_err)?.flush().map_err(io(dest))?;
     Ok(files.len())

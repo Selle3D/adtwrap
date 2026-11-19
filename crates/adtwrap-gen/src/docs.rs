@@ -330,16 +330,40 @@ fn security_changes(info: &DocsInfo) -> Option<minijinja::Value> {
         .rev()
         .find(|t| t.kind.eq_ignore_ascii_case("Install") && t.footprint.is_some())?;
     let fp = run.footprint.as_ref().expect("found with one");
+    let reviewed = |l: &&adtwrap_types::footprint::FootprintLine| {
+        matches!(
+            l.category,
+            Category::Services | Category::Tasks | Category::Firewall
+        )
+    };
+    // In an upgrade test the install is measured after the earlier version: what that
+    // version added and this one keeps (does not remove) is on the machine too.
+    let removed: Vec<(Category, String)> = fp
+        .lines
+        .iter()
+        .filter(reviewed)
+        .filter(|l| l.change == Change::Removed)
+        .map(|l| (l.category, l.item.to_ascii_lowercase()))
+        .collect();
+    let earlier = info
+        .tests
+        .iter()
+        .filter(|t| {
+            t.when == run.when
+                && t.kind.starts_with("Install ")
+                && t.kind.ends_with("(earlier version)")
+        })
+        .filter_map(|t| t.footprint.as_ref())
+        .flat_map(|f| f.lines.iter())
+        .filter(|l| !removed.contains(&(l.category, l.item.to_ascii_lowercase())));
+    let mut seen = std::collections::HashSet::new();
     let lines: Vec<String> = fp
         .lines
         .iter()
-        .filter(|l| {
-            l.change != Change::Removed
-                && matches!(
-                    l.category,
-                    Category::Services | Category::Tasks | Category::Firewall
-                )
-        })
+        .chain(earlier)
+        .filter(reviewed)
+        .filter(|l| l.change != Change::Removed)
+        .filter(|l| seen.insert((l.category, l.item.to_ascii_lowercase())))
         .map(|l| {
             let what = match l.category {
                 Category::Services => "Service",
@@ -1581,6 +1605,31 @@ mod tests {
         assert!(r.contains(r"- Scheduled task `\App\Update`, changed: Ready"));
         assert!(r.contains("- Firewall rule `{1234}`, added: App, True, Inbound, Allow"));
         assert!(!r.contains("OldSvc") && !r.contains("`Gone`"), "{r}");
+
+        // An upgrade test: what the earlier version added and this one keeps counts too;
+        // what this one removes does not.
+        i.tests = vec![
+            run(
+                "Install 1.0 (earlier version)",
+                "2026-11-20 09:00",
+                vec![
+                    line(Change::Added, Category::Services, "KeptSvc", "x.exe|Auto"),
+                    line(Change::Added, Category::Firewall, "OldRule", ""),
+                ],
+            ),
+            run(
+                "Install",
+                "2026-11-20 09:00",
+                vec![line(Change::Removed, Category::Firewall, "OldRule", "")],
+            ),
+        ];
+        let r = packaging_report(&project(), &i).unwrap();
+        let section = &r[r.find("## Security review").unwrap()..r.find("## Findings").unwrap()];
+        assert!(
+            section.contains("- Service `KeptSvc`, added: x.exe, Auto"),
+            "{r}"
+        );
+        assert!(!section.contains("OldRule"), "{r}");
     }
 
     #[test]
