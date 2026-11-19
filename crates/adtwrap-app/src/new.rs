@@ -178,6 +178,12 @@ pub fn import_installer(project_dir: &Path, installer: &Path) -> Result<Vec<Stri
     let dest = pd.root.join(adtwrap_core::FILES_DIR).join(&info.file_name);
     std::fs::copy(installer, &dest).map_err(io(&dest))?;
     changes.push(format!("copied {} into Files", info.file_name));
+    if let Some(note) = crate::attest::signer_change(
+        p.source.as_ref().and_then(|x| x.signer.as_deref()),
+        s.source.as_ref().and_then(|x| x.signer.as_deref()),
+    ) {
+        changes.push(note);
+    }
     p.source = s.source.clone();
     changes.push("recorded the installer in [source]".into());
 
@@ -269,6 +275,10 @@ pub fn import_variant(project_dir: &Path, installer: &Path) -> Result<Vec<String
     let dest = pd.root.join(adtwrap_core::FILES_DIR).join(&info.file_name);
     std::fs::copy(installer, &dest).map_err(io(&dest))?;
     changes.push(format!("copied {} into Files", info.file_name));
+    changes.extend(crate::attest::signer_change(
+        p.source.as_ref().and_then(|x| x.signer.as_deref()),
+        s.source.as_ref().and_then(|x| x.signer.as_deref()),
+    ));
 
     // The installer already there becomes a variant, with what is its own.
     if p.variants.is_empty()
@@ -443,6 +453,10 @@ pub fn new_version(
             pd.project.app.arch = proposal.app.arch;
         }
         let new = proposal.source;
+        let signer = crate::attest::signer_change(
+            old.as_ref().and_then(|x| x.signer.as_deref()),
+            new.as_ref().and_then(|x| x.signer.as_deref()),
+        );
         let moved = match (&old, &new) {
             (Some(o), Some(n)) => retarget(&mut pd.project, o, n),
             _ => 0,
@@ -450,6 +464,7 @@ pub fn new_version(
         pd.project.source = new;
         pd.write_fresh()?;
         changes.push(format!("copied {} into Files", info.file_name));
+        changes.extend(signer);
         if moved > 0 {
             changes.push(format!(
                 "{moved} reference(s) to the old installer or product code now point to the new one"

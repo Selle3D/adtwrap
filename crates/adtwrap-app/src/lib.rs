@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 pub use adtwrap_types::Diagnostic;
 
+pub mod attest;
 mod build;
 pub mod cleanup;
 mod env;

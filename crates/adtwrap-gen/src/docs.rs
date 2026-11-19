@@ -60,6 +60,22 @@ pub struct DocsInfo {
     pub log_path: String,
     pub warnings: Vec<String>,
     pub tests: Vec<TestRun>,
+    /// The installers in `Files`, hashed and checked when the package was built.
+    #[serde(default)]
+    pub installers: Vec<InstallerFile>,
+}
+
+/// An installer that goes into the package, for the security review.
+#[derive(Debug, Clone, Serialize, serde::Deserialize, PartialEq, Eq)]
+pub struct InstallerFile {
+    /// Relative to `Files`.
+    pub file: String,
+    pub sha256: String,
+    /// Who the certificate names, valid or not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signer: Option<String>,
+    /// `valid`, `not signed`, or `not valid: ` and Windows' reason.
+    pub signature: String,
 }
 
 #[derive(Debug, Clone, Serialize, serde::Deserialize, PartialEq)]
@@ -208,6 +224,7 @@ fn render(name: &str, p: &Project, info: &DocsInfo) -> Result<String, Error> {
         configmgr => configmgr_lines(p),
         intune_lines => intune_lines(p),
         steps,
+        security => security_changes(info),
         ..minijinja::Value::from_serialize(info),
     };
     let text = env()
@@ -216,6 +233,50 @@ fn render(name: &str, p: &Project, info: &DocsInfo) -> Result<String, Error> {
         .render(ctx)
         .map_err(|e| Error::Template(e.to_string()))?;
     Ok(collapse_blank_lines(&text))
+}
+
+/// What the last tested install added or changed that a security review looks at:
+/// services, scheduled tasks and firewall rules, one line each, with when it was tested.
+/// `None` when no install with a footprint is recorded.
+fn security_changes(info: &DocsInfo) -> Option<minijinja::Value> {
+    use adtwrap_types::footprint::{Category, Change};
+    let run = info
+        .tests
+        .iter()
+        .rev()
+        .find(|t| t.kind.eq_ignore_ascii_case("Install") && t.footprint.is_some())?;
+    let fp = run.footprint.as_ref().expect("found with one");
+    let lines: Vec<String> = fp
+        .lines
+        .iter()
+        .filter(|l| {
+            l.change != Change::Removed
+                && matches!(
+                    l.category,
+                    Category::Services | Category::Tasks | Category::Firewall
+                )
+        })
+        .map(|l| {
+            let what = match l.category {
+                Category::Services => "Service",
+                Category::Tasks => "Scheduled task",
+                _ => "Firewall rule",
+            };
+            let how = if l.change == Change::Added {
+                "added"
+            } else {
+                "changed"
+            };
+            let detail = l.detail.split('|').map(str::trim).filter(|d| !d.is_empty());
+            let detail: Vec<&str> = detail.collect();
+            if detail.is_empty() {
+                format!("{what} `{}`, {how}", l.item)
+            } else {
+                format!("{what} `{}`, {how}: {}", l.item, detail.join(", "))
+            }
+        })
+        .collect();
+    Some(context! { when => &run.when, mode => &run.mode, lines })
 }
 
 /// The Intune app's requirements and dependencies, one per line, as the admin center
@@ -874,6 +935,7 @@ mod tests {
             log_path: r"C:\Windows\Logs\Software".into(),
             warnings: vec![],
             tests: vec![],
+            installers: vec![],
         }
     }
 
@@ -1264,6 +1326,103 @@ mod tests {
             "{r}"
         );
         assert!(r.contains("No test runs are recorded yet."));
+    }
+
+    #[test]
+    fn report_has_a_security_review() {
+        use adtwrap_types::footprint::{Category, Change, Footprint, FootprintLine, Verdict};
+        // Before a build and a test: it says what is not known.
+        let r = packaging_report(&project(), &info(false, false, false)).unwrap();
+        assert!(r.contains("## Security review"), "{r}");
+        assert!(r.contains("No installers in `Files` were read"));
+        assert!(r.contains("has not been tested in Windows Sandbox"));
+
+        let mut i = info(false, false, false);
+        i.installers = vec![
+            InstallerFile {
+                file: "7z2409-x64.msi".into(),
+                sha256: "ab12".into(),
+                signer: Some("Igor Pavlov".into()),
+                signature: "valid".into(),
+            },
+            InstallerFile {
+                file: "tool.exe".into(),
+                sha256: "cd34".into(),
+                signer: None,
+                signature: "not signed".into(),
+            },
+        ];
+        let line = |change, category, item: &str, detail: &str| FootprintLine {
+            change,
+            category,
+            item: item.into(),
+            detail: detail.into(),
+            children: 0,
+        };
+        let run = |kind: &str, when: &str, lines| TestRun {
+            when: when.into(),
+            place: "Windows Sandbox".into(),
+            kind: kind.into(),
+            mode: "Silent".into(),
+            exit_code: 0,
+            detection: "installed".into(),
+            seconds: None,
+            footprint: Some(Footprint {
+                verdict: Verdict::Changes,
+                counts: vec![],
+                total: 0,
+                lines,
+                more: 0,
+                ignored: 0,
+                file: String::new(),
+            }),
+            check: None,
+            screenshot: None,
+            suggestions: vec![],
+            uninstall_entries: vec![],
+        };
+        i.tests = vec![
+            run(
+                "Install",
+                "2026-11-01 09:00",
+                vec![line(Change::Added, Category::Services, "OldSvc", "")],
+            ),
+            run(
+                "Install",
+                "2026-11-19 10:00",
+                vec![
+                    line(Change::Added, Category::Files, "C:/Program Files/App", ""),
+                    line(
+                        Change::Added,
+                        Category::Services,
+                        "AppUpdater",
+                        r#""C:\Program Files\App\upd.exe"|Auto"#,
+                    ),
+                    line(Change::Changed, Category::Tasks, r"\App\Update", "Ready"),
+                    line(
+                        Change::Added,
+                        Category::Firewall,
+                        "{1234}",
+                        "App|True|Inbound|Allow",
+                    ),
+                    line(Change::Removed, Category::Services, "Gone", ""),
+                ],
+            ),
+            run("Uninstall", "2026-11-19 10:05", vec![]),
+        ];
+        let r = packaging_report(&project(), &i).unwrap();
+        assert!(
+            r.contains("| `7z2409-x64.msi` | `ab12` | valid | Igor Pavlov |"),
+            "{r}"
+        );
+        assert!(r.contains("| `tool.exe` | `cd34` | not signed |  |"), "{r}");
+        assert!(r.contains("on 2026-11-19 10:00 (Silent)"), "{r}");
+        assert!(
+            r.contains(r#"- Service `AppUpdater`, added: "C:\Program Files\App\upd.exe", Auto"#)
+        );
+        assert!(r.contains(r"- Scheduled task `\App\Update`, changed: Ready"));
+        assert!(r.contains("- Firewall rule `{1234}`, added: App, True, Inbound, Allow"));
+        assert!(!r.contains("OldSvc") && !r.contains("`Gone`"), "{r}");
     }
 
     #[test]

@@ -1352,6 +1352,7 @@ mod tests {
             log_path: r"C:\Windows\Logs\Software".into(),
             warnings: vec![],
             tests: vec![],
+            installers: vec![],
         };
         std::fs::create_dir_all(p.release()).unwrap();
         std::fs::write(

@@ -119,6 +119,9 @@ pub fn build(
     if !errors.is_empty() {
         return Err(Error::Invalid(errors.len(), errors));
     }
+    // Every installer that goes into the package, hashed and its signature checked.
+    let installers = crate::attest::installer_files(&pd.root)?;
+    diags.extend(crate::attest::checks(project, &installers));
 
     // 1. The toolkit.
     let source = match opts.source.unwrap_or(settings.psadt.source) {
@@ -364,7 +367,7 @@ pub fn build(
     }
 
     // 8. Documentation.
-    let info = docs_info(
+    let mut info = docs_info(
         settings,
         company,
         project,
@@ -374,6 +377,7 @@ pub fn build(
         &template_name,
         warnings.clone(),
     );
+    info.installers = installers;
     let docs_dir = package.documentation();
     std::fs::create_dir_all(&docs_dir).map_err(io(&docs_dir))?;
     // What the report needs, so a test run can refresh it without a new build.
@@ -704,6 +708,7 @@ pub(crate) fn docs_info(
             .unwrap_or_else(|| r"C:\Windows\Logs\Software".into()),
         warnings,
         tests: package.map(read_tests).unwrap_or_default(),
+        installers: Vec::new(),
     }
 }
 

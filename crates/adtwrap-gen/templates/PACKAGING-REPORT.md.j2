@@ -74,6 +74,34 @@ Installer variants: {{ variants | join("; ") }}. A step that belongs to one runs
 - No detection rules are defined.
 {% endfor %}
 
+## Security review
+
+{% if installers %}
+The installers in `Files`, as they went into this build:
+
+| File | SHA256 | Signature | Signer |
+|---|---|---|---|
+{% for f in installers %}
+| `{{ f.file }}` | `{{ f.sha256 }}` | {{ f.signature }} | {{ f.signer or "" }} |
+{% endfor %}
+{% else %}
+No installers in `Files` were read for this report; a build lists them.
+{% endif %}
+
+{% if security %}
+Services, scheduled tasks and firewall rules the install added or changed, from the test
+in Windows Sandbox on {{ security.when }} ({{ security.mode }}):
+
+{% for l in security.lines -%}
+- {{ l }}
+{% else -%}
+- None.
+{% endfor %}
+{% else %}
+The install has not been tested in Windows Sandbox, so the services, scheduled tasks and
+firewall rules it adds are not known yet.
+{% endif %}
+
 ## Findings at build
 
 {% for w in warnings -%}

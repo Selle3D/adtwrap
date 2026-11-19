@@ -126,7 +126,14 @@ fn msi_to_release_to_next_version() {
         &mut |l| lines.push(l.to_string()),
     )
     .unwrap();
-    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    // The 7-Zip MSI is not signed, and the build says so.
+    let warned: Vec<&str> = report.warnings.iter().map(|d| d.message.as_str()).collect();
+    assert_eq!(
+        warned,
+        [
+            r"Files\7z2409-x64.msi is not signed: nothing vouches for who made it or that it is unchanged"
+        ],
+    );
     assert_eq!(report.package_name, "Igor_Pavlov_7-Zip_24.09_x64_EN_01");
 
     let release = report.release;
@@ -227,10 +234,13 @@ fn msi_to_release_to_next_version() {
     )
     .unwrap();
     assert!(!ws1.exists());
+    let report_md = std::fs::read_to_string(docs.join("PACKAGING-REPORT.md")).unwrap();
+    assert!(report_md.contains("{23170F69-40C1-2702-2409-000001000000}"));
+    // The security review names the installer with its hash, as the build read it.
+    let sha = adtwrap_inspect::sha256_file(&made.project_dir.join("Files/7z2409-x64.msi")).unwrap();
     assert!(
-        std::fs::read_to_string(docs.join("PACKAGING-REPORT.md"))
-            .unwrap()
-            .contains("{23170F69-40C1-2702-2409-000001000000}")
+        report_md.contains(&format!("| `7z2409-x64.msi` | `{sha}` | not signed |")),
+        "{report_md}"
     );
 
     // A value in each user's HKCU and a file in their AppData: the stub is in Files, the

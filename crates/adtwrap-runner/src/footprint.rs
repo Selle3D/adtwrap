@@ -16,6 +16,35 @@ pub const BUILTIN_IGNORE: &str = include_str!("footprint-ignore.txt");
 /// At most this many lines are kept in a footprint; the rest is counted in `more`.
 pub const MAX_LINES: usize = 300;
 
+/// Whether a line is one a security review asks about, kept whatever the cap.
+fn reviewed(c: Category) -> bool {
+    matches!(c, Category::Services | Category::Tasks | Category::Firewall)
+}
+
+/// `lines` cut to [`MAX_LINES`], in their order, and how many were left out. Services,
+/// scheduled tasks and firewall rules are all kept; files and keys give way to them.
+fn cap(lines: Vec<FootprintLine>) -> (Vec<FootprintLine>, usize) {
+    let keep_others =
+        MAX_LINES.saturating_sub(lines.iter().filter(|l| reviewed(l.category)).count());
+    let mut others = 0;
+    let mut more = 0;
+    let kept = lines
+        .into_iter()
+        .filter(|l| {
+            if reviewed(l.category) {
+                return true;
+            }
+            others += 1;
+            let keep = others <= keep_others;
+            if !keep {
+                more += 1;
+            }
+            keep
+        })
+        .collect();
+    (kept, more)
+}
+
 /// One record of a difference file: `+|-|~ <tab> kind <tab> identity <tab> payload`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry {
@@ -300,9 +329,8 @@ pub fn build(entries: &[Entry], ignore: &Ignore, judge: bool) -> Footprint {
             line.children += 1;
         }
     }
-    let mut lines: Vec<FootprintLine> = lines.into_values().collect();
-    let more = lines.len().saturating_sub(MAX_LINES);
-    lines.truncate(MAX_LINES);
+    let lines: Vec<FootprintLine> = lines.into_values().collect();
+    let (lines, more) = cap(lines);
     let verdict = match (judge, kept.is_empty()) {
         (false, _) => Verdict::Changes,
         (true, true) => Verdict::Clean,
@@ -601,6 +629,31 @@ mod tests {
             ]
         );
         assert_eq!(fp.total, 10);
+    }
+
+    #[test]
+    fn the_cap_keeps_services_tasks_and_firewall_rules() {
+        let line = |category, item: String| FootprintLine {
+            change: Change::Added,
+            category,
+            item,
+            detail: String::new(),
+            children: 0,
+        };
+        let mut lines: Vec<FootprintLine> = (0..MAX_LINES + 50)
+            .map(|i| line(Category::Files, format!("C:/x/{i}")))
+            .collect();
+        lines.push(line(Category::Services, "AppUpdater".into()));
+        lines.push(line(Category::Tasks, "/AppUpdate".into()));
+        lines.push(line(Category::Firewall, "App-In".into()));
+        let (kept, more) = cap(lines);
+        assert_eq!(kept.len(), MAX_LINES);
+        assert_eq!(more, 53);
+        assert_eq!(kept[MAX_LINES - 3].item, "AppUpdater");
+        assert_eq!(kept[MAX_LINES - 1].item, "App-In");
+        // Under the cap nothing is left out.
+        let (kept, more) = cap(vec![line(Category::Files, "a".into())]);
+        assert_eq!((kept.len(), more), (1, 0));
     }
 
     #[test]

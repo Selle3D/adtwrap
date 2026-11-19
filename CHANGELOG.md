@@ -7,6 +7,12 @@ All notable changes to adtwrap are listed here. The format follows
 
 ### Added
 
+- Security review: a build hashes every installer in `Files` and checks its signature. The
+  packaging report has a "Security review" section with each installer's SHA-256, signature
+  and signer, and the services, scheduled tasks and firewall rules the last tested install
+  added or changed. The build warns when an installer is not signed, when its signature is
+  not valid, or when it is no longer the file read at import. Importing an installer or
+  starting a new version with one says when its signer differs from the previous one's.
 - Behaviour: "Wait for a pending restart" stops an install with exit code 1618 (try again
   later) while Windows waits for a restart from servicing, Windows Update or Configuration
   Manager. Also a template setting.
@@ -102,6 +108,8 @@ All notable changes to adtwrap are listed here. The format follows
 
 ### Fixed
 
+- A test's footprint keeps every service, scheduled task and firewall rule when it has more
+  changes than it lists; files and registry keys are left out first.
 - A restart a step asked for (3010 or 1641) was lost when a later step ran a process that
   succeeded: the toolkit keeps only the last exit code. The generated script now remembers
   it and ends with it, unless a later step failed.
