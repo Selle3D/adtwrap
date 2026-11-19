@@ -121,6 +121,72 @@ $json = [System.IO.File]::ReadAllText($file) | ConvertFrom-Json
 $json | Add-Member -NotePropertyName 'autoUpdate' -NotePropertyValue $false -Force
 [System.IO.File]::WriteAllText($file, ($json | ConvertTo-Json -Depth 100), [System.Text.UTF8Encoding]::new($false))"#,
         ),
+        script(
+            "Services and drivers",
+            "Stop a service before the install",
+            Phase::Pre,
+            r#"# Stops the services that depend on it too. Nothing happens if it is not installed.
+if (Test-ADTServiceExists -Name 'AppService') {
+    Stop-ADTServiceAndDependencies -Name 'AppService'
+}"#,
+        ),
+        script(
+            "Services and drivers",
+            "Start a service after the install",
+            Phase::Post,
+            r#"if (Test-ADTServiceExists -Name 'AppService') {
+    Start-ADTServiceAndDependencies -Name 'AppService'
+}"#,
+        ),
+        script(
+            "Services and drivers",
+            "Set how a service starts",
+            Phase::Post,
+            r#"# Automatic, Automatic (Delayed Start), Manual or Disabled.
+if (Test-ADTServiceExists -Name 'AppService') {
+    Set-ADTServiceStartMode -Service 'AppService' -StartMode 'Automatic (Delayed Start)'
+}"#,
+        ),
+        script(
+            "Services and drivers",
+            "Create a service",
+            Phase::Post,
+            r#"# For an app whose files are copied rather than installed. It restarts after a failure:
+# twice after a minute, then not until the failure count resets a day later.
+$name = 'AppService'
+if (-not (Test-ADTServiceExists -Name $name)) {
+    New-Service -Name $name -DisplayName 'App service' -BinaryPathName "`"$envProgramFiles\Vendor\App\service.exe`"" -StartupType Automatic | Out-Null
+}
+Start-ADTProcess -FilePath "$envSystem32Directory\sc.exe" -ArgumentList "failure $name reset= 86400 actions= restart/60000/restart/60000//" -CreateNoWindow
+Start-ADTServiceAndDependencies -Name $name"#,
+        ),
+        script(
+            "Services and drivers",
+            "Remove a service",
+            Phase::Pre,
+            r#"$name = 'AppService'
+if (Test-ADTServiceExists -Name $name) {
+    Stop-ADTServiceAndDependencies -Name $name
+    Start-ADTProcess -FilePath "$envSystem32Directory\sc.exe" -ArgumentList "delete $name" -CreateNoWindow
+}"#,
+        ),
+        script(
+            "Services and drivers",
+            "Install a driver from SupportFiles",
+            Phase::Post,
+            r#"# Adds every .inf under SupportFiles\Driver to the driver store and installs it on the
+# devices it fits. 259: nothing to update, as when no such device is connected.
+Start-ADTProcess -FilePath "$envSystem32Directory\pnputil.exe" -ArgumentList "/add-driver `"$($adtSession.DirSupportFiles)\Driver\*.inf`" /subdirs /install" -CreateNoWindow -SuccessExitCodes 0, 259 -RebootExitCodes 3010"#,
+        ),
+        script(
+            "Services and drivers",
+            "Remove a driver",
+            Phase::Pre,
+            r#"# The driver store names an added driver oemNN.inf; it is found by the .inf it came from.
+Get-WindowsDriver -Online | Where-Object { (Split-Path -Path $_.OriginalFileName -Leaf) -eq 'app.inf' } | ForEach-Object {
+    Start-ADTProcess -FilePath "$envSystem32Directory\pnputil.exe" -ArgumentList "/delete-driver $($_.Driver) /uninstall /force" -CreateNoWindow -RebootExitCodes 3010
+}"#,
+        ),
         cmd(
             "Registry",
             "Set a machine registry value",
