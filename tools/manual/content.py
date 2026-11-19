@@ -4,8 +4,8 @@ TITLE = "adtwrap Tutorial"
 SUBTITLE = "Packaging 7-Zip for Intune, step by step"
 
 INTRO = [
-    "adtwrap is a Windows desktop application (with a matching command line) that wraps MSI "
-    "and EXE installers in PSAppDeployToolkit (PSADT) v4 packages. It reads the installer, fills "
+    "adtwrap is a Windows desktop application (with a matching command line) that wraps MSI, "
+    "MSIX and EXE installers in PSAppDeployToolkit (PSADT) v4 packages. It reads the installer, fills "
     "in the install and uninstall steps, the processes to close and a detection rule, writes the "
     "PSADT script and documentation, tests the result in Windows Sandbox and prepares the files "
     "your deployment tool needs.",
@@ -62,10 +62,12 @@ CHAPTERS = [
                 "heading": "Register the company once",
                 "text": ["The first time, adtwrap asks for a company. Maria registers Contoso:"],
                 "steps": [
-                    "Click <b>+ Add company…</b> on the welcome page (or Settings → Company → <b>+ Add company…</b>).",
+                    "Click <b>Create a new company…</b> on the welcome page (or Settings → Company → <b>Create a new company…</b>).",
                     "Type the name, <i>Contoso Ltd</i>, and choose the company folder.",
-                    "Click <b>Add company</b>. The company becomes the active one and its packages are listed.",
+                    "Click <b>Create company</b>. The company becomes the active one and its packages are listed.",
                 ],
+                "note": "Joining a company a colleague has already set up? Use <b>Find companies in a folder…</b> "
+                        "instead: it adds the company with its settings and templates and creates nothing.",
                 "tip": "The filter chips under the search box (Not built, Test not passed, Has warnings, "
                        "Changed 7 days, Mine) narrow the tree. Ctrl+O jumps to the search box.",
             },
@@ -150,13 +152,16 @@ CHAPTERS = [
         "sections": [
             {
                 "shot": "05_source",
-                "caption": "Source shows the MSI, its product and upgrade codes and its SHA-256.",
+                "caption": "Source shows the MSI, its product and upgrade codes, its SHA-256 and the shortcuts it creates.",
                 "bullets": [
                     "<b>Import installer…</b> reads a different installer into the same package.",
                     "<b>Open Files folder</b> / <b>Open SupportFiles folder</b> open them in Explorer, "
                     "e.g. to add a transform or a configuration file.",
                     "The <b>Installer</b> box shows what adtwrap read: framework, product code, "
-                    "upgrade code, product version and the file's hash for the record.",
+                    "upgrade code, product version, who signed it (7-Zip's MSI is not signed, so that row "
+                    "is missing) and the file's hash for the record.",
+                    "<b>Import installer as variant…</b> adds an installer for another architecture or "
+                    "language to the same package. 7-Zip 24.09 for Contoso is x64 only, so Maria needs none.",
                 ],
             },
         ],
@@ -176,7 +181,9 @@ CHAPTERS = [
                     "Pick a deployment type: <b>Install</b>, <b>Uninstall</b> or <b>Repair</b>.",
                     "Click a step to edit its parameters; the matching lines are marked in the preview.",
                     "Use <b>+ Step</b> in Pre, Main or Post to add a PSADT command, or <b>Insert snippet…</b> "
-                    "for a ready-made block.",
+                    "for ready-made steps: files, registry, configuration files, file types, services and "
+                    "drivers, licences and stubborn uninstalls.",
+                    "Opened, the MSI step also shows the MSI's own properties, transforms, patches and log name.",
                     "<b>Import .reg…</b> turns exported registry settings into steps, e.g. to switch "
                     "off 7-Zip's shell integration options company-wide.",
                 ],
@@ -224,6 +231,8 @@ CHAPTERS = [
                     "<b>+ By name</b> and <b>+ Product code</b> add rules for other products, such as a "
                     "competing archiver Contoso wants gone.",
                     "For EXE uninstallers, <b>EXE uninstaller arguments</b> holds the silent switches.",
+                    "<b>Check on this computer</b> lists what each rule would match here and whether the "
+                    "toolkit would remove it. Nothing is removed.",
                 ],
                 "tip": "Test an upgrade with Test → Install an earlier version first, or on the command "
                        "line with <font face='Courier'>adtwrap test --previous 23.01</font>.",
@@ -243,7 +252,9 @@ CHAPTERS = [
                 "bullets": [
                     "<b>Show the welcome dialog</b> asks before installing and closes the apps in the list.",
                     "<b>Allow deferral</b> lets the user postpone; Contoso allows <i>3</i> deferrals.",
-                    "<b>Close-apps countdown</b>: 60 seconds before running apps are closed.",
+                    "<b>Countdown</b>: 60 seconds before running apps are closed.",
+                    "<b>Wait for a pending restart</b> holds the install back with exit code 1618 while "
+                    "Windows waits for a restart, so Intune tries again later.",
                     "<b>Processes to close</b>: 7z, 7zFM and 7zG were found in the MSI. Names go "
                     "without .exe, as PSADT expects them; <i>Shown as</i> is the friendly name in the dialog.",
                 ],
@@ -288,9 +299,9 @@ CHAPTERS = [
                 "heading": "Build the package",
                 "steps": [
                     "Optionally type a <b>Changelog line</b>, e.g. <i>First Contoso release</i>.",
-                    "Click <b>Build release</b> (or <b>Build</b> in the title bar, Ctrl+B).",
+                    "Click <b>Build</b> (or <b>Build</b> in the title bar, Ctrl+B).",
                     "Read the log: toolkit source and signature, script and config written, "
-                    "detection script, SCCM script, the .intunewin and the documents.",
+                    "detection script and manifest, SCCM script, the .intunewin and the documents.",
                 ],
                 "shot": "12_build_done",
                 "caption": "A finished build: the toolkit was verified and every output written in one second.",
@@ -315,6 +326,8 @@ CHAPTERS = [
                     "Add scenarios under <b>Also check</b> if needed: uninstall when nothing is installed, "
                     "install twice, repair, start the app, install while the app runs.",
                     "Click <b>Run test</b> and follow the toolkit's log while it runs.",
+                    "Afterwards, a failed step's exit code is a button: click it for what the code means. "
+                    "The run's logs are zipped to Documentation\\test-logs.",
                 ],
                 "warn": "\"On this machine\" really installs the package on your computer. Use Windows Sandbox unless you mean to.",
             },
@@ -349,17 +362,25 @@ CHAPTERS = [
         "sections": [
             {
                 "shot": "15_publish",
-                "caption": "The checklist shows three items still open: the sandbox test, a confirmed detection and the notes.",
+                "caption": "The checklist with two items still open (the sandbox test and a detection confirmed by it), "
+                           "then review and approval, requirements and the deployment tools.",
                 "steps": [
                     "Work through the open checklist items; each has a link to the step that settles it.",
-                    "Under <b>Intune</b>, click <b>Show in Explorer</b> to find "
-                    "<font face='Courier'>Igor_Pavlov_7-Zip_24.09_x64_EN_01.intunewin</font>.",
-                    "Open <b>Values for the admin center</b> and copy each field into the Win32 app in the Intune admin center.",
-                    "Upload the .intunewin, assign the app to the pilot group and you are done.",
+                    "Have a colleague review the build: under <b>Review and approval</b> they note what they "
+                    "checked and click <b>Approve as …</b>. The approval is for this build only, and the "
+                    "packaging report records it.",
+                    "Under <b>Intune</b>, click <b>Publish to Intune</b> once the tenant and app registration are "
+                    "set in Settings → Publishing: adtwrap uploads exactly what was built and supersedes the "
+                    "previous version it published.",
+                    "Or add it by hand: <b>Show in Explorer</b> finds "
+                    "<font face='Courier'>Igor_Pavlov_7-Zip_24.09_x64_EN_01.intunewin</font>, and <b>Values for "
+                    "the admin center</b> has every field to copy into the Win32 app.",
+                    "Assign the app to the pilot group in the Intune admin center and you are done.",
                 ],
-                "note": "Configuration Manager has a Dry run (WhatIf) and Publish that need the "
-                        "ConfigMgr console on the same computer. Workspace ONE gets a zip and a detection "
-                        "script to upload in the UEM console.",
+                "note": "Requirements, dependencies and each tool's delivery settings (run time, restart, "
+                        "supersedence) are set on the same step. Configuration Manager has a Dry run (WhatIf) "
+                        "and Publish that need the ConfigMgr console on the same computer. Workspace ONE gets "
+                        "a zip and a detection script to upload in the UEM console.",
             },
         ],
     },
@@ -415,12 +436,13 @@ CHAPTERS = [
                     "<b>Toolkit</b>: where PSADT comes from (cache, local module, then verified download), "
                     "the default version and the cache folder.",
                     "<b>Publishing</b>: switch Intune, Configuration Manager and Workspace ONE on or off, "
-                    "their tenant and site settings, and code signing for generated scripts.",
+                    "their tenant and site settings, whether publishing waits for an approval by someone "
+                    "else (<b>Review</b>), and code signing for generated scripts.",
                 ],
             },
             {
                 "shot": "20_settings_publishing",
-                "caption": "Publishing: deployment tools, Intune and ConfigMgr settings and code signing.",
+                "caption": "Publishing: deployment tools, Intune and ConfigMgr settings, review and code signing.",
             },
         ],
     },
@@ -438,6 +460,8 @@ CHAPTERS = [
                     "for the package or the whole company.",
                     "<b>An unsigned MSI waits two minutes in the sandbox.</b> Turn off Smart App Control in "
                     "Windows Sandbox under Settings → Test and sandbox.",
+                    "<b>A test step fails with an exit code.</b> Click the code on the Test step for what it "
+                    "means; the toolkit's and Windows Installer's logs are in Documentation\\test-logs.",
                     "<b>The package is read-only.</b> Someone else holds the lock. Ask them to close it, or take over the lock.",
                     "<b>Next version arrives.</b> Right-click the version in the tree → <i>New version from "
                     "this…</i>. Actions, detection, upgrade rules and NOTES.md are carried over.",
@@ -458,7 +482,8 @@ CHAPTERS = [
                     "<font face='Courier' size='8.5'>adtwrap company add --create \"Contoso Ltd\" D:\\Packaging\\Contoso<br/>"
                     "adtwrap new --from .\\7z2409-x64.msi<br/>"
                     "adtwrap build \"D:\\Packaging\\Contoso\\Igor Pavlov\\7-Zip\\24.09\\Project\"<br/>"
-                    "adtwrap test  \"D:\\Packaging\\Contoso\\Igor Pavlov\\7-Zip\\24.09\\Project\"</font>",
+                    "adtwrap test  \"D:\\Packaging\\Contoso\\Igor Pavlov\\7-Zip\\24.09\\Project\"<br/>"
+                    "adtwrap approve \"D:\\Packaging\\Contoso\\Igor Pavlov\\7-Zip\\24.09\\Project\" --note \"Script and report read\"</font>",
                 ],
             },
         ],
