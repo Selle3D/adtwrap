@@ -182,6 +182,12 @@ const BEHAVIOUR: &[Spec] = &[
         built_in: "on",
     },
     Spec {
+        key: "behaviour.block_on_pending_reboot",
+        label: "Wait for a pending restart",
+        kind: Kind::Choice(ON_OFF),
+        built_in: "off",
+    },
+    Spec {
         key: "behaviour.minimize_windows",
         label: "Minimise windows",
         kind: Kind::Choice(ON_OFF),

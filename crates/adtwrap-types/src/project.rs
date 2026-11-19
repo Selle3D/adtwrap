@@ -1207,6 +1207,10 @@ pub struct Behaviour {
     pub required_disk_mb: Option<u32>,
     pub persist_prompt: bool,
     pub check_disk_space: bool,
+    /// Stop an install with exit code 1618 (try again later) while Windows waits for a
+    /// restart from servicing, Windows Update or Configuration Manager.
+    #[serde(skip_serializing_if = "is_false")]
+    pub block_on_pending_reboot: bool,
     pub minimize_windows: bool,
     pub block_execution: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1237,6 +1241,7 @@ impl Default for Behaviour {
             required_disk_mb: None,
             persist_prompt: true,
             check_disk_space: true,
+            block_on_pending_reboot: false,
             minimize_windows: false,
             block_execution: false,
             custom_message: None,

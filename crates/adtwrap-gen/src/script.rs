@@ -374,6 +374,7 @@ fn deployment_function(kind: DeploymentKind, p: &Project, catalog: &Catalog) -> 
         line("    )"),
     ];
     let names = phase_names(kind);
+    let mut tracked_keys: Vec<String> = Vec::new();
     for (phase, name) in Phase::ALL.into_iter().zip(names) {
         out.push(line(""));
         out.push(line(
@@ -428,7 +429,22 @@ fn deployment_function(kind: DeploymentKind, p: &Project, catalog: &Catalog) -> 
                 .as_deref()
                 .and_then(|v| p.variant(v))
                 .map(|v| (v.name.trim().to_string(), v.deploy_condition()));
-            out.extend(render_action(&id, action, catalog, only));
+            let rendered = render_action(&id, action, catalog, only);
+            let runs = rendered.iter().any(|l| {
+                l.text.contains("Start-ADT") || l.text.contains("Uninstall-ADTApplication")
+            });
+            // The line comes and goes with whatever in the step makes it run a process.
+            let keys: Vec<String> = ["", ".phase", ".command", ".script"]
+                .iter()
+                .map(|k| format!("{id}{k}"))
+                .collect();
+            out.extend(rendered);
+            if runs {
+                // The toolkit keeps only the last process's exit code: a later success
+                // would hide this step's request for a restart. 1641 outranks 3010.
+                out.push(tagged("restart", "    if (($adtSession.AppRebootExitCodes -contains $adtSession.GetExitCode()) -and ($restartExitCode -ne 1641)) { $restartExitCode = $adtSession.GetExitCode() }").fields(keys.clone()));
+                tracked_keys.extend(keys);
+            }
         }
         if phase == Phase::Post && kind == DeploymentKind::Install {
             if p.per_user.is_active() {
@@ -441,6 +457,22 @@ fn deployment_function(kind: DeploymentKind, p: &Project, catalog: &Catalog) -> 
         if phase == Phase::Post && kind == DeploymentKind::Repair && p.per_user.is_active() {
             out.extend(per_user(crate::per_user::install_lines(p)));
         }
+    }
+    if !tracked_keys.is_empty() {
+        tracked_keys.sort();
+        tracked_keys.dedup();
+        let t = |s: &str| tagged("restart", s).fields(tracked_keys.clone());
+        out.push(t(""));
+        out.push(t(
+            "    ## A restart a step asked for, unless a later step failed.",
+        ));
+        out.push(t("    if ($restartExitCode -and (-not $adtSession.GetExitCode() -or $adtSession.AppRebootExitCodes -contains $adtSession.GetExitCode())) { $adtSession.SetExitCode($restartExitCode) }"));
+        // Set before any step reads it: the script runs in strict mode.
+        let at = out
+            .iter()
+            .position(|l| l.text == "    )")
+            .map_or(0, |i| i + 1);
+        out.insert(at, t("    $restartExitCode = 0"));
     }
     out.push(line("}"));
     out
@@ -586,6 +618,21 @@ fn pre_behaviour(kind: DeploymentKind, b: &Behaviour) -> Vec<Line> {
         tagged("behaviour", s).fields(keys.iter().map(|k| format!("behaviour.{k}")))
     };
     let mut out = Vec::new();
+    if kind == DeploymentKind::Install && b.block_on_pending_reboot {
+        let keys = &["block_on_pending_reboot"];
+        // Renamed files alone are left out: something nearly always has one pending.
+        for line in [
+            "",
+            "    ## Wait for a pending restart: 1618 has Intune and Configuration Manager try again later.",
+            "    $pendingReboot = Get-ADTPendingReboot",
+            "    if ($pendingReboot.IsCBServicingRebootPending -or $pendingReboot.IsWindowsUpdateRebootPending -or $pendingReboot.IsSCCMClientRebootPending) {",
+            "        Write-ADTLogEntry -Message 'Windows is waiting for a restart; the installation waits for it.' -Severity 2",
+            "        Close-ADTSession -ExitCode 1618",
+            "    }",
+        ] {
+            out.push(t(line.into(), keys));
+        }
+    }
     let has_procs = !b.processes_to_close.is_empty();
     let mut call = String::from("    Show-ADTInstallationWelcome");
     // What the whole block depends on, and what only the call does.
@@ -1181,6 +1228,43 @@ mod tests {
         assert!(
             !line.contains("RequiredDiskSpace") && !line.contains("PromptToSave"),
             "{line}"
+        );
+    }
+
+    #[test]
+    fn a_pending_restart_stops_only_the_install() {
+        let mut p = rich();
+        assert!(!render_project(&p).text.contains("Get-ADTPendingReboot"));
+        p.behaviour.block_on_pending_reboot = true;
+        let text = render_project(&p).text;
+        assert_eq!(text.matches("Get-ADTPendingReboot").count(), 1, "{text}");
+        let check = text.find("Get-ADTPendingReboot").unwrap();
+        let install = text.find("function Install-ADTDeployment").unwrap();
+        let uninstall = text.find("function Uninstall-ADTDeployment").unwrap();
+        assert!(install < check && check < uninstall);
+        assert!(text.contains("Close-ADTSession -ExitCode 1618"));
+    }
+
+    #[test]
+    fn a_restart_request_survives_later_steps() {
+        let text = render_project(&rich()).text;
+        let install = &text[text.find("function Install-ADTDeployment").unwrap()..];
+        let install = &install[..install.find("\n}").unwrap()];
+        // Set before the first read: the script runs in strict mode.
+        let set = install.find("$restartExitCode = 0").unwrap();
+        assert!(
+            set < install.find("MARK: Pre-Install").unwrap(),
+            "{install}"
+        );
+        assert!(
+            install.contains("$restartExitCode = $adtSession.GetExitCode()"),
+            "{install}"
+        );
+        assert!(
+            install
+                .trim_end()
+                .ends_with("$adtSession.SetExitCode($restartExitCode) }"),
+            "{install}"
         );
     }
 

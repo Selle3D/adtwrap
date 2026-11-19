@@ -121,6 +121,7 @@ function Install-ADTDeployment
     param
     (
     )
+    $restartExitCode = 0
 
     ##================================================
     ## MARK: Pre-Install
@@ -151,6 +152,7 @@ function Install-ADTDeployment
     {
         Write-ADTLogEntry -Message ("{0} failed and was skipped: {1}" -f 'Remove EXE-installed 7-Zip', $_.Exception.Message) -Severity 2
     }
+    if (($adtSession.AppRebootExitCodes -contains $adtSession.GetExitCode()) -and ($restartExitCode -ne 1641)) { $restartExitCode = $adtSession.GetExitCode() }
 
     ##================================================
     ## MARK: Install
@@ -159,6 +161,7 @@ function Install-ADTDeployment
 
     ## Install the MSI
     Start-ADTMsiProcess -Action 'Install' -FilePath '7z2409-x64.msi' -AdditionalArgumentList @('ALLUSERS=1')
+    if (($adtSession.AppRebootExitCodes -contains $adtSession.GetExitCode()) -and ($restartExitCode -ne 1641)) { $restartExitCode = $adtSession.GetExitCode() }
 
     ##================================================
     ## MARK: Post-Install
@@ -171,11 +174,15 @@ function Install-ADTDeployment
         $assoc = Join-Path -Path $adtSession.DirSupportFiles -ChildPath 'assoc.reg'
         Start-ADTProcess -FilePath 'reg.exe' -ArgumentList "import `"$assoc`""
     }
+    if (($adtSession.AppRebootExitCodes -contains $adtSession.GetExitCode()) -and ($restartExitCode -ne 1641)) { $restartExitCode = $adtSession.GetExitCode() }
 
     ## Old shortcut
     # [disabled] Remove-ADTFile -Path '$envCommonDesktop\7-Zip.lnk'
 
     Show-ADTInstallationRestartPrompt -CountdownSeconds 600
+
+    ## A restart a step asked for, unless a later step failed.
+    if ($restartExitCode -and (-not $adtSession.GetExitCode() -or $adtSession.AppRebootExitCodes -contains $adtSession.GetExitCode())) { $adtSession.SetExitCode($restartExitCode) }
 }
 
 function Uninstall-ADTDeployment
@@ -184,6 +191,7 @@ function Uninstall-ADTDeployment
     param
     (
     )
+    $restartExitCode = 0
 
     ##================================================
     ## MARK: Pre-Uninstall
@@ -202,11 +210,15 @@ function Uninstall-ADTDeployment
 
     ## Uninstall by product code
     Start-ADTMsiProcess -Action 'Uninstall' -ProductCode '{23170F69-40C1-2702-2409-000001000000}'
+    if (($adtSession.AppRebootExitCodes -contains $adtSession.GetExitCode()) -and ($restartExitCode -ne 1641)) { $restartExitCode = $adtSession.GetExitCode() }
 
     ##================================================
     ## MARK: Post-Uninstallation
     ##================================================
     $adtSession.InstallPhase = "Post-$($adtSession.DeploymentType)"
+
+    ## A restart a step asked for, unless a later step failed.
+    if ($restartExitCode -and (-not $adtSession.GetExitCode() -or $adtSession.AppRebootExitCodes -contains $adtSession.GetExitCode())) { $adtSession.SetExitCode($restartExitCode) }
 }
 
 function Repair-ADTDeployment

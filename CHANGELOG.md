@@ -7,6 +7,9 @@ All notable changes to adtwrap are listed here. The format follows
 
 ### Added
 
+- Behaviour: "Wait for a pending restart" stops an install with exit code 1618 (try again
+  later) while Windows waits for a restart from servicing, Windows Update or Configuration
+  Manager. Also a template setting.
 - Ready-made steps for configuration files: set or remove a value in an INI file with the
   toolkit's own INI commands, set an attribute in an XML file by XPath (stops when nothing
   matches), and set a value in a JSON file (written back without a byte order mark).
@@ -99,6 +102,9 @@ All notable changes to adtwrap are listed here. The format follows
 
 ### Fixed
 
+- A restart a step asked for (3010 or 1641) was lost when a later step ran a process that
+  succeeded: the toolkit keeps only the last exit code. The generated script now remembers
+  it and ends with it, unless a later step failed.
 - A drop-down list showed the wrong choice after Undo or Redo, and some fields lost focus
   while typing.
 - The packaging report ran its Behaviour items together on one line and missed blank lines

@@ -121,6 +121,8 @@ pub struct TemplateBehaviour {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub check_disk_space: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub block_on_pending_reboot: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub minimize_windows: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub block_execution: Option<bool>,
@@ -534,6 +536,12 @@ impl TemplateSettings {
         );
         put(
             c,
+            "behaviour.block_on_pending_reboot",
+            &t.block_on_pending_reboot,
+            &mut b.block_on_pending_reboot,
+        );
+        put(
+            c,
             "behaviour.minimize_windows",
             &t.minimize_windows,
             &mut b.minimize_windows,
@@ -785,6 +793,7 @@ impl TemplateSettings {
                 close_countdown: Some(b.close_countdown),
                 persist_prompt: Some(b.persist_prompt),
                 check_disk_space: Some(b.check_disk_space),
+                block_on_pending_reboot: Some(b.block_on_pending_reboot),
                 minimize_windows: Some(b.minimize_windows),
                 block_execution: Some(b.block_execution),
                 custom_message: b.custom_message.clone(),
