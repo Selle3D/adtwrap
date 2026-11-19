@@ -12,6 +12,10 @@ All notable changes to adtwrap are listed here. The format follows
   matches), and set a value in a JSON file (written back without a byte order mark).
 - Ready-made steps for services and drivers: stop, start, set the start mode of, create
   (with restart on failure) and remove a service, and add or remove a driver with pnputil.
+- Ready-made steps for stubborn uninstalls: remove every version, waiting for EXE
+  uninstallers that hand over to a copy of themselves; remove an MSI whose cached copy and
+  source are gone by repairing from the package's MSI first; and remove an uninstall entry
+  whose uninstaller no longer exists.
 - Intune delivery: the maximum installation time, the device restart behaviour and
   requirement scripts are set per package (`[intune]` in `adtwrap.toml`) or as a template's
   standard, and sent when the app is published. Detection can go to Intune as its own MSI,

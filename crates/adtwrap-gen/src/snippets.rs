@@ -231,6 +231,41 @@ Get-WindowsDriver -Online | Where-Object { (Split-Path -Path $_.OriginalFileName
             &[("Name", s("App")), ("NameMatch", s("Contains"))],
         ),
         script(
+            "Stubborn uninstalls",
+            "Remove every version, EXE uninstallers quietly",
+            Phase::Main,
+            r#"# MSI versions by product code; EXE versions with their uninstaller and its silent switch
+# (/S for NSIS, /VERYSILENT /NORESTART for Inno Setup). Many EXE uninstallers start a copy
+# of themselves and exit at once: -WaitForChildProcesses waits for that copy to finish.
+Uninstall-ADTApplication -Name 'App' -NameMatch Exact -ApplicationType MSI
+Uninstall-ADTApplication -Name 'App' -NameMatch Exact -ApplicationType EXE -ArgumentList '/S' -WaitForChildProcesses"#,
+        ),
+        script(
+            "Stubborn uninstalls",
+            "Remove an MSI whose cached copy is gone",
+            Phase::Main,
+            r#"# When Windows's own copy of the MSI and its source are both gone, removing it fails with
+# 1612 or 1635, also when given the MSI itself. A repair from the package's MSI in Files
+# (the same version) puts Windows's copy back; then it can be removed by product code.
+Start-ADTMsiProcess -Action Repair -FilePath 'app.msi' -RepairFromSource
+Start-ADTMsiProcess -Action Uninstall -ProductCode '{00000000-0000-0000-0000-000000000000}'"#,
+        ),
+        script(
+            "Stubborn uninstalls",
+            "Remove an uninstall entry left without its uninstaller",
+            Phase::Post,
+            r#"# An entry in Apps whose uninstaller is gone cannot be removed from there, and detection
+# by name may still see it. Only entries whose uninstaller file is missing are removed; one
+# with no uninstall command at all is left alone.
+Get-ADTApplication -Name 'App' -NameMatch Exact -ApplicationType EXE | ForEach-Object {
+    $uninstaller = if ($_.UninstallString -match '^\s*"([^"]+)"') { $Matches[1] } else { ($_.UninstallString -split '(?<=\.exe)\s', 2)[0] }
+    if ($uninstaller -and -not (Test-Path -LiteralPath $uninstaller)) {
+        Write-ADTLogEntry -Message "Removing the uninstall entry [$($_.DisplayName)]:[$uninstaller] is gone."
+        Remove-Item -LiteralPath $_.PSPath -Recurse
+    }
+}"#,
+        ),
+        script(
             "Windows",
             "Allow the app through the firewall",
             Phase::Post,
