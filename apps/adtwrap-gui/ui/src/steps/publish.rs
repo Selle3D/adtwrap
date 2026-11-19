@@ -471,12 +471,19 @@ fn approval() -> impl IntoView {
             ),
         };
         let built = s(&v, "state") != "not_built";
-        let own = required && built_by.trim().eq_ignore_ascii_case(user.trim());
+        // Accounts, as the check that refuses it compares; a build without one is built
+        // again before anyone approves it.
+        let built_account = s(&v, "built_account");
+        let own = required
+            && (built_account.is_empty()
+                || built_account
+                    .trim()
+                    .eq_ignore_ascii_case(s(&v, "account").trim()));
         let can = built && !own && !c.read_only() && s(&v, "state") != "approved";
         view! {
             <p><span id="approval-status" tabindex="-1" class=class>{text}</span></p>
             {required.then(|| view! { <p class="note">"The company requires an approval by someone other than the packager who built it before publishing."</p> })}
-            {(own && s(&v, "state") != "approved").then(|| view! { <p class="hint">{format!("You built this package ({user}); someone else approves it.")}</p> })}
+            {(own && s(&v, "state") != "approved").then(|| view! { <p class="hint">{if built_account.is_empty() { "Build the package again before it is approved: this build does not say which Windows account built it.".to_string() } else { format!("You built this package ({user}); someone else approves it.") }}</p> })}
             <Show when=move || can>
                 <div class="grid mt-12">
                     <div class="field wide">

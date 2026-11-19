@@ -22,6 +22,11 @@ pub struct Approval {
     /// Who built what was approved, and when (the manifest's `packager` and `built_at`).
     pub built_by: String,
     pub built_at: String,
+    /// The Windows accounts that approved and built it, read from the process token.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub account: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub built_account: String,
 }
 
 impl Approval {

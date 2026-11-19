@@ -66,6 +66,8 @@ struct Manifest<'a> {
     built: &'a str,
     built_at: &'a str,
     packager: &'a str,
+    /// The Windows account that built it, from the process token; what four eyes compare.
+    account: &'a str,
     machine: &'a str,
     package_name: &'a str,
     app: &'a adtwrap_types::App,
@@ -304,6 +306,7 @@ pub fn build(
         built: &env.date,
         built_at: &env.datetime,
         packager: &env.user,
+        account: &env.account,
         machine: &env.machine,
         package_name: &package_name,
         app: &project.app,

@@ -473,6 +473,8 @@ mod tests {
             manifest_sha256: "ab".into(),
             built_by: "A. Selle".into(),
             built_at: built_at.into(),
+            account: String::new(),
+            built_account: String::new(),
         };
         std::fs::write(
             p.release_detection().join(MANIFEST),

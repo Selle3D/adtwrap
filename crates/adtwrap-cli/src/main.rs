@@ -481,7 +481,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
             }
             match adtwrap_app::approval::state(&company, &project)? {
                 State::NotBuilt => println!("not built"),
-                State::NotApproved { built_by } => println!("not approved (built by {built_by})"),
+                State::NotApproved { built_by, .. } => {
+                    println!("not approved (built by {built_by})")
+                }
                 State::Approved { approval: a } => println!(
                     "approved by {} at {}{}",
                     a.by,
@@ -495,6 +497,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 State::Stale {
                     approval: a,
                     built_by,
+                    ..
                 } => println!(
                     "not approved: {} approved an earlier build; this one was built by {built_by}",
                     a.by

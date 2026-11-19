@@ -21,6 +21,8 @@ pub enum State {
     /// Built; nobody has approved this build. `built_by` built it.
     NotApproved {
         built_by: String,
+        /// The Windows account that built it; empty for a build from before accounts.
+        built_account: String,
     },
     Approved {
         approval: Approval,
@@ -29,6 +31,7 @@ pub enum State {
     Stale {
         approval: Approval,
         built_by: String,
+        built_account: String,
     },
 }
 
@@ -39,6 +42,8 @@ struct Built {
     packager: String,
     #[serde(default)]
     built_at: String,
+    #[serde(default)]
+    account: String,
 }
 
 fn manifest_path(package: &PackagePath) -> std::path::PathBuf {
@@ -74,9 +79,11 @@ pub fn state_of(package: &PackagePath) -> State {
         Some(a) => State::Stale {
             approval: a,
             built_by: b.packager,
+            built_account: b.account,
         },
         None => State::NotApproved {
             built_by: b.packager,
+            built_account: b.account,
         },
     }
 }
@@ -100,7 +107,14 @@ pub fn approve(company: &Company, project_dir: &Path, note: &str, env: &Env) -> 
     let Some((sha, b)) = built(&package) else {
         return Err(Error::Other("build the package before approving it".into()));
     };
-    if required(company) && b.packager.trim().eq_ignore_ascii_case(env.user.trim()) {
+    // Accounts from the process token, not the names from %USERNAME%, which anyone can set.
+    // A build from before accounts were recorded is built again first.
+    if required(company) && (b.account.is_empty() || same_account(&b.account, &env.account)) {
+        if b.account.is_empty() {
+            return Err(Error::Other(
+                "build the package again before approving it: this build does not say which account built it".into(),
+            ));
+        }
         return Err(Error::Other(format!(
             "{} built this package; the company requires someone else to approve it",
             b.packager
@@ -113,11 +127,17 @@ pub fn approve(company: &Company, project_dir: &Path, note: &str, env: &Env) -> 
         manifest_sha256: sha,
         built_by: b.packager,
         built_at: b.built_at,
+        account: env.account.clone(),
+        built_account: b.account,
     };
     adtwrap_workspace::approval::write(&package, &a)?;
     crate::new::update_index(company, &package);
     crate::test::refresh_report(&pd, &package)?;
     Ok(a)
+}
+
+fn same_account(a: &str, b: &str) -> bool {
+    a.trim().eq_ignore_ascii_case(b.trim())
 }
 
 /// Stops a publish the company requires an approval for when the current build has none.
@@ -187,7 +207,7 @@ mod tests {
         std::fs::create_dir_all(p.release_detection()).unwrap();
         std::fs::write(
             manifest_path(p),
-            format!(r#"{{"packager":"{by}","built_at":"{at}","files":[]}}"#),
+            format!(r#"{{"packager":"{by}","built_at":"{at}","account":"TEST\\{by}","files":[]}}"#),
         )
         .unwrap();
     }
@@ -207,7 +227,7 @@ mod tests {
 
         build(&p, "A", "2026-11-19T09:00:00+01:00");
         assert!(
-            matches!(state(&company, &dir).unwrap(), State::NotApproved { built_by } if built_by == "A")
+            matches!(state(&company, &dir).unwrap(), State::NotApproved { built_by, .. } if built_by == "A")
         );
         // Without the company's rule, the packager may approve their own build.
         let a = approve(&company, &dir, " looks good ", &env("A")).unwrap();
@@ -240,6 +260,24 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(err.contains("someone else"), "{err}");
+        // A name set in %USERNAME% does not change the account the process runs as.
+        let mut spoofed = env("B. Reviewer");
+        spoofed.account = r"TEST\A. Selle".into();
+        let err = approve(&company, &dir, "", &spoofed)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("someone else"), "{err}");
+        // A build that does not say which account made it is built again first.
+        std::fs::write(
+            manifest_path(&p),
+            r#"{"packager":"A. Selle","built_at":"2026-11-19T09:00:00+01:00","files":[]}"#,
+        )
+        .unwrap();
+        let err = approve(&company, &dir, "", &env("B. Reviewer"))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("build the package again"), "{err}");
+        build(&p, "A. Selle", "2026-11-19T09:00:00+01:00");
         approve(&company, &dir, "", &env("B. Reviewer")).unwrap();
         check_publish(&company, &p).unwrap();
         // A file changed after the approval changes the manifest too, at the next build;

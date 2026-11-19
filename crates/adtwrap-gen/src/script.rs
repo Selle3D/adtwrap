@@ -442,7 +442,7 @@ fn deployment_function(kind: DeploymentKind, p: &Project, catalog: &Catalog) -> 
             if runs {
                 // The toolkit keeps only the last process's exit code: a later success
                 // would hide this step's request for a restart. 1641 outranks 3010.
-                out.push(tagged("restart", "    if (($adtSession.AppRebootExitCodes -contains $adtSession.GetExitCode()) -and ($restartExitCode -ne 1641)) { $restartExitCode = $adtSession.GetExitCode() }").fields(keys.clone()));
+                out.push(tagged("restart", "    $stepExitCode = $adtSession.GetExitCode(); if (($adtSession.AppRebootExitCodes -contains $stepExitCode) -and ($restartExitCode -ne 1641)) { $restartExitCode = $stepExitCode }").fields(keys.clone()));
                 tracked_keys.extend(keys);
             }
         }
@@ -464,15 +464,18 @@ fn deployment_function(kind: DeploymentKind, p: &Project, catalog: &Catalog) -> 
         let t = |s: &str| tagged("restart", s).fields(tracked_keys.clone());
         out.push(t(""));
         out.push(t(
-            "    ## A restart a step asked for, unless a later step failed.",
+            "    ## A restart a step asked for. A failed step ends the deployment before this line;",
         ));
-        out.push(t("    if ($restartExitCode -and (-not $adtSession.GetExitCode() -or $adtSession.AppRebootExitCodes -contains $adtSession.GetExitCode())) { $adtSession.SetExitCode($restartExitCode) }"));
+        out.push(t(
+            "    ## a code set after the last process (by a script of its own) is kept.",
+        ));
+        out.push(t("    if ($restartExitCode -and (($adtSession.GetExitCode() -eq $stepExitCode) -or ($adtSession.AppRebootExitCodes -contains $adtSession.GetExitCode()))) { $adtSession.SetExitCode($restartExitCode) }"));
         // Set before any step reads it: the script runs in strict mode.
         let at = out
             .iter()
             .position(|l| l.text == "    )")
             .map_or(0, |i| i + 1);
-        out.insert(at, t("    $restartExitCode = 0"));
+        out.insert(at, t("    $restartExitCode = 0; $stepExitCode = 0"));
     }
     out.push(line("}"));
     out
@@ -1257,7 +1260,13 @@ mod tests {
             "{install}"
         );
         assert!(
-            install.contains("$restartExitCode = $adtSession.GetExitCode()"),
+            install.contains("$stepExitCode = $adtSession.GetExitCode(); if (($adtSession.AppRebootExitCodes -contains $stepExitCode)"),
+            "{install}"
+        );
+        // A later step's own success code (pnputil's 259) does not hide the restart; a code
+        // a script set after the last process does.
+        assert!(
+            install.contains("($adtSession.GetExitCode() -eq $stepExitCode)"),
             "{install}"
         );
         assert!(

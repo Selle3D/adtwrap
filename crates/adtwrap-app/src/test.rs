@@ -424,6 +424,21 @@ fn keep_screenshot(mut from: std::fs::File, rec: &Recording<'_>, number: u32) ->
 /// The folder in `Documentation` that keeps each sandbox run's logs.
 pub const TEST_LOGS: &str = "test-logs";
 
+/// `test-logs/test-<stamp>.zip`, else `-2`, `-3`, ...: two runs in the same minute keep
+/// their own logs.
+fn free_log_name(docs: &Path, stamp: &str) -> String {
+    (1..)
+        .map(|n| {
+            if n == 1 {
+                format!("{TEST_LOGS}/test-{stamp}.zip")
+            } else {
+                format!("{TEST_LOGS}/test-{stamp}-{n}.zip")
+            }
+        })
+        .find(|rel| !docs.join(rel).exists())
+        .expect("unbounded")
+}
+
 /// Zips what a sandbox run logged (the toolkit's and Windows Installer's logs, the
 /// transcript and the step results) from its `out` folder to `dest`. The snapshots stay
 /// out. Returns how many files went in; with none, nothing is written.
@@ -578,7 +593,7 @@ pub fn test(
     // The logs go with the record: the sandbox folder is cleared out after a few runs.
     if let Some(out) = out_dir.as_deref() {
         let stamp: String = when.chars().filter(char::is_ascii_digit).collect();
-        let rel = format!("{TEST_LOGS}/test-{stamp}.zip");
+        let rel = free_log_name(&docs, &stamp);
         match collect_logs(out, &docs.join(&rel)) {
             Ok(0) => {}
             Ok(n) => {
@@ -1418,6 +1433,13 @@ mod tests {
         std::io::Read::read_to_string(&mut z.by_name("logs/App_Install.log").unwrap(), &mut text)
             .unwrap();
         assert_eq!(text, "msi log");
+
+        // A second run in the same minute does not overwrite the first one's logs.
+        let docs = tmp.path().join("Documentation");
+        assert_eq!(free_log_name(&docs, "1"), "test-logs/test-1-2.zip");
+        std::fs::write(docs.join("test-logs").join("test-1-2.zip"), "").unwrap();
+        assert_eq!(free_log_name(&docs, "1"), "test-logs/test-1-3.zip");
+        assert_eq!(free_log_name(&docs, "2"), "test-logs/test-2.zip");
 
         // Nothing logged: no zip.
         let empty = tmp.path().join("empty");

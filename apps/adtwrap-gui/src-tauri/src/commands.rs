@@ -2001,8 +2001,9 @@ pub struct ApprovalView {
     pub state: adtwrap_app::approval::State,
     /// Whether the company requires an approval by someone else before publishing.
     pub required: bool,
-    /// Who adtwrap would record as approving.
+    /// Who adtwrap would record as approving: the name and the Windows account.
     pub user: String,
+    pub account: String,
 }
 
 fn approval_view(company: &adtwrap_workspace::Company, dir: &Path) -> R<ApprovalView> {
@@ -2010,6 +2011,7 @@ fn approval_view(company: &adtwrap_workspace::Company, dir: &Path) -> R<Approval
         state: adtwrap_app::approval::state(company, dir).map_err(e)?,
         required: adtwrap_app::approval::required(company),
         user: Env::current().user,
+        account: Env::current().account,
     })
 }
 

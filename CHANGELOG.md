@@ -125,6 +125,13 @@ All notable changes to adtwrap are listed here. The format follows
 
 ### Fixed
 
+- An approval compares the Windows accounts that built and approved the package, read
+  from the process, not the names in %USERNAME%, which anyone can set. A build from before
+  this is built again before it can be approved where the company requires approval.
+- A restart a step asked for was still lost when a later step ended with a success code
+  of its own other than 0 (pnputil's 259); now only a code a script sets after the last
+  process is kept instead.
+- Two test runs in the same minute no longer write their logs to the same zip.
 - A test's footprint keeps every service, scheduled task and firewall rule when it has more
   changes than it lists; files and registry keys are left out first.
 - A restart a step asked for (3010 or 1641) was lost when a later step ran a process that
