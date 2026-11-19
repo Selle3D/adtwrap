@@ -7,6 +7,9 @@ All notable changes to adtwrap are listed here. The format follows
 
 ### Added
 
+- Ready-made steps for configuration files: set or remove a value in an INI file with the
+  toolkit's own INI commands, set an attribute in an XML file by XPath (stops when nothing
+  matches), and set a value in a JSON file (written back without a byte order mark).
 - Intune delivery: the maximum installation time, the device restart behaviour and
   requirement scripts are set per package (`[intune]` in `adtwrap.toml`) or as a template's
   standard, and sent when the app is published. Detection can go to Intune as its own MSI,

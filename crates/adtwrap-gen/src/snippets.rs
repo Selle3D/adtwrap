@@ -78,6 +78,49 @@ pub fn builtin() -> Vec<Snippet> {
             Phase::Post,
             r#"Remove-ADTFolder -Path "$envProgramFiles\Vendor\App""#,
         ),
+        script(
+            "Config files",
+            "Set a value in an INI file",
+            Phase::Post,
+            r#"# -Force creates the file if it is not there yet.
+Set-ADTIniValue -FilePath "$envProgramData\Vendor\App\app.ini" -Section 'Settings' -Key 'AutoUpdate' -Value '0' -Force"#,
+        ),
+        script(
+            "Config files",
+            "Remove a value from an INI file",
+            Phase::Post,
+            r#"# Leave out -Key to remove the whole section.
+Remove-ADTIniValue -FilePath "$envProgramData\Vendor\App\app.ini" -Section 'Settings' -Key 'AutoUpdate'"#,
+        ),
+        script(
+            "Config files",
+            "Set a value in an XML file",
+            Phase::Post,
+            r#"# The XPath picks the elements; the attribute is set on each. Nothing matching stops the
+# step, so a changed file format is seen instead of skipped.
+$file = "$envProgramFiles\Vendor\App\app.config"
+$xpath = '//appSettings/add[@key="AutoUpdate"]'
+$xml = [System.Xml.XmlDocument]::new()
+$xml.PreserveWhitespace = $true
+$xml.Load($file)
+$nodes = $xml.SelectNodes($xpath)
+if (-not $nodes.Count) { throw "Nothing in $file matches $xpath." }
+foreach ($node in $nodes) { $node.SetAttribute('value', 'false') }
+$xml.Save($file)"#,
+        ),
+        script(
+            "Config files",
+            "Set a value in a JSON file",
+            Phase::Post,
+            r#"# Windows PowerShell reads plain JSON only: a file with comments stops the step. The file
+# is written back without a byte order mark, which some apps do not read; its layout and key
+# order change, its values do not.
+$file = "$envProgramData\Vendor\App\settings.json"
+$json = [System.IO.File]::ReadAllText($file) | ConvertFrom-Json
+# For a nested value, start from its object: $json.update | Add-Member ...
+$json | Add-Member -NotePropertyName 'autoUpdate' -NotePropertyValue $false -Force
+[System.IO.File]::WriteAllText($file, ($json | ConvertTo-Json -Depth 100), [System.Text.UTF8Encoding]::new($false))"#,
+        ),
         cmd(
             "Registry",
             "Set a machine registry value",
