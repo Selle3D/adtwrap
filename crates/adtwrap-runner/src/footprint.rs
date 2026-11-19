@@ -604,6 +604,15 @@ mod tests {
     }
 
     #[test]
+    fn srum_telemetry_is_noise() {
+        let e = parse(
+            "~\tR\tHKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\SRUM\\Telemetry|LastLongTermEventTime\tqword:1\n",
+        );
+        assert_eq!(e.len(), 1);
+        assert!(Ignore::builtin().matches(&e[0]), "{:?}", e[0].item);
+    }
+
+    #[test]
     fn an_uninstall_is_judged() {
         let ignore = Ignore::builtin();
         let noise = "~\tR\tHKLM\\SOFTWARE\\Microsoft\\Wbem\\CIMOM|\"X\"\tdword:1\n";
