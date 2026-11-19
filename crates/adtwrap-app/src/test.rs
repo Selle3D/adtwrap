@@ -385,6 +385,12 @@ pub(crate) fn to_run(r: StepResult, rec: &Recording<'_>, log: Log<'_>) -> TestRu
         r.kind
     };
     let detection = match &r.previous_detection {
+        // A rule that accepts the earlier version "or later" matches this version too:
+        // that says nothing about whether the earlier one is still there.
+        Some(d) if d == "installed" && r.detection == "installed" => format!(
+            "{}; {earlier}'s detection matches as well (a rule for that version or later does)",
+            r.detection
+        ),
         Some(d) => format!("{}; {earlier} {d}", r.detection),
         None => r.detection,
     };
@@ -1187,6 +1193,40 @@ mod tests {
             check_detail: None,
             screenshot: None,
         }
+    }
+
+    #[test]
+    fn an_earlier_rule_that_also_matches_is_not_called_installed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ignore = Ignore::default();
+        let rec = Recording {
+            earlier: Some("1.0"),
+            when: "2026-11-19 18:50",
+            place: "Windows Sandbox",
+            out: None,
+            ignore: &ignore,
+            docs: tmp.path(),
+        };
+        let detection = |this: &str, earlier: &str| {
+            let r = StepResult {
+                detection: this.into(),
+                previous_detection: Some(earlier.into()),
+                ..step("Install", 2)
+            };
+            to_run(r, &rec, &mut |_| {}).detection
+        };
+        assert_eq!(
+            detection("installed", "installed"),
+            "installed; 1.0's detection matches as well (a rule for that version or later does)"
+        );
+        assert_eq!(
+            detection("installed", "not installed"),
+            "installed; 1.0 not installed"
+        );
+        assert_eq!(
+            detection("not installed", "installed"),
+            "not installed; 1.0 installed"
+        );
     }
 
     #[test]

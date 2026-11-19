@@ -125,6 +125,13 @@ All notable changes to adtwrap are listed here. The format follows
 
 ### Fixed
 
+- The footprint of a package that installs for the user no longer lists the user's file
+  types twice: keys from the user's `_Classes` hive are recorded under
+  `HKU\<sid>\Software\Classes`, where a signed-in user's registry shows them, so the same
+  key has one name whether the user is signed in or not.
+- An upgrade test no longer reports the earlier version as installed after this one is,
+  when the earlier version's detection only accepts "that version or later": the result
+  says the earlier rule matches as well, which does not mean the earlier one is still there.
 - "Changes since" in the packaging report compares the two project files as adtwrap
   writes them, so a rewritten file (quoting, order of keys) no longer shows as changed;
   it is worked out when the report is written, not for every preview.
