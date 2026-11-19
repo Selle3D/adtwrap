@@ -416,6 +416,17 @@ fn approval() -> impl IntoView {
                     view_state.try_set(Some(v));
                     note.try_set(String::new());
                     c.say("Approved");
+                    // The button that had focus is gone: focus goes to what it says now.
+                    request_animation_frame(|| {
+                        use wasm_bindgen::JsCast;
+                        if let Some(el) = web_sys::window()
+                            .and_then(|w| w.document())
+                            .and_then(|d| d.get_element_by_id("approval-status"))
+                            .and_then(|e| e.dyn_into::<web_sys::HtmlElement>().ok())
+                        {
+                            let _ = el.focus();
+                        }
+                    });
                 }
                 Err(e) => c.say(e),
             }
@@ -463,7 +474,7 @@ fn approval() -> impl IntoView {
         let own = required && built_by.trim().eq_ignore_ascii_case(user.trim());
         let can = built && !own && !c.read_only() && s(&v, "state") != "approved";
         view! {
-            <p><span class=class>{text}</span></p>
+            <p><span id="approval-status" tabindex="-1" class=class>{text}</span></p>
             {required.then(|| view! { <p class="note">"The company requires an approval by someone other than the packager who built it before publishing."</p> })}
             {(own && s(&v, "state") != "approved").then(|| view! { <p class="hint">{format!("You built this package ({user}); someone else approves it.")}</p> })}
             <Show when=move || can>
