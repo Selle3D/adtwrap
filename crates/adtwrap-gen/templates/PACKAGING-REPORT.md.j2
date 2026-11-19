@@ -74,6 +74,28 @@ Installer variants: {{ variants | join("; ") }}. A step that belongs to one runs
 - No detection rules are defined.
 {% endfor %}
 
+{% if changes %}
+## Changes since {{ changes.from }}
+
+{% if changes.lines %}
+The lines of `adtwrap.toml` that differ from version {{ changes.from }}'s:
+
+```diff
+{% for l in changes.lines %}
+{{ l }}
+{% endfor %}
+```
+{% else %}
+`adtwrap.toml` is the same as version {{ changes.from }}'s.
+{% endif %}
+
+{% endif %}
+{% if approval %}
+## Review and approval
+
+{{ approval }}
+
+{% endif %}
 ## Security review
 
 {% if installers %}

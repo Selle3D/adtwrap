@@ -7,6 +7,16 @@ All notable changes to adtwrap are listed here. The format follows
 
 ### Added
 
+- Review and approval: a build can be approved in the Publish step or with
+  `adtwrap approve` (with a note of what was reviewed). The approval holds the SHA-256 of
+  the build's manifest, which lists every file of the release, so a new build or a changed
+  file is no longer approved. With the company setting "Require an approval before
+  publishing" (Settings, `require_approval` in company.toml), publishing to Intune and
+  Configuration Manager waits for an approval of the current build by someone other than
+  the packager who built it. The packaging report and the package index record who
+  approved it.
+- Changes since the previous version: the packaging report lists the lines of
+  `adtwrap.toml` that differ from the version before.
 - Exit codes explained: a test run's exit code other than success says what it means, for
   the toolkit's own codes, Windows Installer's, Inno Setup's, NSIS's and common Windows
   errors, in the Test step (click the code), on the command line and in the packaging

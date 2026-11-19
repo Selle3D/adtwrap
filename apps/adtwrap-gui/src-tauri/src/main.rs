@@ -114,6 +114,8 @@ fn main() {
             commands::run_test,
             commands::rejudge_tests,
             commands::apply_test_findings,
+            commands::approval_state,
+            commands::approve,
             commands::cleanup_suggestions,
             commands::upgrade_preview,
             commands::import_variant,

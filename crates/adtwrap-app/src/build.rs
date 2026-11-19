@@ -378,6 +378,7 @@ pub fn build(
         warnings.clone(),
     );
     info.installers = installers;
+    info.approval = Some(crate::approval::report_line(&package));
     let docs_dir = package.documentation();
     std::fs::create_dir_all(&docs_dir).map_err(io(&docs_dir))?;
     // What the report needs, so a test run can refresh it without a new build.
@@ -709,7 +710,30 @@ pub(crate) fn docs_info(
         warnings,
         tests: package.map(read_tests).unwrap_or_default(),
         installers: Vec::new(),
+        approval: None,
+        changes: package.and_then(changes_since_previous),
     }
+}
+
+/// How the project file differs from the one of the version before this one, if any.
+pub(crate) fn changes_since_previous(package: &PackagePath) -> Option<docs::VersionChanges> {
+    let mut all = package.siblings();
+    all.push(package.version.clone());
+    adtwrap_workspace::package::sort_versions_desc(&mut all);
+    let at = all.iter().position(|v| *v == package.version)?;
+    let from = all.get(at + 1)?.clone();
+    let previous = PackagePath {
+        version: from.clone(),
+        ..package.clone()
+    };
+    let read = |p: &PackagePath| {
+        std::fs::read_to_string(p.project().join(adtwrap_types::PROJECT_FILE)).ok()
+    };
+    let (old, new) = (read(&previous)?, read(package)?);
+    Some(docs::VersionChanges {
+        from,
+        lines: docs::line_diff(&old, &new),
+    })
 }
 
 /// `Detect-<name>.ps1` in `Release\Detection`.

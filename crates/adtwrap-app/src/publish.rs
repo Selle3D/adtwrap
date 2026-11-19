@@ -206,6 +206,7 @@ pub(crate) fn checked_copy(
     env: &Env,
     dir: &Path,
 ) -> Result<Checked> {
+    crate::approval::check_publish(company, package)?;
     let release = package.release();
     let detect_name = crate::build::detect_script_name(project);
     let detection = release.join("Detection").join(&detect_name);

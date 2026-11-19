@@ -1282,6 +1282,16 @@ fn publishing_tab(co: Co) -> impl IntoView {
                     {move || co.error("sccm.dp_groups").map(|e| view! { <span class="field-error" role="alert">{e}</span> })}
                     <span class="inherit">"Comma separated."</span></div>
             </div></fieldset></section>
+            <section class="group"><h3>"Review"</h3><fieldset class="lock" prop:disabled=move || !co.writable()><div class="field wide">
+                <label class="toggle"><input type="checkbox" aria-label="Require an approval before publishing" data-co-path="require_approval"
+                    prop:checked=move || co.value("require_approval").and_then(|v| v.as_bool()).unwrap_or(false)
+                    on:change=move |ev| {
+                        // Off is the default and is not written.
+                        let on = event_target_checked(&ev);
+                        co.save_at("require_approval", patch_at("require_approval", if on { Value::Bool(true) } else { Value::Null }));
+                    } />
+                    <span>"Require an approval before publishing"<small>"Publishing to Intune and Configuration Manager waits until someone other than the packager who built the package approves the build, in the Publish step. A new build needs a new approval."</small></span></label>
+            </div></fieldset></section>
             <section class="group"><h3>"Code signing"</h3><fieldset class="lock" prop:disabled=move || !co.writable()><div class="grid">
                 <div class="field"><label for="signing-method">"Method"</label>
                     <select id="signing-method" data-co-path="signing.method" prop:value=method

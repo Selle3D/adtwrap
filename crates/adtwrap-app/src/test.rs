@@ -1135,7 +1135,7 @@ fn record(package: &PackagePath, runs: &[TestRun]) -> Result<()> {
 }
 
 /// Rewrites PACKAGING-REPORT.md with the recorded runs, from what the last build saved.
-fn refresh_report(pd: &ProjectDir, package: &PackagePath) -> Result<()> {
+pub(crate) fn refresh_report(pd: &ProjectDir, package: &PackagePath) -> Result<()> {
     let Ok(text) = std::fs::read_to_string(package.release().join(REPORT_INFO)) else {
         return Ok(());
     };
@@ -1143,6 +1143,7 @@ fn refresh_report(pd: &ProjectDir, package: &PackagePath) -> Result<()> {
         return Ok(());
     };
     info.tests = read_tests(package);
+    info.approval = Some(crate::approval::report_line(package));
     write_text(
         &package.documentation().join("PACKAGING-REPORT.md"),
         &docs::packaging_report(&pd.project, &info)?,
@@ -1454,6 +1455,8 @@ mod tests {
             warnings: vec![],
             tests: vec![],
             installers: vec![],
+            approval: None,
+            changes: None,
         };
         std::fs::create_dir_all(p.release()).unwrap();
         std::fs::write(

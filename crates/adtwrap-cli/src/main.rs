@@ -103,6 +103,19 @@ enum Command {
         #[arg(long)]
         strict: bool,
     },
+    /// Approve the current build of a package, or with --status show who approved it.
+    /// A new build needs a new approval; where the company requires approval, publishing
+    /// waits for one by someone other than the packager who built it.
+    Approve {
+        #[arg(default_value = ".")]
+        project: PathBuf,
+        /// What was reviewed, kept with the approval.
+        #[arg(long, default_value = "")]
+        note: String,
+        /// Only show where the approval stands.
+        #[arg(long)]
+        status: bool,
+    },
     /// Build Release\ for a project.
     Build {
         #[arg(default_value = ".")]
@@ -449,6 +462,46 @@ fn run(cli: Cli) -> Result<ExitCode> {
             };
             for change in changes {
                 println!("  - {change}");
+            }
+        }
+        Command::Approve {
+            project,
+            note,
+            status,
+        } => {
+            use adtwrap_app::approval::State;
+            let company = pick_company(&settings, cli.company.as_deref(), Some(&project))?;
+            if !status {
+                let a = adtwrap_app::approval::approve(&company, &project, &note, &env)?;
+                println!(
+                    "approved by {} (build of {} by {})",
+                    a.by, a.built_at, a.built_by
+                );
+                return Ok(ExitCode::SUCCESS);
+            }
+            match adtwrap_app::approval::state(&company, &project)? {
+                State::NotBuilt => println!("not built"),
+                State::NotApproved { built_by } => println!("not approved (built by {built_by})"),
+                State::Approved { approval: a } => println!(
+                    "approved by {} at {}{}",
+                    a.by,
+                    a.at,
+                    if a.note.is_empty() {
+                        String::new()
+                    } else {
+                        format!(": {}", a.note)
+                    }
+                ),
+                State::Stale {
+                    approval: a,
+                    built_by,
+                } => println!(
+                    "not approved: {} approved an earlier build; this one was built by {built_by}",
+                    a.by
+                ),
+            }
+            if adtwrap_app::approval::required(&company) {
+                println!("the company requires an approval before publishing");
             }
         }
         Command::Validate { project, strict } => {

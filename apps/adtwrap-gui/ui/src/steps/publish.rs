@@ -380,6 +380,117 @@ fn checklist() -> impl IntoView {
     }
 }
 
+/// Review and approval of the current build. An approval covers one build: a new build
+/// needs a new one. Where the company requires it, publishing waits for an approval by
+/// someone other than the packager who built it.
+fn approval() -> impl IntoView {
+    let c = ctx();
+    let view_state = RwSignal::new(None::<serde_json::Value>);
+    let note = RwSignal::new(String::new());
+    let busy = RwSignal::new(false);
+    if let Some(dir) = c.project_dir() {
+        spawn_local(async move {
+            match api::call::<serde_json::Value>("approval_state", json!({ "project_dir": dir }))
+                .await
+            {
+                Ok(v) => view_state.try_set(Some(v)),
+                Err(e) => {
+                    c.say(e);
+                    None
+                }
+            };
+        });
+    }
+    let approve = move |_| {
+        let Some(dir) = c.project_dir() else { return };
+        busy.set(true);
+        let text = note.get_untracked();
+        spawn_local(async move {
+            match api::call::<serde_json::Value>(
+                "approve",
+                json!({ "project_dir": dir, "note": text }),
+            )
+            .await
+            {
+                Ok(v) => {
+                    view_state.try_set(Some(v));
+                    note.try_set(String::new());
+                    c.say("Approved");
+                }
+                Err(e) => c.say(e),
+            }
+            busy.try_set(false);
+        });
+    };
+    let s = |v: &serde_json::Value, k: &str| {
+        v.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string()
+    };
+    let body = move || {
+        let Some(v) = view_state.get() else {
+            return view! { <p class="hint">"Reading…"</p> }.into_any();
+        };
+        let required = v.get("required").and_then(|x| x.as_bool()).unwrap_or(false);
+        let user = s(&v, "user");
+        let a = v.get("approval").cloned().unwrap_or_default();
+        let built_by = s(&v, "built_by");
+        let (class, text) = match s(&v, "state").as_str() {
+            "not_built" => (
+                "badge",
+                "Build the package first; an approval covers one build.".to_string(),
+            ),
+            "approved" => (
+                "badge ok",
+                format!(
+                    "Approved by {} on {}{}",
+                    s(&a, "by"),
+                    s(&a, "at").get(..16).unwrap_or("").replace('T', " "),
+                    match s(&a, "note") {
+                        n if n.is_empty() => String::new(),
+                        n => format!(": {n}"),
+                    }
+                ),
+            ),
+            "stale" => (
+                "badge warn",
+                format!("{} approved an earlier build, not this one.", s(&a, "by")),
+            ),
+            _ => (
+                "badge warn",
+                format!("Not approved yet. Built by {built_by}."),
+            ),
+        };
+        let built = s(&v, "state") != "not_built";
+        let own = required && built_by.trim().eq_ignore_ascii_case(user.trim());
+        let can = built && !own && !c.read_only() && s(&v, "state") != "approved";
+        view! {
+            <p><span class=class>{text}</span></p>
+            {required.then(|| view! { <p class="note">"The company requires an approval by someone other than the packager who built it before publishing."</p> })}
+            {(own && s(&v, "state") != "approved").then(|| view! { <p class="hint">{format!("You built this package ({user}); someone else approves it.")}</p> })}
+            <Show when=move || can>
+                <div class="grid mt-12">
+                    <div class="field wide">
+                        <label for="approval-note">"What you reviewed (optional)"</label>
+                        <input id="approval-note" type="text" prop:value=move || note.get()
+                            on:input=move |ev| note.set(event_target_value(&ev)) />
+                    </div>
+                </div>
+                <div class="row-actions">
+                    <button type="button" class="btn small" prop:disabled=move || busy.get() on:click=approve>
+                        {format!("Approve as {user}")}</button>
+                </div>
+            </Show>
+        }
+        .into_any()
+    };
+    view! {
+        <section class="group">
+            <h3>"Review and approval"</h3>
+            {body}
+            <p class="note">"The approval holds the SHA-256 of the build's manifest, which lists every file of the release. The packaging report records it."</p>
+        </section>
+    }
+}
+
 /// The Intune values, page by page, each with its own Copy and one for them all.
 fn intune_values(values: Vec<IntuneValue>) -> impl IntoView {
     let c = ctx();
@@ -839,6 +950,7 @@ pub fn view() -> impl IntoView {
     view! {
         {head("Publish", "Hand the built package to the deployment tools. Build first; publishing uses what is in Release\\.")}
         {checklist()}
+        {approval()}
         {crate::delivery::shared_section()}
         <section class="group" data-feature="sccm">
             <h3>"Configuration Manager"</h3>

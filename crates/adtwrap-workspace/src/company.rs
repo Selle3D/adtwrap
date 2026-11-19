@@ -48,6 +48,10 @@ pub struct CompanyConfig {
     pub intune: Intune,
     pub sccm: Sccm,
     pub signing: Signing,
+    /// Publishing needs an approval of the build by someone other than the packager who
+    /// built it (four eyes).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub require_approval: Option<bool>,
 }
 
 /// The deployment tools a company has decided on, for everyone: on, off, or not said.

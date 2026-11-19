@@ -63,6 +63,71 @@ pub struct DocsInfo {
     /// The installers in `Files`, hashed and checked when the package was built.
     #[serde(default)]
     pub installers: Vec<InstallerFile>,
+    /// Where the review stands: who approved this build, or that nobody has.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval: Option<String>,
+    /// How `adtwrap.toml` differs from the previous version's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changes: Option<VersionChanges>,
+}
+
+/// The lines of `adtwrap.toml` that differ from the previous version's.
+#[derive(Debug, Clone, Serialize, serde::Deserialize, PartialEq, Eq)]
+pub struct VersionChanges {
+    /// The previous version, e.g. `24.08`.
+    pub from: String,
+    /// `- old line`, `+ new line`, and `...` between parts far apart.
+    pub lines: Vec<String>,
+}
+
+/// The lines that differ between `old` and `new`, as `- ` and `+ ` lines in order, with
+/// `...` between changes that are not next to each other. Empty when they are the same.
+/// Files over 4000 lines are compared as a whole: one removed, one added.
+pub fn line_diff(old: &str, new: &str) -> Vec<String> {
+    let a: Vec<&str> = old.lines().collect();
+    let b: Vec<&str> = new.lines().collect();
+    if a == b {
+        return Vec::new();
+    }
+    if a.len() > 4000 || b.len() > 4000 {
+        return vec!["- (the previous file)".into(), "+ (this file)".into()];
+    }
+    // The longest common subsequence, from the end.
+    let (n, m) = (a.len(), b.len());
+    let mut lcs = vec![vec![0u32; m + 1]; n + 1];
+    for i in (0..n).rev() {
+        for j in (0..m).rev() {
+            lcs[i][j] = if a[i] == b[j] {
+                lcs[i + 1][j + 1] + 1
+            } else {
+                lcs[i + 1][j].max(lcs[i][j + 1])
+            };
+        }
+    }
+    let mut out = Vec::new();
+    let (mut i, mut j) = (0, 0);
+    let mut gap = false;
+    while i < n || j < m {
+        if i < n && j < m && a[i] == b[j] {
+            gap = true;
+            i += 1;
+            j += 1;
+            continue;
+        }
+        if gap && !out.is_empty() {
+            out.push("...".to_string());
+        }
+        gap = false;
+        // A removed line before the one added in its place.
+        if i < n && (j == m || lcs[i + 1][j] >= lcs[i][j + 1]) {
+            out.push(format!("- {}", a[i]));
+            i += 1;
+        } else {
+            out.push(format!("+ {}", b[j]));
+            j += 1;
+        }
+    }
+    out
 }
 
 /// An installer that goes into the package, for the security review.
@@ -955,6 +1020,8 @@ mod tests {
             warnings: vec![],
             tests: vec![],
             installers: vec![],
+            approval: None,
+            changes: None,
         }
     }
 
@@ -1345,6 +1412,46 @@ mod tests {
             "{r}"
         );
         assert!(r.contains("No test runs are recorded yet."));
+    }
+
+    #[test]
+    fn a_line_diff_shows_what_changed() {
+        assert!(line_diff("a\nb\n", "a\nb\n").is_empty());
+        let old = "[app]\nname = \"7-Zip\"\nversion = \"24.08\"\narch = \"x64\"\n\n[x]\nkeep = 1\nold = 2\n";
+        let new = "[app]\nname = \"7-Zip\"\nversion = \"24.09\"\narch = \"x64\"\n\n[x]\nkeep = 1\nnew = 3\nmore = 4\n";
+        assert_eq!(
+            line_diff(old, new),
+            [
+                "- version = \"24.08\"",
+                "+ version = \"24.09\"",
+                "...",
+                "- old = 2",
+                "+ new = 3",
+                "+ more = 4",
+            ]
+        );
+        let mut i = info(false, false, false);
+        i.changes = Some(VersionChanges {
+            from: "24.08".into(),
+            lines: line_diff(old, new),
+        });
+        i.approval = Some("Not approved yet.".into());
+        let r = packaging_report(&project(), &i).unwrap();
+        assert!(r.contains("## Changes since 24.08"), "{r}");
+        assert!(
+            r.contains("```diff\n- version = \"24.08\"\n+ version = \"24.09\"\n...\n"),
+            "{r}"
+        );
+        assert!(
+            r.contains("## Review and approval\n\nNot approved yet."),
+            "{r}"
+        );
+        i.changes.as_mut().unwrap().lines.clear();
+        let r = packaging_report(&project(), &i).unwrap();
+        assert!(
+            r.contains("`adtwrap.toml` is the same as version 24.08's."),
+            "{r}"
+        );
     }
 
     #[test]

@@ -1994,6 +1994,46 @@ pub async fn apply_test_findings(
     adtwrap_app::apply_test_findings(&company, &dir).map_err(e)
 }
 
+/// Where the review of a package stands, for the Publish step.
+#[derive(Serialize)]
+pub struct ApprovalView {
+    #[serde(flatten)]
+    pub state: adtwrap_app::approval::State,
+    /// Whether the company requires an approval by someone else before publishing.
+    pub required: bool,
+    /// Who adtwrap would record as approving.
+    pub user: String,
+}
+
+fn approval_view(company: &adtwrap_workspace::Company, dir: &Path) -> R<ApprovalView> {
+    Ok(ApprovalView {
+        state: adtwrap_app::approval::state(company, dir).map_err(e)?,
+        required: adtwrap_app::approval::required(company),
+        user: Env::current().user,
+    })
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn approval_state(
+    state: tauri::State<'_, State>,
+    project_dir: String,
+) -> R<ApprovalView> {
+    let (company, dir) = state.guard(&project_dir)?;
+    approval_view(&company, &dir)
+}
+
+/// Approves the current build as the signed-in Windows user.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn approve(
+    state: tauri::State<'_, State>,
+    project_dir: String,
+    note: String,
+) -> R<ApprovalView> {
+    let (company, dir) = writable(&state, &project_dir)?;
+    adtwrap_app::approval::approve(&company, &dir, &note, &Env::current()).map_err(e)?;
+    approval_view(&company, &dir)
+}
+
 /// Stores the company's PFX password in Windows Credential Manager, or removes it.
 #[tauri::command(rename_all = "snake_case")]
 pub fn pfx_password(
