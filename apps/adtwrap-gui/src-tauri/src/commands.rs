@@ -2558,6 +2558,13 @@ fn package_folder(dir: &Path, folder: &str) -> R<PathBuf> {
         "files" => Ok(pd.files_dir()),
         "support-files" => Ok(pd.support_files_dir()),
         "per-user" => Ok(pd.support_files_dir().join("PerUser")),
+        // Beside the Project folder: Documentation\test-logs.
+        "test-logs" => Ok(pd
+            .root
+            .parent()
+            .unwrap_or(&pd.root)
+            .join(adtwrap_workspace::package::DOCUMENTATION)
+            .join(adtwrap_app::test::TEST_LOGS)),
         other => Err(format!("Unknown package folder `{other}`")),
     }
 }

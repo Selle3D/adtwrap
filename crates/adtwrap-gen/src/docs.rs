@@ -104,6 +104,9 @@ pub struct TestRun {
     /// The entries a first install added to Add/Remove Programs.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub uninstall_entries: Vec<adtwrap_types::footprint::UninstallEntry>,
+    /// The run's logs zipped (Windows Sandbox only), relative to `Documentation`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub logs: Option<String>,
 }
 
 /// The outcome of a test step's check.
@@ -225,6 +228,8 @@ fn render(name: &str, p: &Project, info: &DocsInfo) -> Result<String, Error> {
         intune_lines => intune_lines(p),
         steps,
         security => security_changes(info),
+        exit_notes => exit_notes(p, info),
+        any_logs => info.tests.iter().any(|t| t.logs.is_some()),
         ..minijinja::Value::from_serialize(info),
     };
     let text = env()
@@ -233,6 +238,20 @@ fn render(name: &str, p: &Project, info: &DocsInfo) -> Result<String, Error> {
         .render(ctx)
         .map_err(|e| Error::Template(e.to_string()))?;
     Ok(collapse_blank_lines(&text))
+}
+
+/// What each exit code other than success in the test runs means, once each, in the order
+/// they first came.
+fn exit_notes(p: &Project, info: &DocsInfo) -> Vec<String> {
+    use adtwrap_types::exit_codes::{explain, is_success};
+    let framework = p.source.as_ref().and_then(|s| s.framework.as_deref());
+    let mut seen = std::collections::BTreeSet::new();
+    info.tests
+        .iter()
+        .map(|t| t.exit_code)
+        .filter(|c| !is_success(*c) && seen.insert(*c))
+        .filter_map(|c| explain(c, framework).map(|t| format!("`{c}`: {t}")))
+        .collect()
 }
 
 /// What the last tested install added or changed that a security review looks at:
@@ -1329,6 +1348,37 @@ mod tests {
     }
 
     #[test]
+    fn report_explains_exit_codes_and_names_the_logs() {
+        let run = |exit_code, logs: Option<&str>| TestRun {
+            when: "2026-11-19 10:00".into(),
+            place: "Windows Sandbox".into(),
+            kind: "Install".into(),
+            mode: "Silent".into(),
+            exit_code,
+            detection: "not installed".into(),
+            seconds: None,
+            footprint: None,
+            check: None,
+            screenshot: None,
+            suggestions: vec![],
+            uninstall_entries: vec![],
+            logs: logs.map(str::to_string),
+        };
+        let mut i = info(false, false, false);
+        i.tests = vec![run(1603, None), run(3010, None), run(1603, None)];
+        let r = packaging_report(&project(), &i).unwrap();
+        assert!(r.contains("What the exit codes mean:"), "{r}");
+        assert_eq!(r.matches("- `1603`: Fatal error").count(), 1, "{r}");
+        assert!(!r.contains("`3010`:"));
+        assert!(!r.contains("test-logs"));
+
+        i.tests = vec![run(0, Some("test-logs/test-202611191000.zip"))];
+        let r = packaging_report(&project(), &i).unwrap();
+        assert!(!r.contains("What the exit codes mean"));
+        assert!(r.contains(r"zipped in `Documentation\test-logs`"), "{r}");
+    }
+
+    #[test]
     fn report_has_a_security_review() {
         use adtwrap_types::footprint::{Category, Change, Footprint, FootprintLine, Verdict};
         // Before a build and a test: it says what is not known.
@@ -1380,6 +1430,7 @@ mod tests {
             screenshot: None,
             suggestions: vec![],
             uninstall_entries: vec![],
+            logs: None,
         };
         i.tests = vec![
             run(

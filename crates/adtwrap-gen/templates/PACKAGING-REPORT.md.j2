@@ -118,6 +118,19 @@ firewall rules it adds are not known yet.
 {% for t in tests -%}
 | {{ t.when }} | {{ t.place }} | {{ t.kind }} | {{ t.mode }} | {{ t.exit_code }} | {{ t.detection }} | {% if t.footprint %}{% if t.footprint.verdict == "clean" %}clean ✓{% elif t.footprint.verdict == "left_behind" %}left behind ✗{% else %}{{ t.footprint.total }} changes{% endif %}{% endif %} | {% if t.check %}{% if t.check.passed %}✓{% else %}✗{% endif %} {{ t.check.name }}: {{ t.check.detail }}{% endif %} |
 {% endfor %}
+{% if exit_notes %}
+
+What the exit codes mean:
+
+{% for n in exit_notes -%}
+- {{ n }}
+{% endfor %}
+{% endif %}
+{% if any_logs %}
+
+The logs of each run in Windows Sandbox (the toolkit's, Windows Installer's and the
+transcript) are zipped in `Documentation\test-logs`, one file per run.
+{% endif %}
 {% for t in tests if t.screenshot %}
 {% if loop.first %}
 

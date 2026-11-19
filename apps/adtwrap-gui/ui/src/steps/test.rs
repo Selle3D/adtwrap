@@ -172,6 +172,24 @@ fn test_section() -> impl IntoView {
                 return view! { <p class="note">"No test runs recorded yet."</p> }.into_any();
             }
             let read_only = c.read_only();
+            let framework = c.project.with_untracked(|p| {
+                p.as_ref()
+                    .and_then(|p| p.source.as_ref())
+                    .and_then(|s| s.framework.clone())
+            });
+            let open_logs = move |_| {
+                let Some(dir) = c.project_dir() else { return };
+                spawn_local(async move {
+                    if let Err(e) = api::run(
+                        "open_package_folder",
+                        json!({ "project_dir": dir, "folder": "test-logs" }),
+                    )
+                    .await
+                    {
+                        c.say(e);
+                    }
+                });
+            };
             let rows = list
                 .into_iter()
                 .enumerate()
@@ -209,12 +227,36 @@ fn test_section() -> impl IntoView {
                         }
                         .into_any(),
                     };
-                    let has_detail = fp.is_some() || t.check.is_some() || t.screenshot.is_some();
+                    let meaning = (!good)
+                        .then(|| adtwrap_types::exit_codes::explain(t.exit_code, framework.as_deref()))
+                        .flatten();
+                    let has_detail = fp.is_some()
+                        || t.check.is_some()
+                        || t.screenshot.is_some()
+                        || meaning.is_some()
+                        || t.logs.is_some();
                     let check = t.check.clone();
                     let shot = t.screenshot.clone();
+                    let logs = t.logs.clone();
+                    let code = t.exit_code;
+                    let code_cell = match &meaning {
+                        None => view! { <span class=if good { "badge ok" } else { "badge warn" }>{code}</span> }.into_any(),
+                        Some(m) => view! {
+                            <button type="button" class="linkish" title=m.clone() aria-expanded=move || open().to_string() on:click=toggle>
+                                <span class="badge warn">{code}</span>" "{move || if open() { "▾" } else { "▸" }}</button>
+                        }
+                        .into_any(),
+                    };
                     let detail = has_detail.then(|| {
                         view! { <Show when=open>
                             <tr class="fp-detail"><td colspan="9">
+                                {meaning.clone().map(|m| view! {
+                                    <p class="warn-text"><strong>{format!("Exit code {code}")}</strong>": "{m}</p>
+                                })}
+                                {logs.clone().map(|z| view! {
+                                    <p class="note">"Logs of this run: "<span class="mono">{format!("Documentation\\{}", z.replace('/', "\\"))}</span>" "
+                                        <button type="button" class="btn small" on:click=open_logs>"Open the logs folder"</button></p>
+                                })}
                                 {check.clone().map(|ch| view! {
                                     <p class=if ch.passed { "note" } else { "warn-text" }>
                                         <strong>{ch.name.clone()}</strong>": "{ch.detail.clone()}</p>
@@ -227,7 +269,7 @@ fn test_section() -> impl IntoView {
                     view! {
                         <tr>
                             <td>{t.when}</td><td>{t.place}</td><td>{t.kind}</td><td>{t.mode}</td>
-                            <td><span class=if good { "badge ok" } else { "badge warn" }>{t.exit_code}</span></td>
+                            <td>{code_cell}</td>
                             <td>{t.detection}</td><td>{time}</td><td>{cell}</td><td>{check_cell}</td>
                         </tr>
                         {detail}

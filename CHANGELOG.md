@@ -7,6 +7,13 @@ All notable changes to adtwrap are listed here. The format follows
 
 ### Added
 
+- Exit codes explained: a test run's exit code other than success says what it means, for
+  the toolkit's own codes, Windows Installer's, Inno Setup's, NSIS's and common Windows
+  errors, in the Test step (click the code), on the command line and in the packaging
+  report.
+- A run in Windows Sandbox keeps its logs: the toolkit's and Windows Installer's logs, the
+  transcript and the step results are zipped to `Documentation\test-logs`, one file per
+  run, so they outlast the sandbox folder. The Test step opens the folder.
 - Security review: a build hashes every installer in `Files` and checks its signature. The
   packaging report has a "Security review" section with each installer's SHA-256, signature
   and signer, and the services, scheduled tasks and firewall rules the last tested install

@@ -404,6 +404,7 @@ pub(crate) fn to_run(r: StepResult, rec: &Recording<'_>, log: Log<'_>) -> TestRu
         screenshot,
         suggestions,
         uninstall_entries,
+        logs: None,
     }
 }
 
@@ -418,6 +419,52 @@ fn keep_screenshot(mut from: std::fs::File, rec: &Recording<'_>, number: u32) ->
     let mut to = std::fs::File::create(dir.join(&name)).ok()?;
     std::io::copy(&mut from, &mut to).ok()?;
     Some(format!("screenshots/{name}"))
+}
+
+/// The folder in `Documentation` that keeps each sandbox run's logs.
+pub const TEST_LOGS: &str = "test-logs";
+
+/// Zips what a sandbox run logged (the toolkit's and Windows Installer's logs, the
+/// transcript and the step results) from its `out` folder to `dest`. The snapshots stay
+/// out. Returns how many files went in; with none, nothing is written.
+pub fn collect_logs(out: &Path, dest: &Path) -> Result<usize> {
+    use std::io::Write;
+    let mut files: Vec<PathBuf> = ["transcript.log", "results.json", "log-dirs.txt"]
+        .iter()
+        .map(|f| out.join(f))
+        .filter(|f| f.is_file())
+        .collect();
+    files.extend(
+        walkdir::WalkDir::new(out.join("logs"))
+            .into_iter()
+            .filter_map(std::result::Result::ok)
+            .filter(|e| e.file_type().is_file())
+            .map(walkdir::DirEntry::into_path),
+    );
+    if files.is_empty() {
+        return Ok(0);
+    }
+    files.sort();
+    let dir = dest.parent().expect("a file in a folder");
+    std::fs::create_dir_all(dir).map_err(io(dir))?;
+    let file = std::fs::File::create(dest).map_err(io(dest))?;
+    let mut z = zip::ZipWriter::new(std::io::BufWriter::new(file));
+    let opts = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated)
+        .large_file(true);
+    let zip_err = |e: zip::result::ZipError| Error::Other(format!("{}: {e}", dest.display()));
+    for f in &files {
+        let name = f
+            .strip_prefix(out)
+            .unwrap_or(f)
+            .to_string_lossy()
+            .replace('\\', "/");
+        let bytes = std::fs::read(f).map_err(io(f))?;
+        z.start_file(name, opts).map_err(zip_err)?;
+        z.write_all(&bytes).map_err(io(dest))?;
+    }
+    z.finish().map_err(zip_err)?.flush().map_err(io(dest))?;
+    Ok(files.len())
 }
 
 /// Runs the steps against `Release\PSADT`, records them and refreshes the report.
@@ -527,7 +574,25 @@ pub fn test(
         ignore: &ignore,
         docs: &docs,
     };
-    let runs: Vec<TestRun> = results.into_iter().map(|r| to_run(r, &rec, log)).collect();
+    let mut runs: Vec<TestRun> = results.into_iter().map(|r| to_run(r, &rec, log)).collect();
+    // The logs go with the record: the sandbox folder is cleared out after a few runs.
+    if let Some(out) = out_dir.as_deref() {
+        let stamp: String = when.chars().filter(char::is_ascii_digit).collect();
+        let rel = format!("{TEST_LOGS}/test-{stamp}.zip");
+        match collect_logs(out, &docs.join(&rel)) {
+            Ok(0) => {}
+            Ok(n) => {
+                log(&format!(
+                    "adtwrap: {n} log(s) zipped to Documentation\\{}",
+                    rel.replace('/', "\\")
+                ));
+                for r in &mut runs {
+                    r.logs = Some(rel.clone());
+                }
+            }
+            Err(e) => log(&format!("adtwrap: the logs could not be zipped: {e}")),
+        }
+    }
     // The run may have taken an hour: the package may be a colleague's by now.
     lock.still_held()?;
     t.record(&runs)?;
@@ -1326,6 +1391,42 @@ mod tests {
     }
 
     #[test]
+    fn a_runs_logs_are_zipped_without_the_snapshots() {
+        let tmp = tempfile::tempdir().unwrap();
+        let out = tmp.path().join("out");
+        std::fs::create_dir_all(out.join("logs")).unwrap();
+        std::fs::create_dir_all(out.join("snap")).unwrap();
+        std::fs::write(out.join("transcript.log"), "transcript").unwrap();
+        std::fs::write(out.join("results.json"), "[]").unwrap();
+        std::fs::write(out.join("logs").join("App_Install.log"), "msi log").unwrap();
+        std::fs::write(out.join("snap").join("before.txt"), "big").unwrap();
+        let dest = tmp
+            .path()
+            .join("Documentation")
+            .join(TEST_LOGS)
+            .join("test-1.zip");
+        assert_eq!(collect_logs(&out, &dest).unwrap(), 3);
+        let mut z = zip::ZipArchive::new(std::fs::File::open(&dest).unwrap()).unwrap();
+        let mut names: Vec<String> = z.file_names().map(|n| n.unwrap().to_string()).collect();
+        names.sort();
+        assert_eq!(
+            names,
+            ["logs/App_Install.log", "results.json", "transcript.log"]
+        );
+        let mut text = String::new();
+        std::io::Read::read_to_string(&mut z.by_name("logs/App_Install.log").unwrap(), &mut text)
+            .unwrap();
+        assert_eq!(text, "msi log");
+
+        // Nothing logged: no zip.
+        let empty = tmp.path().join("empty");
+        std::fs::create_dir_all(&empty).unwrap();
+        let none = tmp.path().join("none.zip");
+        assert_eq!(collect_logs(&empty, &none).unwrap(), 0);
+        assert!(!none.exists());
+    }
+
+    #[test]
     fn runs_are_appended_and_reach_the_report() {
         let tmp = tempfile::tempdir().unwrap();
         let company = Company::init("Contoso", &tmp.path().join("Contoso")).unwrap();
@@ -1373,6 +1474,7 @@ mod tests {
             screenshot: None,
             suggestions: Vec::new(),
             uninstall_entries: Vec::new(),
+            logs: None,
         };
         record(&p, std::slice::from_ref(&run)).unwrap();
         let left = "+\tF\tC:\\ProgramData\\Leftover\\x.txt\t1|2\n";

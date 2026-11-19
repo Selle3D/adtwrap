@@ -539,6 +539,9 @@ pub struct TestRun {
     pub suggestions: Vec<adtwrap_types::footprint::DetectionSuggestion>,
     #[serde(default)]
     pub uninstall_entries: Vec<adtwrap_types::footprint::UninstallEntry>,
+    /// The run's logs zipped, relative to the package's Documentation folder.
+    #[serde(default)]
+    pub logs: Option<String>,
 }
 
 /// Cleanup the last sandbox uninstall that left something behind suggests.

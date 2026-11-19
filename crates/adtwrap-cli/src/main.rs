@@ -524,11 +524,18 @@ fn run(cli: Cli) -> Result<ExitCode> {
             )?;
             let mut left_behind = false;
             let mut failed_checks = 0;
+            let framework = adtwrap_core::ProjectDir::open(&project)
+                .ok()
+                .and_then(|pd| pd.project.source.and_then(|s| s.framework));
             for r in &runs {
                 println!(
                     "{} {}: exit code {}, detection {}",
                     r.kind, r.mode, r.exit_code, r.detection
                 );
+                print_exit_code(r.exit_code, framework.as_deref());
+                if let Some(z) = &r.logs {
+                    println!("  logs: Documentation\\{}", z.replace('/', "\\"));
+                }
                 if let Some(c) = &r.check {
                     print_check(c);
                     failed_checks += usize::from(!c.passed);
@@ -1030,6 +1037,7 @@ fn sandbox_cmd(
             "{} {}: exit code {}, detection {}",
             r.kind, r.mode, r.exit_code, r.detection
         );
+        print_exit_code(r.exit_code, None);
         let mut code = ExitCode::SUCCESS;
         if let Some(c) = &r.check {
             print_check(c);
@@ -1118,6 +1126,16 @@ fn sandbox_cmd(
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// What an exit code other than success means, when adtwrap knows it.
+fn print_exit_code(code: i64, framework: Option<&str>) {
+    use adtwrap_types::exit_codes::{explain, is_success};
+    if !is_success(code)
+        && let Some(t) = explain(code, framework)
+    {
+        println!("  exit code {code}: {t}");
+    }
 }
 
 fn print_check(c: &adtwrap_app::CheckResult) {
