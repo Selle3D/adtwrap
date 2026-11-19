@@ -125,13 +125,13 @@ pub fn builtin() -> Vec<Snippet> {
             "Windows",
             "Allow the app through the firewall",
             Phase::Post,
-            "New-NetFirewallRule -DisplayName 'App' -Direction Inbound -Program \"$envProgramFiles\\Vendor\\App\\app.exe\" -Action Allow -Profile Domain,Private | Out-Null",
+            "# In a group of the package's own, so removing it never touches a rule the vendor or\n# another package made with the same name. A rule left from an earlier install is replaced.\nGet-NetFirewallRule -Name 'Vendor.App.In' -ErrorAction SilentlyContinue | Remove-NetFirewallRule\nNew-NetFirewallRule -Name 'Vendor.App.In' -DisplayName 'App' -Group 'App (package)' -Direction Inbound -Program \"$envProgramFiles\\Vendor\\App\\app.exe\" -Action Allow -Profile Domain,Private | Out-Null",
         ),
         script(
             "Windows",
             "Remove the firewall rule",
             Phase::Pre,
-            "Get-NetFirewallRule -DisplayName 'App' -ErrorAction SilentlyContinue | Remove-NetFirewallRule",
+            "Get-NetFirewallRule -Group 'App (package)' -ErrorAction SilentlyContinue | Remove-NetFirewallRule",
         ),
         script(
             "Windows",
@@ -157,7 +157,7 @@ pub fn builtin() -> Vec<Snippet> {
             "Windows",
             "Turn off the app's own updater",
             Phase::Post,
-            "# The vendor's update service and task; deployments keep the app current instead.\nGet-Service -Name 'AppUpdate' -ErrorAction SilentlyContinue | ForEach-Object {\n    Stop-Service -InputObject $_ -Force -ErrorAction SilentlyContinue\n    Set-Service -Name $_.Name -StartupType Disabled\n}\nGet-ScheduledTask -TaskName 'AppUpdate*' -ErrorAction SilentlyContinue | Disable-ScheduledTask | Out-Null",
+            "# The vendor's update service and task; deployments keep the app current instead.\n# Not undone on uninstall: the service and task normally go with the app. If they stay,\n# set them back there (Set-Service -StartupType Automatic, Enable-ScheduledTask).\nGet-Service -Name 'AppUpdate' -ErrorAction SilentlyContinue | ForEach-Object {\n    Stop-Service -InputObject $_ -Force -ErrorAction SilentlyContinue\n    Set-Service -Name $_.Name -StartupType Disabled\n}\nGet-ScheduledTask -TaskName 'AppUpdate*' -ErrorAction SilentlyContinue | Disable-ScheduledTask | Out-Null",
         ),
         script(
             "Windows",

@@ -152,6 +152,10 @@ All notable changes to adtwrap are listed here. The format follows
   counted as left behind. For a package installed for the user it removes from that user's
   profile and HKCU, which a user without administrator rights can, instead of from every
   profile.
+- The firewall steps put the rule in a group of the package's own and remove that group, so
+  a rule the vendor or another package made with the same name stays; the updater step says
+  that uninstall does not turn the updater back on; NOTES.md says what its Prerequisites
+  section is for.
 - An EXE without a ProductVersion takes the version in its product name ("Meshmixer 3.5")
   rather than the setup stub's FileVersion.
 

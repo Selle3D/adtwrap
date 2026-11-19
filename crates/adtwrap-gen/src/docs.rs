@@ -18,6 +18,7 @@ pub const NOTES_TEMPLATE: &str = "\
 
 ## Prerequisites
 
+<!-- What must be on the computer first, and how it gets there; the package itself installs only what its steps do. -->
 
 ## Installer quirks
 
