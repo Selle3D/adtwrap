@@ -230,6 +230,87 @@ Get-WindowsDriver -Online | Where-Object { (Split-Path -Path $_.OriginalFileName
             "Uninstall-ADTApplication",
             &[("Name", s("App")), ("NameMatch", s("Contains"))],
         ),
+        // A key in a package is readable by anyone who can read the package: hiding the
+        // arguments keeps it out of the log and the documents, not out of the script.
+        cmd(
+            "Licences",
+            "Install an MSI with a licence key, hidden",
+            Phase::Main,
+            "Start-ADTMsiProcess",
+            &[
+                ("Action", s("Install")),
+                ("FilePath", s("app.msi")),
+                (
+                    "AdditionalArgumentList",
+                    ParamValue::Array(vec![s("PIDKEY=XXXXX-XXXXX-XXXXX")]),
+                ),
+                ("SecureArgumentList", ParamValue::Bool(true)),
+            ],
+        ),
+        script(
+            "Licences",
+            "Copy a licence file for the machine",
+            Phase::Post,
+            r#"# From SupportFiles. Anyone who can read the package can read the file.
+Copy-ADTFile -Path "$($adtSession.DirSupportFiles)\licence.lic" -Destination "$envProgramData\Vendor\App""#,
+        ),
+        script(
+            "Licences",
+            "Remove the licence file",
+            Phase::Post,
+            r#"$folder = "$envProgramData\Vendor\App"
+Remove-ADTFile -Path "$folder\licence.lic"
+# The folders go too when nothing else is left in them.
+foreach ($path in $folder, (Split-Path -Path $folder)) {
+    if ((Test-Path -LiteralPath $path) -and -not (Get-ChildItem -LiteralPath $path -Force)) {
+        Remove-ADTFolder -Path $path
+    }
+}"#,
+        ),
+        script(
+            "Licences",
+            "Point the app at a licence server",
+            Phase::Post,
+            r#"# A FlexLM-style port@server setting for the machine. Apps started in a new sign-in or as a
+# new task see it; a program a later step of this deployment starts does not.
+Set-ADTRegistryKey -LiteralPath 'HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment' -Name 'APP_LICENSE_FILE' -Value '27000@licence-server' -Type String
+Update-ADTEnvironmentPsProvider"#,
+        ),
+        script(
+            "Licences",
+            "Remove the licence server setting",
+            Phase::Post,
+            r#"Remove-ADTRegistryKey -LiteralPath 'HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment' -Name 'APP_LICENSE_FILE'
+Update-ADTEnvironmentPsProvider"#,
+        ),
+        script(
+            "Licences",
+            "Write a licence for every user",
+            Phase::Post,
+            r#"# For an app that reads its licence from HKCU: written into every profile on the machine,
+# and into the default profile for users who sign in later. The toolkit log shows the value.
+Invoke-ADTAllUsersRegistryAction -ScriptBlock {
+    Set-ADTRegistryKey -LiteralPath 'HKCU\Software\Vendor\App\Licence' -Name 'Key' -Value 'XXXXX-XXXXX-XXXXX' -Type String -SID $_.SID
+}"#,
+        ),
+        script(
+            "Licences",
+            "Remove the licence from every user",
+            Phase::Post,
+            r#"Invoke-ADTAllUsersRegistryAction -ScriptBlock {
+    Remove-ADTRegistryKey -LiteralPath 'HKCU\Software\Vendor\App\Licence' -Recurse -SID $_.SID
+    # The keys above it go too when nothing else is left in them.
+    foreach ($key in 'Software\Vendor\App', 'Software\Vendor') {
+        $path = "Registry::HKEY_USERS\$($_.SID)\$key"
+        $item = Get-Item -LiteralPath $path -ErrorAction SilentlyContinue
+        if (-not $item) { continue }
+        $empty = $item.SubKeyCount -eq 0 -and $item.ValueCount -eq 0
+        # Closed at once: an open key keeps the toolkit from unloading the user's hive.
+        $item.Close()
+        if ($empty) { Remove-Item -LiteralPath $path }
+    }
+}"#,
+        ),
         script(
             "Stubborn uninstalls",
             "Remove every version, EXE uninstallers quietly",

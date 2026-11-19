@@ -12,6 +12,8 @@ All notable changes to adtwrap are listed here. The format follows
   matches), and set a value in a JSON file (written back without a byte order mark).
 - Ready-made steps for services and drivers: stop, start, set the start mode of, create
   (with restart on failure) and remove a service, and add or remove a driver with pnputil.
+- Ready-made steps for licences: an MSI with a hidden licence key, a licence file for the
+  machine, a licence server setting, and a licence for every user, each with its removal.
 - Ready-made steps for stubborn uninstalls: remove every version, waiting for EXE
   uninstallers that hand over to a copy of themselves; remove an MSI whose cached copy and
   source are gone by repairing from the package's MSI first; and remove an uninstall entry
