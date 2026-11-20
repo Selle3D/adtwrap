@@ -5,7 +5,7 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use serde_json::json;
 
-use super::{diagnostics, head, per_user};
+use super::{diagnostics, head, per_user, prereqs};
 use crate::api;
 use crate::dto::{RegImport, Snippet, Snippets};
 use crate::editor::CodeEditor;
@@ -80,15 +80,31 @@ pub fn view() -> impl IntoView {
     let c = ctx();
     let kind = RwSignal::new(DeploymentKind::Install);
     let sel = RwSignal::new(None::<usize>);
+    // The prerequisite picked, on the Install and Repair tabs; a step and a prerequisite are
+    // not picked at the same time.
+    let psel = RwSignal::new(None::<usize>);
     Effect::new(move |_| {
-        let id = sel.get().map(|i| format!("{}[{i}]", kind.get().key()));
+        if sel.get().is_some() {
+            psel.set(None);
+        }
+    });
+    Effect::new(move |_| {
+        let id = sel
+            .get()
+            .map(|i| format!("{}[{i}]", kind.get().key()))
+            .or_else(|| psel.get().map(|i| format!("prerequisites[{i}]")));
         c.span.set(id);
     });
     // A problem picked elsewhere (`install[3].params.Path`) selects its step.
     Effect::new(move |_| {
-        if let Some((k, i)) = c.target.get().as_deref().and_then(target) {
+        let location = c.target.get();
+        if let Some((k, i)) = location.as_deref().and_then(target) {
             kind.set(k);
             sel.set(i);
+        } else if let Some(i) = location.as_deref().and_then(prereqs::target) {
+            kind.set(DeploymentKind::Install);
+            sel.set(None);
+            psel.set(i);
         }
     });
 
@@ -102,7 +118,7 @@ pub fn view() -> impl IntoView {
             let k = *k;
             view! {
                 <button type="button" aria-pressed=move || (kind.get() == k).to_string()
-                    on:click=move |_| { kind.set(k); sel.set(None); }>
+                    on:click=move |_| { kind.set(k); sel.set(None); psel.set(None); }>
                     {k.psadt()}
                     <span class="count" class:zero=move || count(k) == 0>{move || count(k)}</span>
                 </button>
@@ -217,6 +233,16 @@ pub fn view() -> impl IntoView {
             .map(|i| (k, i))
     });
     let editor = move || current.get().map(|(k, i)| action_editor(c, k, i, sel));
+    // Install and Repair run the prerequisites; Uninstall leaves them.
+    let runs_prereqs = move || kind.get() != DeploymentKind::Uninstall;
+    let pcurrent = Memo::new(move |_| {
+        psel.get().filter(|i| {
+            runs_prereqs()
+                && c.project
+                    .with(|p| p.as_ref().is_some_and(|p| *i < p.prerequisites.len()))
+        })
+    });
+    let prereq_editor = move || pcurrent.get().map(|i| prereqs::editor(c, i, psel));
 
     // Snippets and the .reg import add a step to the deployment type on screen.
     let snippets = RwSignal::new(Vec::<Snippet>::new());
@@ -459,9 +485,11 @@ pub fn view() -> impl IntoView {
             }))}
         </datalist>
         <div class="lanes">
+            <Show when=runs_prereqs>{prereqs::lane(c, psel, sel)}</Show>
             {LANES.iter().map(|(ph, t)| lane(*ph, t)).collect_view()}
         </div>
         {editor}
+        {prereq_editor}
     }
 }
 

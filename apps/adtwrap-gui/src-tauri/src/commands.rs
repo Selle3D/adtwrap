@@ -1399,6 +1399,7 @@ pub async fn pick_file(app: AppHandle, kind: String) -> R<Option<String>> {
         ),
         "icon" => d.add_filter("Icons", &["png", "ico", "exe", "msi"]),
         "reg" => d.add_filter("Registry files", &["reg"]),
+        "prerequisite" => d.add_filter("Offline installers", &["exe", "msi"]),
         _ => d,
     };
     match d.blocking_pick_file() {
@@ -1522,6 +1523,19 @@ pub async fn import_variant(
 ) -> R<Vec<String>> {
     let (_, dir) = writable(&state, &project_dir)?;
     adtwrap_app::import_variant(&dir, Path::new(&installer)).map_err(e)
+}
+
+/// Copies an offline installer into `Files\Prereqs` and adds it as a prerequisite.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn add_prerequisite(
+    state: tauri::State<'_, State>,
+    project_dir: String,
+    installer: String,
+    variant: Option<String>,
+) -> R<Vec<String>> {
+    let (_, dir) = writable(&state, &project_dir)?;
+    adtwrap_app::prereq::add_prerequisite(&dir, Path::new(&installer), variant.as_deref())
+        .map_err(e)
 }
 
 /// Replaces `Assets\AppIcon.png` from a PNG or an ICO, or from the icon inside an EXE or

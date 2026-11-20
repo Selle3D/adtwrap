@@ -174,7 +174,7 @@ impl Step {
             Step::Source => {
                 head == "source" || (head == "variants" && !location.contains(".detection"))
             }
-            Step::Actions => matches!(head, "install" | "uninstall" | "repair"),
+            Step::Actions => matches!(head, "install" | "uninstall" | "repair" | "prerequisites"),
             Step::Detection => {
                 head == "detection" || (head == "variants" && location.contains(".detection"))
             }
@@ -288,6 +288,9 @@ pub struct TestChoices {
     /// A built earlier version to install first; empty for none. It belongs to the package
     /// open, so opening another one clears it.
     pub previous: RwSignal<String>,
+    /// Install the package's prerequisites before the first step, so an uninstall is judged
+    /// without them; off, the run shows the package install them.
+    pub prerequisites_first: RwSignal<bool>,
 }
 
 impl TestChoices {
@@ -301,6 +304,7 @@ impl TestChoices {
             checks: RwSignal::new(d.checks),
             keep_open: RwSignal::new(d.keep_open),
             previous: RwSignal::new(String::new()),
+            prerequisites_first: RwSignal::new(true),
         }
     }
 
@@ -310,6 +314,7 @@ impl TestChoices {
         self.sequence.set(d.sequence.clone());
         self.mode.set(d.mode.clone());
         self.network.set(d.network);
+        self.prerequisites_first.set(true);
         self.footprint.set(d.footprint);
         self.checks.set(d.checks.clone());
         self.keep_open.set(d.keep_open);
@@ -2507,6 +2512,7 @@ mod tests {
             Step::Detection
         );
         assert_eq!(Step::owning("install[3].variant"), Step::Actions);
+        assert_eq!(Step::owning("prerequisites[0].detection[1]"), Step::Actions);
         assert_eq!(Step::owning("requirements"), Step::Publish);
         assert_eq!(Step::owning("dependencies[1].package"), Step::Publish);
         assert_eq!(Step::owning("configmgr.supersedes[0]"), Step::Publish);

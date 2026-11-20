@@ -217,6 +217,8 @@ enum Making {
     Import,
     /// The installer added to the company's package of the same version as a variant.
     Variant,
+    /// The installer added to the open package as a prerequisite: a runtime it needs.
+    Prerequisite,
 }
 
 /// The three choices of Install for, as the dialog offers them.
@@ -527,7 +529,7 @@ fn new_package(initial: Option<String>, start_vendor: Option<String>) -> impl In
             )
         }),
     };
-    let import = move |variant: bool| {
+    let import = move |command: &'static str, how: &'static str| {
         let (Some((dir, label)), Some(file)) = (untrack(target), installer.get_untracked()) else {
             busy.set(false);
             return;
@@ -536,11 +538,6 @@ fn new_package(initial: Option<String>, start_vendor: Option<String>) -> impl In
             error.set(Some(format!("{label} is still being read; try again")));
             busy.set(false);
             return;
-        };
-        let (command, how) = if variant {
-            ("import_variant", " as a variant")
-        } else {
-            ("import_installer", "")
         };
         let run = move |c: crate::state::Ctx| {
             spawn_local(async move {
@@ -592,7 +589,7 @@ fn new_package(initial: Option<String>, start_vendor: Option<String>) -> impl In
                 format!("{what} exists already: choose another version.")
             }
         }),
-        Making::Import | Making::Variant => None,
+        Making::Import | Making::Variant | Making::Prerequisite => None,
     }
     };
     let create = move |_| {
@@ -601,8 +598,9 @@ fn new_package(initial: Option<String>, start_vendor: Option<String>) -> impl In
         match making.get_untracked() {
             Making::Package => create_package(),
             Making::Version => create_version(),
-            Making::Import => import(false),
-            Making::Variant => import(true),
+            Making::Import => import("import_installer", ""),
+            Making::Variant => import("import_variant", " as a variant"),
+            Making::Prerequisite => import("add_prerequisite", " as a prerequisite"),
         }
     };
 
@@ -687,9 +685,14 @@ fn new_package(initial: Option<String>, start_vendor: Option<String>) -> impl In
                             <button type="button" aria-pressed=pressed(Making::Import) on:click=pick(Making::Import)>
                                 {format!("Import into {label}")}</button>
                         })}
-                        {into.filter(|_| variant).map(|(_, label)| view! {
+                        {into.clone().filter(|_| variant).map(|(_, label)| view! {
                             <button type="button" aria-pressed=pressed(Making::Variant) on:click=pick(Making::Variant)>
                                 {format!("Add to {label} as a variant")}</button>
+                        })}
+                        {into.map(|(_, label)| view! {
+                            <button type="button" aria-pressed=pressed(Making::Prerequisite) on:click=pick(Making::Prerequisite)
+                                title="A runtime the app needs, such as Visual C++ or .NET: installed before the steps where it is missing">
+                                {format!("Add to {label} as a prerequisite")}</button>
                         })}
                     </div>
                 </div>
@@ -758,6 +761,9 @@ fn new_package(initial: Option<String>, start_vendor: Option<String>) -> impl In
         Making::Variant => view! {
             <p class="hint" style="margin:14px 0 0">"Copies the installer into the package's Files folder and adds its install, uninstall and repair steps and its detection for this variant only. The installer already there becomes a variant too."</p>
         }.into_any(),
+        Making::Prerequisite => view! {
+            <p class="hint" style="margin:14px 0 0">"Copies the installer into Files\\Prereqs and adds it under Actions › Prerequisites: installed before the steps wherever its detection rules do not find it, and never removed. It must be an offline installer. For Visual C++, .NET and WebView2 the arguments and rules are filled in."</p>
+        }.into_any(),
     }
     };
     let action = move || match making.get() {
@@ -765,6 +771,7 @@ fn new_package(initial: Option<String>, start_vendor: Option<String>) -> impl In
         Making::Version => "Create version",
         Making::Import => "Import",
         Making::Variant => "Add variant",
+        Making::Prerequisite => "Add prerequisite",
     };
 
     let body = view! {
@@ -784,7 +791,7 @@ fn new_package(initial: Option<String>, start_vendor: Option<String>) -> impl In
             Making::Package if installer.with(Option::is_none) => "The package starts without steps; import an installer later under Source.",
             Making::Package => "Install and uninstall steps, processes to close and a detection rule are filled in from the installer.",
             Making::Version => "The new version opens when it is created.",
-            Making::Import | Making::Variant => "Undo (Ctrl+Z) takes the changes to the project back; the file stays in Files.",
+            Making::Import | Making::Variant | Making::Prerequisite => "Undo (Ctrl+Z) takes the changes to the project back; the file stays in Files.",
         }}</span>
         <button class="btn" type="button" on:click=|_| close()>"Cancel"</button>
         <button class="btn primary" type="button" prop:disabled=move || busy.get() || reading.get() || conflict().is_some() on:click=create>{action}</button>

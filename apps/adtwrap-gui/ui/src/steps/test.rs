@@ -52,6 +52,7 @@ pub fn test_options(c: Ctx) -> serde_json::Value {
         checks,
         keep_open,
         previous,
+        prerequisites_first,
     } = c.test_choices;
     // The new-logon check is only sent while there is a per-user part.
     let per_user = c
@@ -74,7 +75,7 @@ pub fn test_options(c: Ctx) -> serde_json::Value {
     } else {
         earlier.into()
     };
-    json!({ "place": place.get_untracked(), "steps": steps, "networking": network.get_untracked(), "keep_open": keep_open.get_untracked(), "previous": earlier, "footprint": footprint.get_untracked(), "checks": checks })
+    json!({ "place": place.get_untracked(), "steps": steps, "networking": network.get_untracked(), "keep_open": keep_open.get_untracked(), "previous": earlier, "footprint": footprint.get_untracked(), "checks": checks, "prerequisites_first": prerequisites_first.get_untracked() })
 }
 
 pub(crate) const SEQUENCES: &[(&str, &str)] = &[
@@ -98,8 +99,13 @@ fn test_section() -> impl IntoView {
         checks,
         keep_open,
         previous,
+        prerequisites_first,
     } = c.test_choices;
     // The new-logon check is only offered while there is a per-user part.
+    let has_prerequisites = move || {
+        c.project
+            .with(|p| p.as_ref().is_some_and(|p| !p.prerequisites.is_empty()))
+    };
     let per_user = move || {
         c.project
             .with(|p| p.as_ref().is_some_and(|p| p.per_user.is_active()))
@@ -490,6 +496,10 @@ fn test_section() -> impl IntoView {
                 </Show>
                 <label class="toggle" style="margin-top:6px"><input type="checkbox" prop:checked=footprint on:change=move |ev| footprint.set(event_target_checked(&ev)) />
                     <span>"Check for leftovers"<small>"Records what every step changes (about 15 seconds per step). An uninstall that leaves files, registry entries, services or tasks behind fails."</small></span></label>
+                <Show when=move || !session_mode() && has_prerequisites()>
+                    <label class="toggle" style="margin-top:6px"><input type="checkbox" prop:checked=prerequisites_first on:change=move |ev| prerequisites_first.set(event_target_checked(&ev)) />
+                        <span>"Install the prerequisites first"<small>"Before the first step, so an uninstall is judged without them: the package keeps them on purpose. Off, the run shows the package install them itself, and an uninstall counts them as left behind."</small></span></label>
+                </Show>
                 <Show when=move || !session_mode()>
                     <div class="field mt-10">
                         <label>"Also check"</label>

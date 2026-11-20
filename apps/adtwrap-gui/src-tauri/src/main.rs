@@ -119,6 +119,7 @@ fn main() {
             commands::cleanup_suggestions,
             commands::upgrade_preview,
             commands::import_variant,
+            commands::add_prerequisite,
             commands::ignore_for_company,
             commands::session_status,
             commands::session_start,
