@@ -210,6 +210,10 @@ class Tour:
 
     def step_actions(self) -> None:
         w = self.w
+        # The example prerequisite, picked: its editor below the lanes.
+        self.safe("prerequisite", lambda: (
+            w.click("Microsoft Visual C++", f"{PANEL} .lane.prerequisites .card", exact=False),
+            self.full("r12b_prerequisites", PANEL)))
         w.click("Start-ADTMsiProcess", f"{PANEL} .card", exact=False)
         self.full("r13_action_editor", PANEL)
         # An inline PowerShell step in Pre opens the script editor.

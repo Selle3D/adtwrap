@@ -189,6 +189,11 @@ CHAPTERS = [
                 ],
                 "tip": "Values are written single-quoted in the script, so nothing in them is expanded. "
                        "Validation warns when a value contains a $variable.",
+                "note": "7-Zip needs nothing else on the computer, so its <b>Prerequisites</b> lane above "
+                        "Pre stays empty. An app that needs the Visual C++ runtime, .NET or WebView2 gets "
+                        "it there with <b>Add prerequisite…</b> and an offline installer: the package "
+                        "installs it first wherever it is missing, and never removes it. For those three, "
+                        "adtwrap fills in the silent arguments and the rules that find them.",
             },
         ],
     },

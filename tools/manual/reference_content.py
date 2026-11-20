@@ -282,7 +282,7 @@ CHAPTERS = [
         "sections": [
             {
                 "shot": "r12_actions",
-                "caption": "Actions: the Install deployment type with the MSI install in Main.",
+                "caption": "Actions: the Install deployment type, with the example prerequisite above Pre and the MSI install in Main.",
                 "fields": [
                     ("Install / Uninstall / Repair", "The deployment type to edit; the number counts its steps."),
                     ("Insert snippet…", "Adds ready-made steps, grouped: <b>Files</b>, <b>Registry</b>, <b>Windows</b> (machine "
@@ -294,6 +294,48 @@ CHAPTERS = [
                     ("Import .reg…", "Turns an exported .reg file into registry steps."),
                     ("Pre, Main, Post", "The phases. Main holds the install itself; Pre and Post run before and after it. "
                                         "<b>+ Step</b> adds a step; <b>Clear</b> (with more than one step) removes every step of the lane."),
+                    ("Prerequisites", "<i>On the Install and Repair tabs.</i> Runtimes the app needs, above Pre; see below."),
+                ],
+            },
+            {
+                "heading": "Prerequisites",
+                "shot": "r12b_prerequisites",
+                "caption": "Actions with a prerequisite picked: the Visual C++ runtime, added as an example, and the rules that find it.",
+                "text": [
+                    "Runtimes the app needs, such as Visual C++, .NET or WebView2, can travel in the package. Each "
+                    "is an offline installer in Files\\Prereqs, installed at the start of Pre-Install and Pre-Repair, "
+                    "before earlier versions are removed, wherever its rules do not find it. The rules are checked "
+                    "again afterwards: a prerequisite that is still not found stops the install with an error (exit "
+                    "code 60001), unless it asked for a restart. The package never removes a prerequisite, as other "
+                    "applications may need it, and it needs no dependency in Intune or Configuration Manager.",
+                    "Validation stops a prerequisite without a rule, an installer that is not in Files and a known web "
+                    "installer (the WebView2 bootstrapper MicrosoftEdgeWebview2Setup.exe, .NET Framework's "
+                    "ndp…-web.exe). It warns about an EXE so small that it likely downloads what it installs, an EXE "
+                    "without arguments, a rule in HKCU or the user's profile and, at build, a Microsoft runtime that "
+                    "Microsoft did not sign.",
+                ],
+                "fields": [
+                    ("Prerequisites lane", "A card per prerequisite, with where it is installed (x64, a variant) and "
+                                           "<b>no rule</b> while it has none. Pick one to edit it below the lanes."),
+                    ("Add prerequisite…", "Picks an offline EXE or MSI and copies it into Files\\Prereqs. For the Visual C++ "
+                                          "2015 and later runtime (VC_redist.x64.exe and the like), the .NET runtimes "
+                                          "(windowsdesktop-runtime-…, dotnet-runtime-…, aspnetcore-runtime-…) and the "
+                                          "WebView2 Evergreen Standalone Installer, the name, silent arguments, architecture "
+                                          "and rules are filled in, and a rule accepts a newer version, so a computer that has "
+                                          "one is left alone. An MSI gets a rule from its product code; an EXE gets its "
+                                          "framework's silent switches and needs a rule from you. Dropping an installer on the "
+                                          "window offers <b>Add to … as a prerequisite</b> as well."),
+                    ("Name", "For the log and the documents."),
+                    ("Installer in Files", "The file, relative to Files."),
+                    ("Arguments", "An EXE's silent arguments; for an MSI, properties beside the toolkit's own silent options."),
+                    ("Only on", "Installed only on Windows of this architecture, e.g. the x64 runtime on x64 Windows."),
+                    ("Variant", "<i>In a package with variants.</i> Installed only where the variant applies."),
+                    ("Exit codes that mean it is in place", "0 and 1638 (a newer version is there already) by default. A "
+                                                            "restart code counts as well, and is kept as the package's own "
+                                                            "request for a restart."),
+                    ("Found by", "Detection rules, as on the Detection step: every rule must match. They are checked "
+                                 "before installing and again after."),
+                    ("Move up / Remove", "Prerequisites install in the order listed."),
                 ],
             },
             {
@@ -507,6 +549,10 @@ CHAPTERS = [
                     ("Deploy mode", "Silent, or a mode with dialogs to see them."),
                     ("Keep the sandbox open", "Look around after the run; close it before the next test."),
                     ("Check for leftovers", "Records what every step changes; an uninstall that leaves something behind fails."),
+                    ("Install the prerequisites first", "<i>In a package with prerequisites.</i> Installs them before the first "
+                                                        "step, so an uninstall is judged without them: the package keeps them on "
+                                                        "purpose. Off, the run shows the package install them itself, and an "
+                                                        "uninstall counts them as left behind."),
                     ("Also check", "Uninstall when nothing is installed, install twice, repair, start the app (with a "
                                    "screenshot) and install while the app runs."),
                     ("Install an earlier version first", "Installs a built earlier version, to see this one replace it. After "
@@ -738,6 +784,8 @@ CHAPTERS = [
                          "+-- Release\\  PSADT\\, Detection\\, Intune\\, SCCM\\, WorkspaceONE\\</font>"],
                 "fields": [
                     ("adtwrap.toml", "Every setting of the package. The window edits it; it can be read and compared like any text file."),
+                    ("Project\\Files\\Prereqs", "The offline installers of the package's prerequisites. A new version keeps them, "
+                                                "while the app's own installers stay with the old version."),
                     ("Release\\PSADT", "The PSADT package: Invoke-AppDeployToolkit.exe and .ps1, the toolkit module, Config, Strings, Assets and Files."),
                     ("Release\\Detection", "The detection script and the manifest."),
                     ("Release\\Intune", "The .intunewin file (while Intune is on)."),
@@ -818,11 +866,12 @@ CHAPTERS = [
                     ("company add / list / use / remove", "Register, list, activate or forget a company. remove leaves the folder alone."),
                     ("new [--from file] [--vendor --name --app-version --arch --lang --template]", "Create a package from an installer and/or typed values."),
                     ("import &lt;installer&gt; [project] [--variant]", "Read an installer into an existing project; --variant adds it as a variant of its own."),
+                    ("prerequisite add &lt;installer&gt; [project] [--variant]", "Copy an offline installer into Files\\Prereqs and add it as a prerequisite."),
                     ("inspect &lt;installer&gt;", "Show what adtwrap reads from an installer."),
                     ("validate [project] [--strict]", "Check a project; non-zero on errors (on warnings too with --strict)."),
                     ("approve [project] [--note] [--status]", "Approve the current build, or show who approved it."),
                     ("build [project] [--psadt-version] [--source] [--note]", "Build Release\\; --note adds a changelog line."),
-                    ("test [project] [--place sandbox|local] [--steps] [--previous] [--check] [--apply-findings] [--network] [--keep-open] [--no-footprint]", "Run the built package."),
+                    ("test [project] [--place sandbox|local] [--steps] [--previous] [--check] [--apply-findings] [--network] [--keep-open] [--no-footprint] [--prerequisites-missing]", "Run the built package; --prerequisites-missing leaves the prerequisites to the package."),
                     ("new-version &lt;project&gt; &lt;version&gt; [--from file]", "Start a new version from the previous one."),
                     ("sandbox start / step / changes / update / connect / status / end", "One sandbox that stays open between steps."),
                     ("sandbox unpack / record", "Unpack the MSI an EXE setup carries, or record an InstallShield setup.iss, in a sandbox of its own."),
@@ -850,6 +899,7 @@ GLOSSARY = [
     ("Monaco", "The code editor used for PowerShell in the window."),
     ("MSIX", "Windows' app package format; adtwrap provisions it for every user and detects it by the provisioned package."),
     ("Manifest", "Release\\Detection's list of every file of the release with its SHA-256; an approval is tied to it."),
+    ("Prerequisite", "A runtime the app needs, carried as an offline installer and installed first where it is missing."),
     ("Product code", "The GUID that identifies one MSI product version."),
     ("Upgrade code", "The GUID shared by all versions of an MSI product."),
     ("SuppressRebootPassThru", "Reports a pending restart (3010) as success."),

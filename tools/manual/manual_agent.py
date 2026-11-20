@@ -32,6 +32,8 @@ REPO = HERE.parents[1]
 GUI_EXE = REPO / "apps/adtwrap-gui/target/release/adtwrap-gui.exe"
 CLI_EXE = REPO / "target/release/adtwrap.exe"
 MSI = REPO / "testdata/7z2409-x64.msi"
+# An offline Visual C++ runtime, the reference manual's example of a prerequisite.
+VC_REDIST = REPO / "testdata/VC_redist/VC_redist.x64.exe"
 # A run captures into "<name>.new" and replaces these only once it has finished.
 SCREENS = HERE / "sandbox_screens"
 PDF = HERE / "Application_Tutorial_Manual.pdf"
@@ -482,7 +484,8 @@ def tour(w: Window) -> dict[str, str]:
     return texts
 
 
-def capture(screens: Path, run_tour, keep_sandbox: bool, workspaceone: bool = False) -> dict:
+def capture(screens: Path, run_tour, keep_sandbox: bool, workspaceone: bool = False,
+            prerequisite: bool = False) -> dict:
     """One sandbox and window for `run_tour(window)`, which returns what goes into the
     run report. The screenshots replace those in `screens` only once the run finished."""
     for exe in (GUI_EXE, CLI_EXE, MSI):
@@ -501,6 +504,11 @@ def capture(screens: Path, run_tour, keep_sandbox: bool, workspaceone: bool = Fa
         sandbox.prepare()
         if workspaceone:
             sandbox.cli("features", "--workspaceone", "on")
+        if prerequisite:
+            if not VC_REDIST.is_file():
+                sys.exit(f"missing {VC_REDIST}, the example prerequisite")
+            project = sandbox.company / "Igor Pavlov" / "7-Zip" / "24.09" / "Project"
+            sandbox.cli("prerequisite", "add", str(VC_REDIST), str(project))
         window = Window(sandbox, new)
         report.update(run_tour(window))
         report["console"] = window.console
@@ -542,7 +550,8 @@ def main(doc: str = "tutorial", no_capture: bool = False, keep_sandbox: bool = F
     if doc in ("reference", "both"):
         import reference_tour  # noqa: E402
         if not no_capture:
-            capture(reference_tour.SCREENS, reference_tour.tour, keep_sandbox, workspaceone=True)
+            capture(reference_tour.SCREENS, reference_tour.tour, keep_sandbox, workspaceone=True,
+                    prerequisite=True)
         import reference  # noqa: E402
         reference.build_pdf(reference_tour.SCREENS, reference.PDF, captured_on(reference_tour.SCREENS))
         print(f"wrote {reference.PDF.relative_to(REPO)}")
