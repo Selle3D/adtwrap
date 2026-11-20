@@ -110,7 +110,8 @@ pub struct InstallerInfo {
 }
 
 impl InstallerInfo {
-    fn new(kind: InstallerKind, path: &Path, size: u64, sha256: String) -> Self {
+    /// What is known of a file before it is read: its kind, name, size and hash.
+    pub fn new(kind: InstallerKind, path: &Path, size: u64, sha256: String) -> Self {
         Self {
             kind,
             file_name: path

@@ -160,6 +160,11 @@ enum Command {
         /// rule in place of the proposal's placeholder, and its name for the uninstall.
         #[arg(long)]
         apply_findings: bool,
+        /// Sandbox only: leave the package's prerequisites to the package, to see it
+        /// install them (an uninstall then counts them as left behind). By default they
+        /// are installed before the first step.
+        #[arg(long)]
+        prerequisites_missing: bool,
     },
     /// Start a new version of a package from the previous one.
     NewVersion {
@@ -182,6 +187,10 @@ enum Command {
     /// Work step by step in one Windows Sandbox that stays open between steps.
     #[command(subcommand)]
     Sandbox(SandboxCmd),
+    /// Software the app needs first, such as a Visual C++ or .NET runtime: the package
+    /// installs it before its steps where it is missing.
+    #[command(subcommand)]
+    Prerequisite(PrerequisiteCmd),
     /// The PSADT command catalog.
     #[command(subcommand)]
     Catalog(CatalogCmd),
@@ -245,6 +254,20 @@ enum SupersedeArg {
     Update,
     Replace,
     None,
+}
+
+#[derive(Subcommand)]
+enum PrerequisiteCmd {
+    /// Copy an offline installer (EXE or MSI) into Files and add it as a prerequisite,
+    /// with its silent arguments and detection rules where adtwrap knows them.
+    Add {
+        installer: PathBuf,
+        #[arg(default_value = ".")]
+        project: PathBuf,
+        /// Install it only where this variant applies.
+        #[arg(long)]
+        variant: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -415,6 +438,17 @@ fn run(cli: Cli) -> Result<ExitCode> {
     match cli.command {
         Command::Company(cmd) => company_cmd(cmd, &mut settings, &settings_dir)?,
         Command::Sandbox(cmd) => return sandbox_cmd(cmd, &settings, cli.company.as_deref(), &env),
+        Command::Prerequisite(PrerequisiteCmd::Add {
+            installer,
+            project,
+            variant,
+        }) => {
+            let changes =
+                adtwrap_app::prereq::add_prerequisite(&project, &installer, variant.as_deref())?;
+            for change in changes {
+                println!("  - {change}");
+            }
+        }
         Command::Publish(cmd) => publish_cmd(cmd, &settings, cli.company.as_deref(), &env)?,
         Command::New {
             from,
@@ -532,6 +566,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             no_footprint,
             check,
             apply_findings,
+            prerequisites_missing,
         } => {
             let company = pick_company(&settings, cli.company.as_deref(), Some(&project))?;
             let steps = steps
@@ -567,6 +602,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                         CheckArg::NewLogon => adtwrap_app::Check::NewLogon,
                     })
                     .collect(),
+                prerequisites_first: !prerequisites_missing,
             };
             let mut log = |line: &str| println!("  {line}");
             let runs = adtwrap_app::test(

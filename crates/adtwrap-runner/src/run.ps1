@@ -124,6 +124,17 @@ if (Test-Path -LiteralPath 'C:\adtwrap\run\smart-app-control-off') {
     }
 }
 
+# Prerequisites the package keeps on purpose (run\prerequisites.ps1): installed before the
+# first capture, so what an uninstall leaves is judged without them. Once per sandbox.
+$prerequisites = 'C:\adtwrap\run\prerequisites.ps1'
+$prerequisitesDone = 'C:\adtwrap-prerequisites.done'
+if ((Test-Path -LiteralPath $prerequisites) -and -not (Test-Path -LiteralPath $prerequisitesDone)) {
+    Write-Output 'adtwrap: installing the prerequisites before the first step'
+    # In this process: what another powershell.exe writes does not reach the transcript.
+    & $prerequisites
+    Set-Content -LiteralPath $prerequisitesDone -Value 'done'
+}
+
 # Footprint: with snapshot.ps1 in run\, the machine is captured before the first step
 # ("start", once per sandbox) and after every step; out\snap\<n>-step.tsv is what step n
 # changed, out\snap\<n>-start.tsv what differs from the start.

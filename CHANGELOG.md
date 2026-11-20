@@ -7,6 +7,24 @@ All notable changes to adtwrap are listed here. The format follows
 
 ### Added
 
+- Prerequisites: runtimes the app needs, such as Visual C++, .NET or WebView2, carried in
+  the package as offline installers in `Files\Prereqs` and installed at the start of
+  Pre-Install (and Pre-Repair), before earlier versions are removed, wherever their
+  detection rules do not find them. The rules are checked again afterwards: a
+  prerequisite that is still not found stops the install with an error, unless it asked
+  for a restart. Exit codes 0 and 1638 count as success, and a restart it asks for is kept
+  as the package's. The package never removes a prerequisite. Add one in the Actions step
+  ("Add prerequisite…", or drop an installer on the window), or with
+  `adtwrap prerequisite add`. For the Visual C++ 2015 and later runtime, the .NET (Desktop,
+  ASP.NET Core) runtimes and the WebView2 Evergreen Standalone Installer, the silent
+  arguments, the architecture and the rules are filled in, and a rule accepts a newer
+  version. Validation stops a prerequisite without a rule, a missing file and known web
+  installers (the WebView2 bootstrapper, .NET Framework's web installers), and warns about
+  an EXE so small it likely downloads what it installs, and, at build, about a runtime not
+  signed by Microsoft. README-DEPLOY and the packaging report list the prerequisites. A
+  new version keeps their installers. A sandbox test installs them before its first step,
+  so an uninstall is judged without them; turn that off ("Install the prerequisites
+  first", `--prerequisites-missing`) to see the package install them itself.
 - Review and approval: a build can be approved in the Publish step or with
   `adtwrap approve` (with a note of what was reviewed). The approval holds the SHA-256 of
   the build's manifest, which lists every file of the release, so a new build or a changed
@@ -125,6 +143,12 @@ All notable changes to adtwrap are listed here. The format follows
 
 ### Fixed
 
+- A variant's detection rule that compares a version or a number is saved inside its
+  variant: the comparison went to the top of `adtwrap.toml` as a table of its own, and the
+  file could not be saved.
+- The version information of a WiX Burn bundle, such as the Visual C++ redistributable,
+  is read: WiX writes its strings as binary values with their length in bytes, and only
+  the internal name came through, so a new package from one had no name or version.
 - The footprint of a package that installs for the user no longer lists the user's file
   types twice: keys from the user's `_Classes` hive are recorded under
   `HKU\<sid>\Software\Classes`, where a signed-in user's registry shows them, so the same

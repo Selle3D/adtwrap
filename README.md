@@ -65,10 +65,11 @@ Project arguments default to the current folder.
 | `company find <folder> [--add]` | List the company folders in the folder a team keeps them in; `--add` registers them, each under the name in its own settings. |
 | `new [--from file] [--vendor --name --app-version --arch --lang --template]` | Create a package from an installer and/or typed values. |
 | `import <installer> [project]` | Read an installer into an existing project. Comments in `adtwrap.toml` are not kept. |
+| `prerequisite add <installer> [project] [--variant]` | Copy an offline installer of a runtime the app needs into `Files\Prereqs` and add it as a prerequisite: the package installs it first wherever its detection rules do not find it, and never removes it. Visual C++, .NET and WebView2 get their arguments and rules filled in. |
 | `inspect <installer>` | Show what adtwrap reads from an installer. |
 | `validate [project] [--strict]` | Check a project; exits non-zero on errors (on warnings too with `--strict`). |
 | `build [project] [--psadt-version] [--source auto\|local-module\|download] [--note "text"]` | Build `Release\`. `--note` adds a line to the changelog. |
-| `test [project] [--place sandbox\|local] [--steps] [--previous] [--check] [--apply-findings] [--network] [--keep-open] [--no-footprint]` | Run the built package. `local` installs on this machine. |
+| `test [project] [--place sandbox\|local] [--steps] [--previous] [--check] [--apply-findings] [--network] [--keep-open] [--no-footprint] [--prerequisites-missing]` | Run the built package. `local` installs on this machine. A sandbox run installs the package's prerequisites before the first step unless `--prerequisites-missing` is given. |
 | `new-version <project> <version> [--from file]` | Start a new version from the previous one. |
 | `sandbox start` / `step` / `changes` / `update` / `connect` / `status` / `end` | One sandbox that stays open between steps (see Sessions). |
 | `sandbox unpack [project]` / `sandbox record [project]` | Run the package's EXE setup in a sandbox of its own: unpack the MSI it carries into `Files\<setup>-unpacked`, or record an InstallShield `setup.iss` into Files while you go through the setup. |

@@ -52,6 +52,9 @@ pub struct Project {
     /// Apps that must be on the device first, for every deployment tool.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dependencies: Vec<Dependency>,
+    /// Runtimes the app needs, installed by the package itself where they are missing.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub prerequisites: Vec<Prerequisite>,
     /// Installers for one architecture or language each, in the same package. A step names
     /// the variant it belongs to; a variant's detection rules count only where it applies.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -90,6 +93,7 @@ impl Project {
             variants: Vec::new(),
             requirements: Requirements::default(),
             dependencies: Vec::new(),
+            prerequisites: Vec::new(),
             upgrade: Vec::new(),
             per_user: PerUser::default(),
             test: TestConfig::default(),
@@ -840,6 +844,143 @@ fn given(s: &Option<String>) -> Option<String> {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string)
+}
+
+/// The exit codes a prerequisite's installer ends with when it is in place: done, or a
+/// newer version there already (1638). A restart code counts as well, as the package's own.
+pub const PREREQUISITE_SUCCESS: [i32; 2] = [0, 1638];
+
+/// Where a prerequisite's installer is kept, inside `Files`.
+pub const PREREQUISITES_DIR: &str = "Prereqs";
+
+/// Software the app needs on the computer first, such as a Visual C++ or .NET runtime: an
+/// offline installer the package carries in `Files`, run before the install steps where
+/// its detection rules do not find it. The package never removes it again: other apps may
+/// need it too.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Prerequisite {
+    /// What it is, for the log and the documents, e.g. `Microsoft Visual C++ 2015-2022
+    /// Redistributable (x64)`.
+    pub name: String,
+    /// The installer, an EXE or an MSI, relative to `Files`: `Prereqs\VC_redist.x64.exe`.
+    pub file: String,
+    /// What makes it install silently: an EXE's arguments, or properties an MSI gets
+    /// beside the toolkit's own silent options.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub arguments: Option<String>,
+    /// Installed only on Windows of this architecture.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub only_on: Option<VariantArch>,
+    /// Installed only where this variant applies.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub variant: Option<String>,
+    /// Exit codes of the installer that mean it is in place.
+    #[serde(skip_serializing_if = "is_prerequisite_success")]
+    pub success_exit_codes: Vec<i32>,
+    /// Rules that all match when it is installed: checked before it is installed, so it is
+    /// not installed again, and after, to be sure it is there.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub detection: Vec<DetectionRule>,
+}
+
+impl Default for Prerequisite {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            file: String::new(),
+            arguments: None,
+            only_on: None,
+            variant: None,
+            success_exit_codes: PREREQUISITE_SUCCESS.to_vec(),
+            detection: Vec::new(),
+        }
+    }
+}
+
+fn is_prerequisite_success(codes: &[i32]) -> bool {
+    codes == PREREQUISITE_SUCCESS
+}
+
+impl Prerequisite {
+    /// Whether the installer is an MSI (by its name); otherwise it is an EXE.
+    pub fn is_msi(&self) -> bool {
+        self.file.trim().to_ascii_lowercase().ends_with(".msi")
+    }
+
+    /// The installer's file name, without the folders in `Files`.
+    pub fn file_name(&self) -> &str {
+        let f = self.file.trim();
+        f.rsplit(['\\', '/']).next().unwrap_or(f)
+    }
+
+    /// Its arguments, when there are any.
+    pub fn arguments(&self) -> Option<&str> {
+        self.arguments
+            .as_deref()
+            .map(str::trim)
+            .filter(|a| !a.is_empty())
+    }
+
+    /// The variant it belongs to, by name, when it names one.
+    pub fn variant_name(&self) -> Option<&str> {
+        self.variant
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+    }
+
+    /// Where it is installed, in the deployment script (the toolkit's variables). `None`
+    /// when it is installed everywhere.
+    pub fn deploy_condition(&self, project: &Project) -> Option<String> {
+        let mut parts = Vec::new();
+        if let Some(a) = self.only_on {
+            parts.push(format!("$envOSArchitecture -eq '{}'", a.os_architecture()));
+        }
+        if let Some(c) = self
+            .variant_name()
+            .and_then(|v| project.variant(v))
+            .and_then(Variant::deploy_condition)
+        {
+            parts.push(c);
+        }
+        (!parts.is_empty()).then(|| parts.join(" -and "))
+    }
+
+    /// Where it is installed, in a script that runs without the toolkit.
+    pub fn detect_condition(&self, project: &Project) -> Option<String> {
+        let only_on = self.only_on.map(|a| Variant {
+            arch: Some(a),
+            ..Default::default()
+        });
+        let parts: Vec<String> = only_on
+            .as_ref()
+            .and_then(Variant::detect_condition)
+            .into_iter()
+            .chain(
+                self.variant_name()
+                    .and_then(|v| project.variant(v))
+                    .and_then(Variant::detect_condition),
+            )
+            .collect();
+        (!parts.is_empty()).then(|| parts.join(" -and "))
+    }
+
+    /// Where it is installed, for people: `on x64 Windows`, `where the variant x64
+    /// applies`, both, or `on every computer`.
+    pub fn describe_where(&self) -> String {
+        let arch = self.only_on.map(|a| match a {
+            VariantArch::X64 => "on x64 Windows",
+            VariantArch::X86 => "on 32-bit Windows",
+            VariantArch::Arm64 => "on Arm64 Windows",
+        });
+        match (arch, self.variant_name()) {
+            (Some(a), Some(v)) => format!("{a}, where the variant `{v}` applies"),
+            (Some(a), None) => a.to_string(),
+            (None, Some(v)) => format!("where the variant `{v}` applies"),
+            (None, None) => "on every computer".into(),
+        }
+    }
 }
 
 impl Dependency {

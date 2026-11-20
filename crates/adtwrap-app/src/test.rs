@@ -48,6 +48,11 @@ pub struct TestOptions {
     /// Sandbox only: scenarios to check besides the steps.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub checks: Vec<Check>,
+    /// Sandbox only: install the package's prerequisites before the first step (on unless
+    /// turned off). The package keeps them on purpose, so an uninstall is then judged
+    /// without them; off, the run shows the package install them itself.
+    #[serde(default = "yes")]
+    pub prerequisites_first: bool,
 }
 
 fn yes() -> bool {
@@ -555,6 +560,18 @@ pub fn test(
                 env,
                 log,
             )?;
+            if opts.prerequisites_first
+                && let Some(script) = adtwrap_gen::prereq::install_script(
+                    &t.pd.project,
+                    adtwrap_gen::prereq::SANDBOX_FILES,
+                )
+            {
+                let path = plan.run.join(adtwrap_runner::PREREQUISITES_PS1);
+                std::fs::write(&path, script).map_err(crate::io(&path))?;
+                log(
+                    "adtwrap: the prerequisites are installed before the first step, so an uninstall is judged without them",
+                );
+            }
             if cancel.load(std::sync::atomic::Ordering::Relaxed) {
                 return Err(Error::Other("cancelled".into()));
             }

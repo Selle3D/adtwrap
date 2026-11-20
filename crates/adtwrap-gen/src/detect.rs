@@ -13,7 +13,7 @@ use crate::tagged::{Builder, Tagged};
 
 /// The first dotted number in the text, always as four parts: `24.09 (x64)` is 24.9.0.0, not
 /// 24.964, and 24.9 equals 24.9.0.0 (a `[version]` with fewer parts would not).
-const HELPERS: &str = r#"function ConvertTo-DetectVersion([string]$Value)
+pub(crate) const HELPERS: &str = r#"function ConvertTo-DetectVersion([string]$Value)
 {
     if ($Value -notmatch '\d+(\.\d+){0,3}') { return $null }
     try
@@ -170,13 +170,13 @@ fn version_compare(left: &str, op: VersionOp, right: &str) -> String {
 }
 
 /// The parts of a rule (`check`, `op`, ...) that change a line, beside the rule itself.
-type Parts = &'static [&'static str];
+pub(crate) type Parts = &'static [&'static str];
 
 /// What a rule's comparison depends on. The window names the operator `op` for every rule
 /// kind, also where it is folded into the check.
 const COMPARE: Parts = &["check", "op", "data", "value"];
 
-fn rule_body(rule: &DetectionRule) -> Vec<(String, Parts)> {
+pub(crate) fn rule_body(rule: &DetectionRule) -> Vec<(String, Parts)> {
     match rule {
         DetectionRule::Msi {
             product_code,

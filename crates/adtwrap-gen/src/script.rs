@@ -407,6 +407,13 @@ fn deployment_function(kind: DeploymentKind, p: &Project, catalog: &Catalog) -> 
                 out.push(t("    }".into()));
             }
             out.extend(pre_behaviour(kind, &p.behaviour));
+            // Before earlier versions go: a prerequisite that fails leaves them in place.
+            // A repair puts back a runtime someone removed, too.
+            if matches!(kind, DeploymentKind::Install | DeploymentKind::Repair) {
+                let (lines, keys) = prerequisites(p);
+                out.extend(lines);
+                tracked_keys.extend(keys);
+            }
             if kind == DeploymentKind::Install {
                 out.extend(upgrade(&p.upgrade));
             }
@@ -442,7 +449,7 @@ fn deployment_function(kind: DeploymentKind, p: &Project, catalog: &Catalog) -> 
             if runs {
                 // The toolkit keeps only the last process's exit code: a later success
                 // would hide this step's request for a restart. 1641 outranks 3010.
-                out.push(tagged("restart", "    $stepExitCode = $adtSession.GetExitCode(); if (($adtSession.AppRebootExitCodes -contains $stepExitCode) -and ($restartExitCode -ne 1641)) { $restartExitCode = $stepExitCode }").fields(keys.clone()));
+                out.push(tagged("restart", format!("    {TRACK_RESTART}")).fields(keys.clone()));
                 tracked_keys.extend(keys);
             }
         }
@@ -479,6 +486,147 @@ fn deployment_function(kind: DeploymentKind, p: &Project, catalog: &Catalog) -> 
     }
     out.push(line("}"));
     out
+}
+
+/// After a process: keeps its request for a restart, which the next process's exit code
+/// would otherwise replace. 1641 outranks 3010.
+const TRACK_RESTART: &str = "$stepExitCode = $adtSession.GetExitCode(); if (($adtSession.AppRebootExitCodes -contains $stepExitCode) -and ($restartExitCode -ne 1641)) { $restartExitCode = $stepExitCode }";
+
+/// Installs each prerequisite where its detection rules do not find it, and checks that
+/// they find it afterwards. Returns the lines and the fields of the processes they run,
+/// for the restart lines.
+fn prerequisites(p: &Project) -> (Vec<Line>, Vec<String>) {
+    let mut out = Vec::new();
+    let mut tracked = Vec::new();
+    if p.prerequisites.is_empty() {
+        return (out, tracked);
+    }
+    let head = |s: String| tagged("prerequisites", s).fields(["prerequisites"]);
+    out.push(head(String::new()));
+    out.push(head(
+        "    ## Prerequisites: installed where they are missing, and never removed again.".into(),
+    ));
+    out.extend(
+        crate::prereq::helper_lines()
+            .iter()
+            .map(|l| head(indent(l, 4))),
+    );
+    for (i, pr) in p.prerequisites.iter().enumerate() {
+        let id = format!("prerequisites[{i}]");
+        let key = |f: &str| format!("{id}.{f}");
+        let name = if pr.name.trim().is_empty() {
+            pr.file_name().to_string()
+        } else {
+            pr.name.trim().to_string()
+        };
+        let cond = pr.deploy_condition(p);
+        // The condition indents every line inside it, so they all carry its fields.
+        let wrap = [key("only_on"), key("variant")];
+        let t = |s: String, fields: &[String]| {
+            tagged(&id, s)
+                .fields([id.clone()])
+                .fields(fields.iter().cloned())
+        };
+        let inner = |s: String, fields: &[String]| {
+            let at = if cond.is_some() { 8 } else { 4 };
+            t(indent(&s, at), fields).fields(wrap.clone())
+        };
+        out.push(t(String::new(), &[]));
+        out.push(t(
+            format!("    ## {}", comment(&name)),
+            &[key("name"), key("file")],
+        ));
+        if let Some(c) = &cond {
+            out.push(t(format!("    if ({c})"), &wrap));
+            out.push(t("    {".into(), &wrap));
+        }
+        for (l, fields) in crate::prereq::found_block(i, pr) {
+            out.push(inner(l, &fields));
+        }
+        let name_keys = [key("name"), key("file")];
+        let run_keys = [key("file"), key("arguments"), key("success_exit_codes")];
+        let mut call = if pr.is_msi() {
+            format!(
+                "Start-ADTMsiProcess -Action Install -FilePath {}",
+                quote(pr.file.trim())
+            )
+        } else {
+            format!("Start-ADTProcess -FilePath {}", quote(pr.file.trim()))
+        };
+        if let Some(a) = pr.arguments() {
+            let param = if pr.is_msi() {
+                "AdditionalArgumentList"
+            } else {
+                "ArgumentList"
+            };
+            call.push_str(&format!(" -{param} {}", quote(a)));
+        }
+        if !pr.success_exit_codes.is_empty() {
+            let codes: Vec<String> = pr.success_exit_codes.iter().map(i32::to_string).collect();
+            call.push_str(&format!(" -SuccessExitCodes {}", codes.join(", ")));
+        }
+        let said = |what: &str| quote(&format!("The prerequisite {name} {what}"));
+        let none: &[String] = &[];
+        let lines: Vec<(String, &[String])> = vec![
+            ("if (& $prerequisiteFound)".into(), none),
+            ("{".into(), none),
+            (
+                format!(
+                    "    Write-ADTLogEntry -Message {}",
+                    said("is there already; it is not installed again.")
+                ),
+                &name_keys[..],
+            ),
+            ("}".into(), none),
+            ("else".into(), none),
+            ("{".into(), none),
+            (format!("    {call}"), &run_keys[..]),
+            (format!("    {TRACK_RESTART}"), &run_keys[..]),
+            (
+                // A newer version there already (1638) is not this package's exit code.
+                "    if ($adtSession.AppRebootExitCodes -notcontains $adtSession.GetExitCode()) { $adtSession.SetExitCode(0) }".into(),
+                &run_keys[..],
+            ),
+            ("    if (-not (& $prerequisiteFound))".into(), none),
+            ("    {".into(), none),
+            // Files in use are replaced at the restart; the rules may find them only then.
+            (
+                "        if ($adtSession.AppRebootExitCodes -contains $stepExitCode)".into(),
+                none,
+            ),
+            ("        {".into(), none),
+            (
+                format!(
+                    "            Write-ADTLogEntry -Message {} -Severity 2",
+                    said("was installed and needs a restart before its detection rules find it.")
+                ),
+                &name_keys[..],
+            ),
+            ("        }".into(), none),
+            ("        else".into(), none),
+            ("        {".into(), none),
+            (
+                format!(
+                    "            throw {}",
+                    said("was installed, but its detection rules do not find it.")
+                ),
+                &name_keys[..],
+            ),
+            ("        }".into(), none),
+            ("    }".into(), none),
+            ("}".into(), none),
+        ];
+        for (l, fields) in lines {
+            out.push(inner(l, fields));
+        }
+        if cond.is_some() {
+            out.push(t("    }".into(), &wrap));
+        }
+        tracked.extend([id.clone()]);
+        tracked.extend(run_keys);
+        tracked.extend(wrap);
+    }
+    (out, tracked)
 }
 
 /// The Active Setup lines of [`crate::per_user`], under a blank line.
@@ -1026,6 +1174,91 @@ mod tests {
                 .iter()
                 .all(|l| l.contains("-lt [System.Version]'2.0.0.0'"))
         );
+    }
+
+    #[test]
+    fn prerequisites_install_where_missing_before_earlier_versions_go() {
+        let mut p = Project::new(App::new("V", "App", "2.0"));
+        p.install.push(
+            Action::command(Phase::Main, "Start-ADTMsiProcess", "Install")
+                .with("Action", "Install")
+                .with("FilePath", "app.msi"),
+        );
+        p.upgrade.push(UpgradeRule::ProductCode {
+            product_code: "{00000000-0000-0000-0000-000000000001}".into(),
+            description: None,
+        });
+        p.prerequisites.push(crate::prereq::vc_redist());
+        let mut msi = adtwrap_types::Prerequisite {
+            name: "Runtime {2}".into(),
+            file: r"Prereqs\runtime.msi".into(),
+            arguments: Some("ALLUSERS=1".into()),
+            variant: Some("x86".into()),
+            success_exit_codes: vec![0],
+            ..Default::default()
+        };
+        msi.detection = vec![adtwrap_types::DetectionRule::Script {
+            script: "Test-Path 'C:\\Runtime'".into(),
+        }];
+        p.prerequisites.push(msi);
+        p.variants.push(adtwrap_types::Variant {
+            name: "x86".into(),
+            arch: Some(adtwrap_types::VariantArch::X86),
+            ..Default::default()
+        });
+        let out = render_project(&p);
+        let text = &out.text;
+        let install = text.find("function Install-ADTDeployment").unwrap();
+        let uninstall = text.find("function Uninstall-ADTDeployment").unwrap();
+        let repair = text.find("function Repair-ADTDeployment").unwrap();
+        let exe = "Start-ADTProcess -FilePath 'Prereqs\\VC_redist.x64.exe' -ArgumentList '/install /quiet /norestart' -SuccessExitCodes 0, 1638";
+        let msi = "Start-ADTMsiProcess -Action Install -FilePath 'Prereqs\\runtime.msi' -AdditionalArgumentList 'ALLUSERS=1' -SuccessExitCodes 0";
+        let at = |s: &str| {
+            text.match_indices(s)
+                .map(|(i, _)| i)
+                .collect::<Vec<usize>>()
+        };
+        // In Install and Repair, once each; never in Uninstall.
+        for call in [exe, msi] {
+            let found = at(call);
+            assert_eq!(found.len(), 2, "{call}");
+            assert!(found.iter().all(|i| *i < uninstall || *i > repair));
+            assert!(found[0] > install && found[0] < uninstall);
+        }
+        // Before the earlier version is removed, after the restart variables are set.
+        assert!(at(exe)[0] < at("Uninstall-ADTApplication -ProductCode")[0]);
+        assert!(at("$restartExitCode = 0; $stepExitCode = 0")[0] < at(exe)[0]);
+        assert!(text.contains("    if ($envOSArchitecture -eq 'X64')"));
+        assert!(text.contains("    if ($envOSArchitecture -eq 'X86')"));
+        assert!(text.contains(
+            "'The prerequisite Runtime {2} was installed, but its detection rules do not find it.'"
+        ));
+        assert!(text.contains("            if (-not $found) { return $false }"));
+        let spans: Vec<&str> = out.spans.iter().map(|s| s.id.as_str()).collect();
+        assert!(spans.contains(&"prerequisites[0]") && spans.contains(&"prerequisites[1]"));
+        // The rule's lines answer for its fields, and the call for the file.
+        let lines: Vec<&str> = text.lines().collect();
+        let keyed = |key: &str| -> Vec<&str> {
+            out.fields
+                .iter()
+                .filter(|f| f.key == key)
+                .flat_map(|f| lines[f.start - 1..f.end].iter().copied())
+                .collect()
+        };
+        assert!(
+            keyed("prerequisites[0].detection[0].data")
+                .iter()
+                .any(|l| l.contains("'14.44.35211.0'"))
+        );
+        assert!(
+            keyed("prerequisites[1].file")
+                .iter()
+                .any(|l| l.contains(msi))
+        );
+        let Some(parsed) = crate::ps::parsed::parse(text) else {
+            return;
+        };
+        assert_eq!(parsed.errors, Vec::<String>::new());
     }
 
     /// A package with something in every part the fields reach.

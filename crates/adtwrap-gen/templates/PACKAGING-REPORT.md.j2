@@ -47,6 +47,17 @@ File types the MSI registers:
 {% else %}
 No installer was read for this package.
 {% endif %}
+{% if prerequisites %}
+
+## Prerequisites
+
+Installed before the steps where their detection rules do not find them, and never removed.
+
+{% for x in prerequisites -%}
+- **{{ x.name }}**: `Files\{{ x.file }}`{% if x.arguments %} with `{{ x.arguments }}`{% endif %}, {{ x.place }}; {% if x.rules %}found by {{ x.rules | join("; ") }}{% else %}no detection rule{% endif %}
+
+{% endfor %}
+{% endif %}
 
 ## Steps
 {% for kind in steps %}

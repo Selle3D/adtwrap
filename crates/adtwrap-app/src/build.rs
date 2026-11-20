@@ -124,6 +124,7 @@ pub fn build(
     // Every installer that goes into the package, hashed and its signature checked.
     let installers = crate::attest::installer_files(&pd.root)?;
     diags.extend(crate::attest::checks(project, &installers));
+    diags.extend(crate::prereq::signer_checks(project, &installers));
 
     // 1. The toolkit.
     let source = match opts.source.unwrap_or(settings.psadt.source) {

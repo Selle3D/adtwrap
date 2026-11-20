@@ -23,6 +23,7 @@ const TABLE_ARRAYS: &[&str] = &[
     "detection",
     "upgrade",
     "variants",
+    "prerequisites",
 ];
 
 /// Writes `project` into the project file at `project_dir`, touching only the keys whose

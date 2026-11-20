@@ -17,6 +17,7 @@ mod env;
 pub mod intune;
 pub mod msi_checks;
 mod new;
+pub mod prereq;
 pub mod project;
 pub mod publish;
 pub mod session;

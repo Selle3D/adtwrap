@@ -431,6 +431,8 @@ pub struct SandboxOptions {
 }
 
 pub const RUN_PS1: &str = include_str!("run.ps1");
+/// In the run folder: installs the package's prerequisites before the first capture.
+pub const PREREQUISITES_PS1: &str = "prerequisites.ps1";
 pub const SNAPSHOT_PS1: &str = include_str!("snapshot.ps1");
 
 const RUN_COMMAND: &str =

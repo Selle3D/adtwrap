@@ -187,7 +187,173 @@ pub fn validate(
     validate_allusers(project, &mut out);
     validate_configmgr(project, &mut out);
     validate_requirements(project, &mut out);
+    validate_prerequisites(project, package_files, &mut out);
     out
+}
+
+/// Installers that download what they install while they run: a package must carry the
+/// offline one. By file name, lowercase, with what to use instead.
+const WEB_INSTALLERS: &[(&str, &str)] = &[
+    (
+        "microsoftedgewebview2setup.exe",
+        "is the WebView2 bootstrapper, which downloads the runtime while it installs; use the Evergreen Standalone Installer (MicrosoftEdgeWebView2RuntimeInstallerX64.exe and the like)",
+    ),
+    (
+        "microsoftedgesetup.exe",
+        "is Edge's online installer; use the offline installer for your channel",
+    ),
+];
+
+/// Parts of a file name that say the installer downloads the rest.
+const WEB_INSTALLER_WORDS: &[&str] = &[
+    "webinstall",
+    "web-install",
+    "web_install",
+    "websetup",
+    "web-setup",
+    "web_setup",
+    "netinstall",
+    "onlineinstall",
+    "online-install",
+    "online_install",
+    "bootstrapper",
+];
+
+/// Why `name` (a file name) looks like an installer that downloads what it installs.
+/// Known ones are errors; the rest are a warning.
+fn web_installer(name: &str) -> Option<(bool, String)> {
+    let lower = name.to_ascii_lowercase();
+    if let Some((_, why)) = WEB_INSTALLERS.iter().find(|(n, _)| *n == lower) {
+        return Some((true, (*why).to_string()));
+    }
+    // ndp48-web.exe, NDP481-Web.exe: .NET Framework's web installers.
+    if lower.starts_with("ndp") && lower.ends_with("-web.exe") {
+        return Some((
+            true,
+            "is the .NET Framework web installer, which downloads the framework while it installs; use the offline installer".into(),
+        ));
+    }
+    if lower.starts_with("javasetup") && lower.ends_with(".exe") {
+        return Some((
+            true,
+            "is Java's online installer; use the offline installer".into(),
+        ));
+    }
+    WEB_INSTALLER_WORDS
+        .iter()
+        .find(|w| lower.contains(*w))
+        .map(|w| {
+            (
+                false,
+                format!(
+                    "has `{w}` in its name, which usually means it downloads what it installs; the package must carry an offline installer"
+                ),
+            )
+        })
+}
+
+/// Each prerequisite needs an offline installer in the package and rules that find it, so
+/// it is installed once and not again at every installation.
+fn validate_prerequisites(project: &Project, package_files: &[String], out: &mut Vec<Diagnostic>) {
+    if project.prerequisites.is_empty() {
+        return;
+    }
+    if !project.deployment.install_as.is_system() {
+        out.push(Diagnostic::warning(
+            "prerequisites",
+            "a package that installs for the user runs without administrator rights, which most prerequisites need; deliver them as dependencies in Intune or Configuration Manager instead",
+        ));
+    }
+    let mut files: Vec<String> = Vec::new();
+    for (i, p) in project.prerequisites.iter().enumerate() {
+        let at = format!("prerequisites[{i}]");
+        if p.name.trim().is_empty() {
+            out.push(Diagnostic::warning(
+                format!("{at}.name"),
+                "has no name; the log and the documents name it by its file",
+            ));
+        }
+        let file = p.file.trim();
+        if file.is_empty() {
+            out.push(Diagnostic::error(
+                format!("{at}.file"),
+                "names no installer; add one in Files, such as Prereqs\\VC_redist.x64.exe",
+            ));
+        } else if let Some(why) = relative_path_problem(file) {
+            out.push(Diagnostic::error(
+                format!("{at}.file"),
+                format!("`{file}` {why}"),
+            ));
+        } else {
+            let lower = file.to_ascii_lowercase();
+            if !lower.ends_with(".exe") && !lower.ends_with(".msi") {
+                out.push(Diagnostic::error(
+                    format!("{at}.file"),
+                    format!("`{file}` is not an EXE or an MSI"),
+                ));
+            }
+            let normal = file.replace('/', "\\");
+            if !package_files
+                .iter()
+                .any(|f| f.eq_ignore_ascii_case(&normal))
+            {
+                out.push(Diagnostic::error(
+                    format!("{at}.file"),
+                    format!("`{file}` is not in Files"),
+                ));
+            }
+            if let Some((known, why)) = web_installer(p.file_name()) {
+                let d = if known {
+                    Diagnostic::error
+                } else {
+                    Diagnostic::warning
+                };
+                out.push(d(format!("{at}.file"), format!("{} {why}", p.file_name())));
+            }
+            if files.iter().any(|f| f.eq_ignore_ascii_case(&normal)) {
+                out.push(Diagnostic::warning(
+                    format!("{at}.file"),
+                    format!("another prerequisite installs `{file}` as well"),
+                ));
+            }
+            files.push(normal);
+        }
+        if !p.is_msi() && p.arguments().is_none() && !file.is_empty() {
+            out.push(Diagnostic::warning(
+                format!("{at}.arguments"),
+                "has no arguments; most EXE installers need some to install without a window (Visual C++: /install /quiet /norestart)",
+            ));
+        }
+        if let Some(v) = p.variant_name()
+            && project.variant(v).is_none()
+        {
+            out.push(Diagnostic::error(
+                format!("{at}.variant"),
+                format!("there is no variant named `{v}`"),
+            ));
+        }
+        if p.detection.is_empty() {
+            out.push(Diagnostic::error(
+                format!("{at}.detection"),
+                "has no detection rule, so it would be installed again at every installation; add a rule that finds it once it is installed",
+            ));
+        }
+        for (j, rule) in p.detection.iter().enumerate() {
+            let rat = format!("{at}.detection[{j}]");
+            // The deployment runs as SYSTEM: HKCU and the profile are SYSTEM's then.
+            if project.deployment.install_as.is_system()
+                && let Some(where_) = per_user_place(rule)
+            {
+                out.push(Diagnostic::warning(
+                    &rat,
+                    format!(
+                        "looks in {where_}, but the package runs as SYSTEM, whose own that is; look in HKLM or a machine folder"
+                    ),
+                ));
+            }
+            validate_rule(rule, &rat, None, out);
+        }
+    }
 }
 
 /// A deadline PowerShell can read in any culture: `yyyy-MM-dd`, optionally `THH:mm` or
@@ -1203,19 +1369,36 @@ fn validate_detection_rules(project: &Project, out: &mut Vec<Diagnostic>) {
         ));
     }
     for (i, rule) in project.detection.iter().enumerate() {
-        let at = format!("detection[{i}]");
-        match rule {
-            DetectionRule::Msi {
-                product_code,
-                version,
-                ..
-            } => {
-                if product_code.trim().is_empty() {
-                    out.push(Diagnostic::warning(&at, "the product code is empty"));
-                } else if !is_guid(product_code) {
-                    out.push(Diagnostic::warning(&at, format!("`{product_code}` is not a product code like {{XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX}}")));
-                }
-                match version.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+        validate_rule(
+            rule,
+            &format!("detection[{i}]"),
+            Some(project.app.version.trim()),
+            out,
+        );
+    }
+}
+
+/// What is wrong with one detection rule at `at`. With `app_version`, a rule for an MSI
+/// version is checked against the package's version as well.
+fn validate_rule(
+    rule: &DetectionRule,
+    at: &str,
+    app_version: Option<&str>,
+    out: &mut Vec<Diagnostic>,
+) {
+    let at = at.to_string();
+    match rule {
+        DetectionRule::Msi {
+            product_code,
+            version,
+            ..
+        } => {
+            if product_code.trim().is_empty() {
+                out.push(Diagnostic::warning(&at, "the product code is empty"));
+            } else if !is_guid(product_code) {
+                out.push(Diagnostic::warning(&at, format!("`{product_code}` is not a product code like {{XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX}}")));
+            }
+            match version.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
                     Some(v) if !is_version(v) => out.push(Diagnostic::warning(
                         &at,
                         "the version is not dotted numbers",
@@ -1223,73 +1406,72 @@ fn validate_detection_rules(project: &Project, out: &mut Vec<Diagnostic>) {
                     // A new version started without its installer keeps the old rule, which
                     // the old version still passes: the new one would never install.
                     Some(v)
-                        if is_version(project.app.version.trim())
-                            && four_parts(v) != four_parts(project.app.version.trim()) =>
+                        if app_version
+                            .is_some_and(|a| is_version(a) && four_parts(v) != four_parts(a)) =>
                     {
                         out.push(Diagnostic::warning(
                             &at,
                             format!(
                                 "checks for version {v}, but the package is version {}; set the version (and product code) of the new installer",
-                                project.app.version.trim()
+                                app_version.unwrap_or_default()
                             ),
                         ))
                     }
                     _ => {}
                 }
+        }
+        DetectionRule::Registry {
+            key, check, data, ..
+        } => {
+            if matches!(check, RegistryCheck::Integer(_))
+                && data.as_deref().unwrap_or("").trim().parse::<i64>().is_err()
+            {
+                out.push(Diagnostic::error(
+                    &at,
+                    "the value to compare with must be a whole number",
+                ));
             }
-            DetectionRule::Registry {
-                key, check, data, ..
-            } => {
-                if matches!(check, RegistryCheck::Integer(_))
-                    && data.as_deref().unwrap_or("").trim().parse::<i64>().is_err()
-                {
-                    out.push(Diagnostic::error(
-                        &at,
-                        "the value to compare with must be a whole number",
-                    ));
-                }
-                if key.trim().is_empty() {
-                    out.push(Diagnostic::warning(&at, "the registry key is empty"));
-                } else if key.contains('<') {
-                    out.push(Diagnostic::warning(
+            if key.trim().is_empty() {
+                out.push(Diagnostic::warning(&at, "the registry key is empty"));
+            } else if key.contains('<') {
+                out.push(Diagnostic::warning(
                         &at,
                         "the key is still the proposal's placeholder; test an install in Windows Sandbox and use what it found (Detection step)",
                     ));
-                }
             }
-            DetectionRule::File {
-                path,
-                file,
-                check,
-                value,
-                ..
-            } => {
-                if path.trim().is_empty() {
-                    out.push(Diagnostic::warning(&at, "the folder is empty"));
-                }
-                if file.trim().is_empty() && !matches!(check, FileCheck::Exists) {
-                    out.push(Diagnostic::warning(&at, "has no file name"));
-                }
-                if !matches!(check, FileCheck::Exists)
-                    && value.as_deref().is_none_or(|v| v.trim().is_empty())
-                {
-                    out.push(Diagnostic::warning(&at, "has nothing to compare with"));
-                } else if matches!(check, FileCheck::SizeMb(_))
-                    && !value
-                        .as_deref()
-                        .and_then(|v| v.trim().parse::<f64>().ok())
-                        .is_some_and(f64::is_finite)
-                {
-                    out.push(Diagnostic::error(
-                        &at,
-                        "the size to compare with must be a number of MB",
-                    ));
-                }
+        }
+        DetectionRule::File {
+            path,
+            file,
+            check,
+            value,
+            ..
+        } => {
+            if path.trim().is_empty() {
+                out.push(Diagnostic::warning(&at, "the folder is empty"));
             }
-            DetectionRule::Script { script } => {
-                if script.trim().is_empty() {
-                    out.push(Diagnostic::warning(&at, "the script is empty"));
-                }
+            if file.trim().is_empty() && !matches!(check, FileCheck::Exists) {
+                out.push(Diagnostic::warning(&at, "has no file name"));
+            }
+            if !matches!(check, FileCheck::Exists)
+                && value.as_deref().is_none_or(|v| v.trim().is_empty())
+            {
+                out.push(Diagnostic::warning(&at, "has nothing to compare with"));
+            } else if matches!(check, FileCheck::SizeMb(_))
+                && !value
+                    .as_deref()
+                    .and_then(|v| v.trim().parse::<f64>().ok())
+                    .is_some_and(f64::is_finite)
+            {
+                out.push(Diagnostic::error(
+                    &at,
+                    "the size to compare with must be a number of MB",
+                ));
+            }
+        }
+        DetectionRule::Script { script } => {
+            if script.trim().is_empty() {
+                out.push(Diagnostic::warning(&at, "the script is empty"));
             }
         }
     }
@@ -1456,6 +1638,130 @@ mod tests {
             Path::new("."),
             &files,
         )
+    }
+
+    #[test]
+    fn a_prerequisite_needs_an_offline_installer_and_rules_that_find_it() {
+        use adtwrap_types::{Prerequisite, RegistryCheck};
+        let files = [
+            "7z.msi",
+            r"Prereqs\VC_redist.x64.exe",
+            r"Prereqs\MicrosoftEdgeWebview2Setup.exe",
+        ];
+        let found = |p: &Project| {
+            run(p, &files)
+                .into_iter()
+                .filter(|d| d.location.starts_with("prerequisites"))
+                .map(|d| {
+                    (
+                        d.location,
+                        d.severity == adtwrap_types::Severity::Error,
+                        d.message,
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        let vc = Prerequisite {
+            name: "Visual C++".into(),
+            file: r"Prereqs\VC_redist.x64.exe".into(),
+            arguments: Some("/install /quiet /norestart".into()),
+            detection: vec![DetectionRule::Registry {
+                hive: "HKLM".into(),
+                key: r"SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64".into(),
+                value: Some("Version".into()),
+                check: RegistryCheck::Version(VersionOp::GreaterThanOrEqual),
+                data: Some("14.44.35211.0".into()),
+                wow6432: false,
+            }],
+            ..Default::default()
+        };
+        let mut p = project();
+        p.prerequisites.push(vc.clone());
+        assert_eq!(found(&p), vec![]);
+
+        // Missing rules, a missing file, a bootstrapper, an unknown variant, no arguments.
+        p.prerequisites[0].detection.clear();
+        p.prerequisites.push(Prerequisite {
+            file: r"Prereqs\MicrosoftEdgeWebview2Setup.exe".into(),
+            variant: Some("arm".into()),
+            ..vc.clone()
+        });
+        p.prerequisites.push(Prerequisite {
+            file: r"Prereqs\gone.msi".into(),
+            ..vc.clone()
+        });
+        p.prerequisites.push(Prerequisite {
+            arguments: None,
+            ..vc.clone()
+        });
+        let f = found(&p);
+        let has = |loc: &str, error: bool, text: &str| {
+            f.iter()
+                .any(|(l, e, m)| l == loc && *e == error && m.contains(text))
+        };
+        assert!(
+            has(
+                "prerequisites[0].detection",
+                true,
+                "installed again at every installation"
+            ),
+            "{f:#?}"
+        );
+        assert!(
+            has("prerequisites[1].file", true, "WebView2 bootstrapper"),
+            "{f:#?}"
+        );
+        assert!(
+            has("prerequisites[1].variant", true, "no variant named `arm`"),
+            "{f:#?}"
+        );
+        assert!(
+            has("prerequisites[2].file", true, "is not in Files"),
+            "{f:#?}"
+        );
+        assert!(
+            has("prerequisites[3].arguments", false, "has no arguments"),
+            "{f:#?}"
+        );
+        assert!(
+            has("prerequisites[3].file", false, "another prerequisite"),
+            "{f:#?}"
+        );
+        // An MSI gets the toolkit's silent options: no arguments needed.
+        assert!(!has(
+            "prerequisites[2].arguments",
+            false,
+            "has no arguments"
+        ));
+
+        // A rule in HKCU finds SYSTEM's; a user package cannot install most of them.
+        let mut p = project();
+        let mut hkcu = vc.clone();
+        if let DetectionRule::Registry { hive, .. } = &mut hkcu.detection[0] {
+            *hive = "HKCU".into();
+        }
+        p.prerequisites.push(hkcu);
+        assert!(
+            found(&p)
+                .iter()
+                .any(|(l, e, _)| l == "prerequisites[0].detection[0]" && !e)
+        );
+        p.deployment.install_as = adtwrap_types::InstallAs::User;
+        p.deployment.require_admin = false;
+        let f = found(&p);
+        assert!(
+            f.iter()
+                .any(|(l, _, m)| l == "prerequisites" && m.contains("dependencies"))
+        );
+        assert!(
+            !f.iter()
+                .any(|(l, _, _)| l == "prerequisites[0].detection[0]")
+        );
+
+        assert!(web_installer("ndp481-web.exe").is_some_and(|(k, _)| k));
+        assert!(web_installer("Tool-WebSetup.exe").is_some_and(|(k, _)| !k));
+        assert!(web_installer("MicrosoftEdgeWebView2RuntimeInstallerX64.exe").is_none());
+        assert!(web_installer("VC_redist.x64.exe").is_none());
     }
 
     #[test]

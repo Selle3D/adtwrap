@@ -18,7 +18,7 @@ pub const NOTES_TEMPLATE: &str = "\
 
 ## Prerequisites
 
-<!-- What must be on the computer first, and how it gets there; the package itself installs only what its steps do. -->
+<!-- What must be on the computer first, and how it gets there: the package installs its prerequisites (Actions step) and nothing else. -->
 
 ## Installer quirks
 
@@ -281,6 +281,13 @@ fn render(name: &str, p: &Project, info: &DocsInfo) -> Result<String, Error> {
             })
         ).collect::<Vec<_>>(),
         variants => p.variants.iter().map(|v| format!("`{}`: {}", v.name.trim(), v.describe())).collect::<Vec<_>>(),
+        prerequisites => p.prerequisites.iter().map(|x| context! {
+            name => if x.name.trim().is_empty() { x.file_name().to_string() } else { x.name.trim().to_string() },
+            file => x.file.trim().replace('/', "\\"),
+            arguments => x.arguments(),
+            place => x.describe_where(),
+            rules => x.detection.iter().map(describe_rule).collect::<Vec<_>>(),
+        }).collect::<Vec<_>>(),
         // Workspace ONE takes one code per field: the usual one first, the rest named.
         ws1_success => preferred_first(&p.deployment.success_exit_codes, 0),
         ws1_reboot => preferred_first(&p.deployment.reboot_exit_codes, 3010),
@@ -1715,5 +1722,32 @@ mod tests {
             ),
             "{r}"
         );
+    }
+
+    #[test]
+    fn the_documents_name_the_prerequisites() {
+        let mut p = project();
+        assert!(
+            !readme_deploy(&p, &info(true, false, false))
+                .unwrap()
+                .contains("## Prerequisites")
+        );
+        p.prerequisites.push(crate::prereq::vc_redist());
+        let r = readme_deploy(&p, &info(true, false, false)).unwrap();
+        assert!(
+            r.contains(
+                "| Microsoft Visual C++ 2015-2022 Redistributable (x64) | `Files\\Prereqs\\VC_redist.x64.exe` `/install /quiet /norestart` | on x64 Windows | Registry `HKLM\\SOFTWARE\\Microsoft\\VisualStudio\\14.0\\VC\\Runtimes\\x64` value `Version` version greater than or equal to 14.44.35211.0 |"
+            ),
+            "{r}"
+        );
+        assert!(r.contains("runs as SYSTEM.\n\n## Prerequisites\n"), "{r}");
+        let report = packaging_report(&p, &info(true, false, false)).unwrap();
+        assert!(
+            report.contains(
+                "- **Microsoft Visual C++ 2015-2022 Redistributable (x64)**: `Files\\Prereqs\\VC_redist.x64.exe` with `/install /quiet /norestart`, on x64 Windows; found by Registry"
+            ),
+            "{report}"
+        );
+        assert!(report.find("## Prerequisites") < report.find("## Steps"));
     }
 }
