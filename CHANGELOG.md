@@ -7,6 +7,8 @@ All notable changes to adtwrap are listed here. The format follows
 
 ### Added
 
+- A close button (✕) after the open package's name in the title bar: it saves the
+  package, releases its lock so others can open it, and goes back to the packages.
 - Prerequisites: runtimes the app needs, such as Visual C++, .NET or WebView2, carried in
   the package as offline installers in `Files\Prereqs` and installed at the start of
   Pre-Install (and Pre-Repair), before earlier versions are removed, wherever their

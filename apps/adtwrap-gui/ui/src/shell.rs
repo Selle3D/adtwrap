@@ -305,6 +305,13 @@ fn TitleBar() -> impl IntoView {
                         {app_icon(icon, p.app.name.clone(), "sm")}
                         <b>{title}</b><span class="chip-sub">{sub}</span>
                     </button>
+                    // Saves, releases the package's lock for others and goes back to the packages.
+                    <button class="chip-close" type="button" title="Close the package (saves it and lets others open it)"
+                        aria-label="Close the package"
+                        on:click=move |_| {
+                            leptos::task::spawn_local(async move { c.close_package().await });
+                            c.view.set(View::Start);
+                        }>"✕"</button>
                 }
             })
         })

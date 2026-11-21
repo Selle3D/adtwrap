@@ -83,6 +83,8 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .company select { border: 0; background: transparent; font-weight: 600; }
 .chip { display: flex; gap: 8px; align-items: baseline; padding: 4px 10px; border-radius: 999px; background: var(--accent-soft); min-width: 0; }
 .chip b { white-space: nowrap; }
+.chip-close { margin-left: -4px; width: 24px; height: 24px; border-radius: 999px; border: 0; background: transparent; color: var(--muted); cursor: pointer; font-size: 12px; line-height: 24px; flex: none; }
+.chip-close:hover, .chip-close:focus-visible { background: var(--accent-soft); color: var(--fg, inherit); }
 .chip span { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 button.chip { border: 1px solid transparent; font: inherit; color: inherit; cursor: pointer; text-align: left; }
 button.chip:hover { border-color: var(--accent); }
