@@ -19,7 +19,12 @@ body { margin: 0; overflow: hidden; }
 .empty-state > div { max-width: 52ch; display: grid; gap: 12px; justify-items: center; }
 .welcome h2 { margin: 0; color: var(--fg); }
 .drop.over { outline: 2px solid var(--accent); }
-.code-host { width: 100%; border: 1px solid var(--line); border-radius: var(--r); overflow: hidden; margin-top: 4px; }
+.code-host { width: 100%; border: 1px solid var(--line); border-radius: var(--r); overflow: hidden; margin-top: 4px; resize: vertical; min-height: 160px; }
+.code-frame { position: relative; }
+.code-frame .code-expand { position: absolute; top: -30px; right: 0; }
+.code-frame.expanded { position: fixed; inset: 56px 16px 16px; z-index: 60; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); padding: 40px 10px 10px; box-shadow: 0 8px 32px rgba(0,0,0,.35); }
+.code-frame.expanded .code-expand { top: 8px; right: 10px; }
+.code-frame.expanded .code-host { height: 100% !important; resize: none; margin-top: 0; }
 /* Per user: one row per registry value or file, under a line. */
 .pu-row { border-top: 1px solid var(--line); padding: 10px 0 4px; }
 .pu-row:first-of-type { border-top: 0; padding-top: 0; }

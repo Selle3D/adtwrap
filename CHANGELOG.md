@@ -143,6 +143,8 @@ All notable changes to adtwrap are listed here. The format follows
 
 ### Fixed
 
+- The editor of a template's script skeleton and of the company's files is taller, can be
+  dragged taller, and **Expand** fills the window with it (Esc brings it back).
 - A variant's detection rule that compares a version or a number is saved inside its
   variant: the comparison went to the top of `adtwrap.toml` as a table of its own, and the
   file could not be saved.
