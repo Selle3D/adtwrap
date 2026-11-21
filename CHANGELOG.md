@@ -7,6 +7,10 @@ All notable changes to adtwrap are listed here. The format follows
 
 ### Added
 
+- Detection: "+ Uninstall entry" adds a registry rule on the app's entry under
+  `SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall` and its `DisplayVersion` (at
+  least the package's version), with the product code when the package has one, else
+  `{GUID}` to replace, which validation warns about, and the 32-bit view for a 32-bit app.
 - A close button (✕) after the open package's name in the title bar: it saves the
   package, releases its lock so others can open it, and goes back to the packages.
 - Prerequisites: runtimes the app needs, such as Visual C++, .NET or WebView2, carried in

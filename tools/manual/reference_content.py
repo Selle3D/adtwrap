@@ -397,6 +397,10 @@ CHAPTERS = [
                 "fields": [
                     ("MSI product", "Product code, optional version and operator, e.g. greater than or equal to 24.09.00.0."),
                     ("+ MSI / + Registry / + File / + Script", "Add a rule of that kind."),
+                    ("+ Uninstall entry", "A registry rule on the app's entry under SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall "
+                                          "and its DisplayVersion, at least the package's version: the product code when the package "
+                                          "has one, else {GUID} to replace (validation warns while it is there), and the 32-bit view "
+                                          "for a 32-bit app."),
                     ("Remove", "Removes the rule."),
                 ],
             },

@@ -1433,6 +1433,11 @@ fn validate_rule(
             }
             if key.trim().is_empty() {
                 out.push(Diagnostic::warning(&at, "the registry key is empty"));
+            } else if key.to_ascii_uppercase().contains("{GUID}") {
+                out.push(Diagnostic::warning(
+                    &at,
+                    "replace {GUID} with the key of the app's uninstall entry (Add/Remove Programs), e.g. {5C6F8543-...}",
+                ));
             } else if key.contains('<') {
                 out.push(Diagnostic::warning(
                         &at,
@@ -1762,6 +1767,25 @@ mod tests {
         assert!(web_installer("Tool-WebSetup.exe").is_some_and(|(k, _)| !k));
         assert!(web_installer("MicrosoftEdgeWebView2RuntimeInstallerX64.exe").is_none());
         assert!(web_installer("VC_redist.x64.exe").is_none());
+    }
+
+    #[test]
+    fn an_uninstall_entry_rule_still_naming_guid_is_warned_about() {
+        let mut p = project();
+        p.detection = vec![DetectionRule::Registry {
+            hive: "HKLM".into(),
+            key: r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{GUID}".into(),
+            value: Some("DisplayVersion".into()),
+            check: RegistryCheck::Version(VersionOp::GreaterThanOrEqual),
+            data: Some("24.09".into()),
+            wow6432: false,
+        }];
+        let d = run(&p, &["7z.msi"]);
+        assert!(
+            d.iter()
+                .any(|d| d.location == "detection[0]" && d.message.contains("replace {GUID}")),
+            "{d:?}"
+        );
     }
 
     #[test]

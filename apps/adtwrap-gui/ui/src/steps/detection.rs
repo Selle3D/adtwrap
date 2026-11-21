@@ -339,10 +339,37 @@ pub(super) fn add_buttons(c: Ctx, l: List) -> impl IntoView {
                 .unwrap_or_default()
         })
     };
+    // The application's uninstall entry and its DisplayVersion: the product code when the
+    // package has one, else `{GUID}` to replace; the 32-bit view for a 32-bit app.
+    let uninstall_entry = move || {
+        let (code, version, x86) = c.project.with(|p| {
+            p.as_ref().map_or((None, String::new(), false), |p| {
+                (
+                    p.source.as_ref().and_then(|s| s.product_code.clone()),
+                    p.app.version.clone(),
+                    p.app.arch == adtwrap_types::Arch::X86,
+                )
+            })
+        });
+        DetectionRule::Registry {
+            hive: "HKLM".into(),
+            key: format!(
+                "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{}",
+                code.unwrap_or_else(|| "{GUID}".into())
+            ),
+            value: Some("DisplayVersion".into()),
+            check: RegistryCheck::Version(VersionOp::GreaterThanOrEqual),
+            data: (!version.trim().is_empty()).then_some(version),
+            wow6432: x86,
+        }
+    };
     view! {
         <button class="btn" type="button" prop:disabled=move || c.read_only() on:click=move |ev| {
             add(DetectionRule::Msi { product_code: msi(), version: None, op: VersionOp::default() })(ev)
         }>"+ MSI"</button>
+        <button class="btn" type="button" prop:disabled=move || c.read_only()
+            title="The app's entry under ...\\CurrentVersion\\Uninstall and its DisplayVersion; replace {GUID} with the entry's key"
+            on:click=move |ev| add(uninstall_entry())(ev)>"+ Uninstall entry"</button>
         <button class="btn" type="button" prop:disabled=move || c.read_only() on:click=add(DetectionRule::Registry {
             hive: "HKLM".into(), key: String::new(), value: None, check: RegistryCheck::Exists, data: None, wow6432: false })>"+ Registry"</button>
         <button class="btn" type="button" prop:disabled=move || c.read_only() on:click=add(DetectionRule::File {
