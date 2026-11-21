@@ -225,6 +225,18 @@ pub fn session_connect(settings: &Settings) -> Result<()> {
 }
 
 /// Closes the session's sandbox and forgets the session.
+/// Closes every open Windows Sandbox (see [`adtwrap_runner::stop_running_sandboxes`]) and
+/// forgets this computer's session. Returns how many were closed and whether a sandbox
+/// window is still open.
+pub fn stop_sandboxes(settings: &Settings) -> Result<(usize, bool)> {
+    let r = adtwrap_runner::stop_running_sandboxes()?;
+    let path = file(settings)?;
+    if path.exists() {
+        std::fs::remove_file(&path).map_err(io(&path))?;
+    }
+    Ok(r)
+}
+
 pub fn session_end(settings: &Settings) -> Result<()> {
     if let Some(session) = load(settings) {
         session.sandbox.end()?;

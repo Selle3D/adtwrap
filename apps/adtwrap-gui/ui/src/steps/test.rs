@@ -535,6 +535,27 @@ fn test_section() -> impl IntoView {
                         {move || if running.get() { "Running…" } else { "Run test" }}</button>
                     <button class="btn" type="button" prop:disabled=cannot_run on:click=move |_| c.build_and_test()
                         title="Builds first, then runs the test in Windows Sandbox (Ctrl+Shift+B)">"Build and test"</button>
+                    <Show when=move || place.get() == "sandbox" && !running.get()>
+                        <button class="btn ghost" type="button" title="Closes a Windows Sandbox that is still open, such as one kept open after a test; Windows runs one at a time"
+                            on:click=move |_| c.confirm_final(
+                                "Close the open sandbox",
+                                "Every open Windows Sandbox is closed, also one you started yourself, and what is in it is lost.",
+                                "Close it",
+                                move || spawn_local(async move {
+                                    match api::call::<(usize, bool)>("stop_sandboxes", json!({})).await {
+                                        Ok((n, left)) => {
+                                            c.say(match (n, left) {
+                                                (_, true) => "A sandbox window is still open that adtwrap cannot close; close it yourself".to_string(),
+                                                (0, false) => "No Windows Sandbox is open".to_string(),
+                                                (n, false) => format!("Closed {n} Windows Sandbox(es)"),
+                                            });
+                                            c.load_tests();
+                                        }
+                                        Err(e) => c.say(e),
+                                    }
+                                }),
+                            )>"Close the open sandbox…"</button>
+                    </Show>
                     <Show when=move || c.building.get() && c.test_after_build.get()>
                         <button class="btn" type="button" on:click=move |_| c.test_after_build.set(false)
                             title="The build finishes and is kept; the test is not started">"Cancel test"</button>

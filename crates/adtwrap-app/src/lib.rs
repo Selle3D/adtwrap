@@ -34,7 +34,7 @@ pub use new::{NewPackage, NewRequest, import_installer, import_variant, new_pack
 pub use project::{Preview, PreviewFile, preview, save_project, save_project_since};
 pub use session::{
     SessionOptions, SessionStatus, SessionStep, session_connect, session_end, session_start,
-    session_status, session_step, session_update_package,
+    session_status, session_step, session_update_package, stop_sandboxes,
 };
 pub use test::{
     Check, FOOTPRINT_IGNORE, Place, TestOptions, apply_test_findings, built_versions,

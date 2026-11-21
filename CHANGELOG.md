@@ -7,6 +7,8 @@ All notable changes to adtwrap are listed here. The format follows
 
 ### Added
 
+- Test: "Close the open sandbox…" closes a Windows Sandbox that is still open, such as
+  one kept open after a test, after asking; Windows runs one at a time.
 - Detection: "+ Uninstall entry" adds a registry rule on the app's entry under
   `SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall` and its `DisplayVersion` (at
   least the package's version), with the product code when the package has one, else

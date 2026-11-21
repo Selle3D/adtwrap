@@ -120,6 +120,7 @@ fn main() {
             commands::upgrade_preview,
             commands::import_variant,
             commands::add_prerequisite,
+            commands::stop_sandboxes,
             commands::ignore_for_company,
             commands::session_status,
             commands::session_start,

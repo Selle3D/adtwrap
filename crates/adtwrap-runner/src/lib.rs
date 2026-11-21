@@ -370,6 +370,23 @@ fn running_sandboxes() -> Vec<String> {
     out
 }
 
+/// Closes every Windows Sandbox `wsb` lists, whoever started it; what is in them is lost.
+/// Returns how many were closed, and whether a sandbox window is still open that `wsb`
+/// does not list (one started from its own window), which only its window can close.
+pub fn stop_running_sandboxes() -> Result<(usize, bool)> {
+    let ids: Vec<String> = running_sandboxes()
+        .into_iter()
+        .filter(|i| i != "window")
+        .collect();
+    if let Some(cli) = wsb_cli() {
+        for id in &ids {
+            wsb(&cli, &["stop", "--id", id])?;
+        }
+    }
+    let left = !running_sandboxes().is_empty();
+    Ok((ids.len(), left))
+}
+
 /// The error for a sandbox that is already running, with how to close it.
 fn already_open(ids: &[String]) -> Error {
     let how = match ids.iter().find(|i| *i != "window") {

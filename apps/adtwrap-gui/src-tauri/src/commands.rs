@@ -1951,6 +1951,13 @@ pub fn session_connect(state: tauri::State<'_, State>) -> R<()> {
     adtwrap_app::session_connect(&state.settings()).map_err(e)
 }
 
+/// Closes every open Windows Sandbox: how many, and whether a window is still open.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn stop_sandboxes(state: tauri::State<'_, State>) -> R<(usize, bool)> {
+    let settings = state.settings();
+    blocking(move || adtwrap_app::stop_sandboxes(&settings).map_err(e)).await
+}
+
 /// Closes the session's sandbox.
 #[tauri::command(rename_all = "snake_case")]
 pub async fn session_end(state: tauri::State<'_, State>) -> R<()> {
