@@ -635,6 +635,14 @@ pub fn test(
     // The run may have taken an hour: the package may be a colleague's by now.
     lock.still_held()?;
     t.record(&runs)?;
+    // Last, where it is seen: the sandbox's state was logged before the results.
+    if matches!(opts.place, Place::Sandbox) {
+        log(if opts.keep_open {
+            "adtwrap: done; Windows Sandbox stays open (Close the open sandbox… or its window closes it)"
+        } else {
+            "adtwrap: done; Windows Sandbox is closed"
+        });
+    }
     Ok(runs)
 }
 
