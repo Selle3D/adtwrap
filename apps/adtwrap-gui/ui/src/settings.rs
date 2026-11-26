@@ -1299,6 +1299,7 @@ fn publishing_tab(co: Co) -> impl IntoView {
                         <option value="none">"Not signed"</option>
                         <option value="thumbprint">"Certificate thumbprint"</option>
                         <option value="pfx">"PFX file"</option>
+                        <option value="sign-server">"Keyfactor SignServer"</option>
                         // Not offered; shown only for a company.toml that already names it.
                         <option value="trusted-signing" disabled=true hidden=move || method() != "trusted-signing">"Azure Trusted Signing (not supported yet)"</option>
                     </select>
@@ -1306,6 +1307,7 @@ fn publishing_tab(co: Co) -> impl IntoView {
                     <span class="inherit">{move || match method().as_str() {
                         "thumbprint" => "A code signing certificate in CurrentUser\\My or LocalMachine\\My on the computer that builds.",
                         "pfx" => "A PFX file the builder can read; its password is kept below, in Credential Manager.",
+                        "sign-server" => "Each script is sent to the company's SignServer, which signs and timestamps it. Every build asks for your user name and password; they are not saved.",
                         "trusted-signing" => "Azure Trusted Signing is not supported yet: a build stops until another method is chosen.",
                         _ => "The scripts are not signed.",
                     }}</span>
@@ -1315,6 +1317,10 @@ fn publishing_tab(co: Co) -> impl IntoView {
                 </Show>
                 <Show when=move || method() == "pfx">
                     {company_text(co, "signing.pfx_path", "PFX file", true, "")}
+                </Show>
+                <Show when=move || method() == "sign-server">
+                    {company_text(co, "signing.signserver_url", "SignServer address", true, "")}
+                    {company_text(co, "signing.signserver_worker", "Worker", true, "")}
                 </Show>
                 <Show when=move || matches!(method().as_str(), "thumbprint" | "pfx")>
                     {company_text(co, "signing.timestamp_server", "Timestamp server", true, "")}

@@ -27,7 +27,48 @@ pub fn Modals() -> impl IntoView {
             ok,
             undoable,
         } => confirm(title, text, ok, undoable).into_any(),
+        Modal::SignIn { url, test } => sign_in(url, test).into_any(),
     }
+}
+
+/// The SignServer user name and password for one build. Nothing is kept after it.
+fn sign_in(url: String, test: bool) -> impl IntoView {
+    let c = ctx();
+    let user = RwSignal::new(String::new());
+    let password = RwSignal::new(String::new());
+    let go = move || {
+        let u = user.get_untracked();
+        if u.trim().is_empty() {
+            return;
+        }
+        c.sign_in.set_value(Some((u, password.get_untracked())));
+        password.set(String::new());
+        close();
+        if test {
+            c.build_and_test();
+        } else {
+            c.build();
+        }
+    };
+    let body = view! {
+        <p style="margin:0">"The scripts are signed by SignServer at "<code>{url}</code>". The password is used for this build only and is not saved."</p>
+        <form class="grid gap-above" on:submit=move |ev| { ev.prevent_default(); go(); }>
+            <div class="field wide"><label for="signin-user">"User name"</label>
+                <input id="signin-user" type="text" autocomplete="username" data-autofocus=""
+                    prop:value=user on:input=move |ev| user.set(event_target_value(&ev)) /></div>
+            <div class="field wide"><label for="signin-password">"Password"</label>
+                <input id="signin-password" type="password" autocomplete="current-password"
+                    prop:value=password on:input=move |ev| password.set(event_target_value(&ev)) /></div>
+            <button type="submit" hidden=true></button>
+        </form>
+    };
+    let footer = view! {
+        <span class="hint"></span>
+        <button class="btn" type="button" on:click=|_| close()>"Cancel"</button>
+        <button class="btn primary" type="button" prop:disabled=move || user.get().trim().is_empty()
+            on:click=move |_| go()>{if test { "Sign, build and test" } else { "Sign and build" }}</button>
+    };
+    dialog("Sign in to SignServer".to_string(), false, body, footer)
 }
 
 /// A question before a change of many things at once, or one that cannot be taken back.

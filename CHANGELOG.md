@@ -7,6 +7,10 @@ All notable changes to adtwrap are listed here. The format follows
 
 ### Added
 
+- Code signing with Keyfactor SignServer: the company sets the server address and the
+  worker; each build asks the packager for their user name and password, which are not
+  saved, and posts every script to the server as `curl -F workerName=... -F file=@...
+  --user ...` does, over https only and without following redirects.
 - Test: "Close the open sandbox…" closes a Windows Sandbox that is still open, such as
   one kept open after a test, after asking; Windows runs one at a time.
 - Detection: "+ Uninstall entry" adds a registry rule on the app's entry under

@@ -669,6 +669,11 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 }),
                 change_note: note,
                 sign: None,
+                sign_in: if adtwrap_app::sign::needs_login(&company) {
+                    Some(ask_sign_in(&company)?)
+                } else {
+                    None
+                },
             };
             let mut log = |line: &str| println!("  {line}");
             match adtwrap_app::build(&settings, &company, &project, &opts, &env, &mut log) {
@@ -878,6 +883,43 @@ fn run(cli: Cli) -> Result<ExitCode> {
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// Asks for the SignServer user name and password in the terminal. The password is read by
+/// PowerShell's `Read-Host -AsSecureString`, so it is not echoed; nothing is stored.
+fn ask_sign_in(company: &Company) -> Result<adtwrap_app::sign::Login> {
+    use std::io::Write as _;
+    let url = company
+        .config
+        .signing
+        .signserver_url
+        .as_deref()
+        .unwrap_or("SignServer");
+    eprint!("SignServer sign-in for {url}\n  user name: ");
+    std::io::stderr().flush().ok();
+    let mut user = String::new();
+    std::io::stdin().read_line(&mut user)?;
+    let user = user.trim().to_string();
+    if user.is_empty() {
+        bail!("signing: no user name was given");
+    }
+    let script = "$p = Read-Host '  password' -AsSecureString; \
+        $b = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($p); \
+        try { [Console]::Out.Write([Runtime.InteropServices.Marshal]::PtrToStringBSTR($b)) } \
+        finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($b) }";
+    let out = adtwrap_process::powershell_command()
+        .args(["-NoProfile", "-Command", script])
+        .stdin(std::process::Stdio::inherit())
+        .stderr(std::process::Stdio::inherit())
+        .output()
+        .context("signing: asking for the password")?;
+    if !out.status.success() {
+        bail!("signing: the password was not read");
+    }
+    Ok(adtwrap_app::sign::Login {
+        user,
+        password: String::from_utf8_lossy(&out.stdout).into_owned(),
+    })
 }
 
 fn company_cmd(cmd: CompanyCmd, settings: &mut Settings, dir: &Path) -> Result<()> {

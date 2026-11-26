@@ -23,7 +23,8 @@ what changed.
 - A native `.intunewin` file for Intune and publishing it through Microsoft Graph,
   `Publish-SCCM.ps1` for Configuration Manager, and a zip with a detection script for Omnissa
   Workspace ONE UEM.
-- Signing of generated scripts with the company certificate.
+- Signing of generated scripts with the company certificate, from the certificate store, a
+  PFX file or Keyfactor SignServer (user name and password asked at each build).
 - adtwrap itself ships as an MSI and a portable zip.
 
 **What comes later**

@@ -93,6 +93,7 @@ fn main() {
             commands::save_project,
             commands::preview,
             commands::build,
+            commands::sign_in_needed,
             commands::pick_file,
             commands::pick_folder,
             commands::inspect,

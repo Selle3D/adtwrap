@@ -227,6 +227,11 @@ pub enum Modal {
         ok: String,
         undoable: bool,
     },
+    /// The SignServer user name and password, asked before a build; `test`: build and test.
+    SignIn {
+        url: String,
+        test: bool,
+    },
 }
 
 /// What the last publish of the package open did, shown under the card it was started
@@ -411,6 +416,8 @@ pub struct Ctx {
     pub undo_depth: RwSignal<(usize, usize)>,
     history: StoredValue<History>,
     confirm_action: StoredValue<Option<Action>>,
+    /// The SignServer sign-in for the next build only; taken when the build starts.
+    pub sign_in: StoredValue<Option<(String, String)>>,
     /// A file dropped on the step that takes it (a `.reg` on Actions or Per user).
     pub dropped: RwSignal<Option<String>>,
     /// Whether General shows its rarely changed fields; remembered in local storage.
@@ -540,6 +547,7 @@ impl Ctx {
             undo_depth: RwSignal::new((0, 0)),
             history: StoredValue::new(History::default()),
             confirm_action: StoredValue::new(None),
+            sign_in: StoredValue::new(None),
             dropped: RwSignal::new(None),
             general_more: RwSignal::new(stored_flag(GENERAL_MORE)),
             catalog: RwSignal::new(None),
@@ -1990,6 +1998,9 @@ impl Ctx {
         // The step first, so a package that cannot be built still shows why.
         self.step.set(Step::Build);
         spawn_local(async move {
+            if self.ask_sign_in(false).await {
+                return;
+            }
             self.build_now().await;
         });
     }
@@ -2004,6 +2015,10 @@ impl Ctx {
         let dir = self.project_dir();
         self.test_after_build.set(true);
         spawn_local(async move {
+            if self.ask_sign_in(true).await {
+                self.test_after_build.set(false);
+                return;
+            }
             let built = self.build_now().await;
             // Cancelled while it was building: the build is kept, the test is not started.
             let test = self.test_after_build.get_untracked();
@@ -2016,6 +2031,24 @@ impl Ctx {
                 self.step.set(Step::Build);
             }
         });
+    }
+
+    /// Opens the SignServer sign-in dialog when the company signs with SignServer and no
+    /// sign-in is waiting; whether it did. Its OK starts the build (and test) again.
+    async fn ask_sign_in(self, test: bool) -> bool {
+        let Some(dir) = self.project_dir() else {
+            return false;
+        };
+        if self.sign_in.with_value(Option::is_some) {
+            return false;
+        }
+        match api::call::<Option<String>>("sign_in_needed", json!({ "project_dir": dir })).await {
+            Ok(Some(url)) => {
+                self.modal.set(Modal::SignIn { url, test });
+                true
+            }
+            _ => false,
+        }
     }
 
     /// Saves what is waiting, then builds; whether it built. It never changes the step.
@@ -2050,9 +2083,16 @@ impl Ctx {
         let snapshot = self.project.get_untracked();
         let note = self.build_note.get_untracked();
         let name = self.package_name();
-        let r =
-            api::call::<BuildReport>("build", json!({ "project_dir": dir.clone(), "note": note }))
-                .await;
+        let sign_in = self
+            .sign_in
+            .try_update_value(Option::take)
+            .flatten()
+            .map(|(user, password)| json!({ "user": user, "password": password }));
+        let r = api::call::<BuildReport>(
+            "build",
+            json!({ "project_dir": dir.clone(), "note": note, "sign_in": sign_in }),
+        )
+        .await;
         let took = self.build_timer.stop();
         match &r {
             Ok(b) if b.warnings.is_empty() => {

@@ -715,7 +715,8 @@ CHAPTERS = [
                     ("Review", "<b>Require an approval before publishing</b>: publishing to Intune and Configuration Manager waits "
                                "until someone other than the packager who built the package approves the build in the Publish step."),
                     ("Code signing", "Signs the generated scripts: <b>Not signed</b>, <b>Certificate thumbprint</b>, <b>PFX file</b> "
-                                     "(its password is asked for, never stored) or Azure Trusted Signing (not yet), with a timestamp server."),
+                                     "(its password is asked for, never stored), <b>Keyfactor SignServer</b> (server address and worker; "
+                                     "every build asks for your user name and password, never stored) or Azure Trusted Signing (not yet), with a timestamp server."),
                 ],
             },
         ],

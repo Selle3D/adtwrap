@@ -44,6 +44,8 @@ pub struct BuildOptions {
     pub change_note: Option<String>,
     /// Sign the generated scripts; `None` follows the company's code signing setting.
     pub sign: Option<bool>,
+    /// The SignServer sign-in for this build, when the company signs with SignServer.
+    pub sign_in: Option<crate::sign::Login>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -298,7 +300,7 @@ pub fn build(
                 files.push(script);
             }
         }
-        crate::sign::sign(company, &files, log)?;
+        crate::sign::sign(company, &files, opts.sign_in.as_ref(), log)?;
     }
     let warnings: Vec<String> = diags.iter().map(ToString::to_string).collect();
     // The installers were hashed already; their copies in Files are not read again.

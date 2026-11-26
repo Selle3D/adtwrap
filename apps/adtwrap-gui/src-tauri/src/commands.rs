@@ -1312,6 +1312,31 @@ pub fn quit(window: tauri::Window) -> R<()> {
     window.destroy().map_err(|e| e.to_string())
 }
 
+/// The SignServer sign-in typed into the Build dialog; it lives for one build.
+#[derive(serde::Deserialize)]
+pub struct SignInDto {
+    user: String,
+    password: String,
+}
+
+/// The SignServer address when the package's company signs with SignServer, so the window
+/// asks for the user name and password before it builds.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn sign_in_needed(
+    state: tauri::State<'_, State>,
+    project_dir: String,
+) -> R<Option<String>> {
+    let (company, _) = state.guard(&project_dir)?;
+    Ok(adtwrap_app::sign::needs_login(&company).then(|| {
+        company
+            .config
+            .signing
+            .signserver_url
+            .clone()
+            .unwrap_or_default()
+    }))
+}
+
 fn writable(state: &State, project_dir: &str) -> R<(Company, PathBuf)> {
     let (c, dir) = state.guard(project_dir)?;
     if !state.holds(&dir) {
@@ -1358,12 +1383,17 @@ pub async fn build(
     state: tauri::State<'_, State>,
     project_dir: String,
     note: Option<String>,
+    sign_in: Option<SignInDto>,
 ) -> R<BuildReport> {
     let (company, dir) = writable(&state, &project_dir)?;
     let settings = state.settings();
     let mut log = |line: &str| emit_line(&app, "build-log", &project_dir, line);
     let opts = BuildOptions {
         change_note: note.filter(|n| !n.trim().is_empty()),
+        sign_in: sign_in.map(|s| adtwrap_app::sign::Login {
+            user: s.user,
+            password: s.password,
+        }),
         ..Default::default()
     };
     adtwrap_app::build(&settings, &company, &dir, &opts, &Env::current(), &mut log).map_err(|err| {

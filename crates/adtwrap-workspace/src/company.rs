@@ -127,6 +127,8 @@ pub enum SigningMethod {
     Thumbprint,
     Pfx,
     TrustedSigning,
+    /// Keyfactor SignServer: each file is sent to the company's server, which signs it.
+    SignServer,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -141,6 +143,13 @@ pub struct Signing {
     pub timestamp_server: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub trusted_signing_account: Option<String>,
+    /// The SignServer address files are posted to, such as
+    /// `https://signserver.example.com/signserver/process`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub signserver_url: Option<String>,
+    /// The SignServer worker that signs PowerShell files.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub signserver_worker: Option<String>,
 }
 
 #[derive(Debug, Clone)]
