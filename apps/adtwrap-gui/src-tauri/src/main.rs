@@ -156,6 +156,8 @@ fn main() {
         .on_window_event(|window, event| match event {
             tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) => {
                 let paths: Vec<String> = paths.iter().map(|p| p.display().to_string()).collect();
+                // The packager chose these: the commands that read a file may read them.
+                window.state::<commands::State>().hand(paths.clone());
                 let _ = window.emit("file-dropped", paths);
             }
             // The front end saves pending edits and NOTES.md, then calls `quit`. Should it

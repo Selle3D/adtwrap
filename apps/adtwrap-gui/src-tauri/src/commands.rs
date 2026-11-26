@@ -41,7 +41,13 @@ pub struct State {
     app: OnceLock<AppHandle>,
     /// The package the window has open and the step each was left on (`recent.toml`).
     recent: Mutex<Recent>,
+    /// Files the packager chose outside the company folders, newest last: from the file
+    /// picker or dropped on the window. See [`State::chosen`].
+    handed: Mutex<Vec<String>>,
 }
+
+/// How many chosen files [`State::chosen`] remembers.
+const HANDED_MAX: usize = 64;
 
 impl State {
     pub fn load() -> Self {
@@ -59,7 +65,45 @@ impl State {
             load_error,
             open: Mutex::new(None),
             app: OnceLock::new(),
+            handed: Mutex::new(Vec::new()),
         }
+    }
+
+    /// Remembers files the packager chose (the file picker, a drop on the window), so
+    /// [`State::chosen`] lets them through.
+    pub fn hand(&self, paths: impl IntoIterator<Item = String>) {
+        let mut handed = self.handed.lock().expect("handed lock");
+        for p in paths {
+            handed.retain(|h| *h != p);
+            handed.push(p);
+        }
+        let over = handed.len().saturating_sub(HANDED_MAX);
+        handed.drain(..over);
+    }
+
+    /// A file outside the project to read: one the packager chose (exactly as the picker
+    /// or the drop gave it), or one inside a registered company folder. Anything else is
+    /// refused before it is touched, so a path the page made up, such as `\\host\share\x`,
+    /// never reaches out to another computer.
+    fn chosen(&self, path: &str) -> R<PathBuf> {
+        if self
+            .handed
+            .lock()
+            .expect("handed lock")
+            .iter()
+            .any(|h| h == path)
+        {
+            return Ok(PathBuf::from(path));
+        }
+        if lexically_inside(
+            path,
+            self.settings().companies.iter().map(|c| c.root.as_path()),
+        ) {
+            return Ok(self.guard(path)?.1);
+        }
+        Err(format!(
+            "{path}: adtwrap reads only a file you picked or dropped on the window, or one in a company folder"
+        ))
     }
 
     fn settings(&self) -> Settings {
@@ -1210,6 +1254,30 @@ pub(crate) fn display(p: &Path) -> String {
         .unwrap_or(s)
 }
 
+/// Whether `path` names something under one of `roots`, judged from the text alone (no
+/// file is touched): an absolute path, no `.` or `..` part, and one of the roots in front,
+/// whole parts and either case.
+fn lexically_inside<'a>(path: &str, roots: impl IntoIterator<Item = &'a Path>) -> bool {
+    use std::path::Component;
+    let p = Path::new(path);
+    if !p.is_absolute()
+        || p.components()
+            .any(|c| matches!(c, Component::CurDir | Component::ParentDir))
+    {
+        return false;
+    }
+    let parts = |p: &Path| -> Vec<String> {
+        p.components()
+            .map(|c| c.as_os_str().to_string_lossy().to_lowercase())
+            .collect()
+    };
+    let have = parts(p);
+    roots.into_iter().any(|root| {
+        let want = parts(root);
+        !want.is_empty() && have.len() > want.len() && have[..want.len()] == want[..]
+    })
+}
+
 // ---------------------------------------------------------------- the open project
 
 #[derive(Serialize)]
@@ -1420,7 +1488,11 @@ fn file_dialog(app: &AppHandle) -> tauri_plugin_dialog::FileDialogBuilder<tauri:
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn pick_file(app: AppHandle, kind: String) -> R<Option<String>> {
+pub async fn pick_file(
+    app: AppHandle,
+    state: tauri::State<'_, State>,
+    kind: String,
+) -> R<Option<String>> {
     let d = file_dialog(&app);
     let d = match kind.as_str() {
         "installer" => d.add_filter(
@@ -1433,7 +1505,11 @@ pub async fn pick_file(app: AppHandle, kind: String) -> R<Option<String>> {
         _ => d,
     };
     match d.blocking_pick_file() {
-        Some(f) => Ok(Some(f.into_path().map_err(e)?.display().to_string())),
+        Some(f) => {
+            let p = f.into_path().map_err(e)?.display().to_string();
+            state.hand([p.clone()]);
+            Ok(Some(p))
+        }
         None => Ok(None),
     }
 }
@@ -1461,8 +1537,8 @@ pub struct InspectView {
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn inspect(path: String) -> R<InspectView> {
-    let p = PathBuf::from(&path);
+pub async fn inspect(state: tauri::State<'_, State>, path: String) -> R<InspectView> {
+    let p = state.chosen(&path)?;
     let info = adtwrap_inspect::inspect(&p).map_err(e)?;
     let s = adtwrap_inspect::suggest(&info);
     let app = &s.project.app;
@@ -1498,10 +1574,14 @@ pub async fn new_package(state: tauri::State<'_, State>, req: NewReq) -> R<NewPa
     let company = state.active()?;
     let personal = state.settings().package_defaults;
     let some = |s: String| Some(s).filter(|s| !s.trim().is_empty());
+    let installer = match req.installer.as_deref().filter(|s| !s.is_empty()) {
+        Some(p) => Some(state.chosen(p)?),
+        None => None,
+    };
     adtwrap_app::new_package(
         &company,
         &NewRequest {
-            installer: req.installer.map(PathBuf::from),
+            installer,
             vendor: some(req.vendor),
             name: some(req.name),
             version: some(req.version),
@@ -1524,13 +1604,13 @@ pub async fn new_version(
     installer: Option<String>,
 ) -> R<(String, Vec<String>)> {
     let (company, dir) = state.guard(&project_dir)?;
-    let (next, notes) = adtwrap_app::new_version(
-        &company,
-        &dir,
-        version.trim(),
-        installer.as_deref().map(Path::new),
-    )
-    .map_err(e)?;
+    let installer = match installer.as_deref().filter(|s| !s.is_empty()) {
+        Some(p) => Some(state.chosen(p)?),
+        None => None,
+    };
+    let (next, notes) =
+        adtwrap_app::new_version(&company, &dir, version.trim(), installer.as_deref())
+            .map_err(e)?;
     Ok((display(&next), notes))
 }
 
@@ -1541,7 +1621,7 @@ pub async fn import_installer(
     installer: String,
 ) -> R<Vec<String>> {
     let (_, dir) = writable(&state, &project_dir)?;
-    adtwrap_app::import_installer(&dir, Path::new(&installer)).map_err(e)
+    adtwrap_app::import_installer(&dir, &state.chosen(&installer)?).map_err(e)
 }
 
 /// Reads one more installer into the package as a variant of its own.
@@ -1552,7 +1632,7 @@ pub async fn import_variant(
     installer: String,
 ) -> R<Vec<String>> {
     let (_, dir) = writable(&state, &project_dir)?;
-    adtwrap_app::import_variant(&dir, Path::new(&installer)).map_err(e)
+    adtwrap_app::import_variant(&dir, &state.chosen(&installer)?).map_err(e)
 }
 
 /// Copies an offline installer into `Files\Prereqs` and adds it as a prerequisite.
@@ -1564,7 +1644,7 @@ pub async fn add_prerequisite(
     variant: Option<String>,
 ) -> R<Vec<String>> {
     let (_, dir) = writable(&state, &project_dir)?;
-    adtwrap_app::prereq::add_prerequisite(&dir, Path::new(&installer), variant.as_deref())
+    adtwrap_app::prereq::add_prerequisite(&dir, &state.chosen(&installer)?, variant.as_deref())
         .map_err(e)
 }
 
@@ -1577,7 +1657,7 @@ pub async fn set_icon(
     source: String,
 ) -> R<String> {
     let (_, dir) = writable(&state, &project_dir)?;
-    let src = PathBuf::from(&source);
+    let src = state.chosen(&source)?;
     let png = match src
         .extension()
         .and_then(|x| x.to_str())
@@ -2611,7 +2691,11 @@ pub struct RegImport {
 /// `current-user` (plain HKCU, for a package running as the user) or `per-user` (values
 /// for Active Setup, returned apart from the script).
 #[tauri::command(rename_all = "snake_case")]
-pub async fn reg_to_powershell(path: String, mode: String) -> R<RegImport> {
+pub async fn reg_to_powershell(
+    state: tauri::State<'_, State>,
+    path: String,
+    mode: String,
+) -> R<RegImport> {
     use adtwrap_gen::reg::UserKeys;
     let user_keys = match mode.as_str() {
         "all-users" => UserKeys::AllUsers,
@@ -2619,7 +2703,7 @@ pub async fn reg_to_powershell(path: String, mode: String) -> R<RegImport> {
         "per-user" => UserKeys::PerUser,
         other => return Err(format!("Unknown .reg import mode `{other}`")),
     };
-    let p = PathBuf::from(&path);
+    let p = state.chosen(&path)?;
     if !p.extension().is_some_and(|x| x.eq_ignore_ascii_case("reg")) {
         return Err("Pick a .reg file".into());
     }
@@ -2718,6 +2802,26 @@ mod tests {
     use super::*;
 
     static RUNS: Runs = Runs::new("A run");
+
+    #[test]
+    fn only_a_path_under_a_company_root_is_inside_it() {
+        let roots = [Path::new(r"\\server\share\Pkg"), Path::new(r"C:\Pkg")];
+        let inside = |p: &str| lexically_inside(p, roots);
+        assert!(inside(
+            r"\\server\share\Pkg\Vendor\App\1.0\Project\Files\a.msi"
+        ));
+        assert!(inside(r"\\SERVER\Share\pkg\x.msi"));
+        assert!(inside(r"C:\Pkg\x.png"));
+        assert!(!inside(r"C:\Pkg"));
+        assert!(!inside(r"C:\Pkg2\x.msi"));
+        assert!(!inside(r"C:\Pkg\..\Windows\win.ini"));
+        // A `.` inside a path is no step anywhere: still the same file under the root.
+        assert!(inside(r"C:\Pkg\.\x.msi"));
+        assert!(!inside(r"\\attacker\share\x.msi"));
+        assert!(!inside(r"\\?\UNC\attacker\share\x.msi"));
+        assert!(!inside(r"Pkg\x.msi"));
+        assert!(!inside(r"C:Pkg\x.msi"));
+    }
 
     #[test]
     fn a_cancel_reaches_the_run_under_way_and_no_other() {
