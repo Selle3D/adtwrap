@@ -425,7 +425,7 @@ fn copy_hashed(from: &Path, to: &Path) -> Result<String> {
 /// `# SIG # Begin signature block` to `# SIG # End signature block` at the very end, when
 /// every line between is `# ` and base64. Anything else (code, `#Requires`, a lone line
 /// break) leaves the script as it is, so it is compared, and refused.
-fn without_signature(script: &str) -> &str {
+pub(crate) fn without_signature(script: &str) -> &str {
     const BEGIN: &str = "# SIG # Begin signature block\r\n";
     const END: &str = "# SIG # End signature block\r\n";
     let Some(i) = script.rfind(BEGIN) else {

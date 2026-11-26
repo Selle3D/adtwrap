@@ -315,6 +315,13 @@ fn signserver(
                 )));
             }
         }
+        // A signing server that answers with another script, signed with the company's
+        // certificate, would put that script in the release: only a signature may be added.
+        if !same_script(&data, &answer) {
+            return Err(Error::Other(format!(
+                "signing: SignServer returned {name} with other content than was sent; nothing was replaced"
+            )));
+        }
         let tmp = file.with_extension("adtwrap-signed");
         std::fs::write(&tmp, &answer)
             .and_then(|()| std::fs::rename(&tmp, file))
@@ -344,6 +351,24 @@ fn signserver(
         }
     }
     Ok(())
+}
+
+/// Whether `signed` is `sent` with only a signature block added (or replaced). A byte
+/// order mark and the line breaks before the block may differ.
+fn same_script(sent: &[u8], signed: &[u8]) -> bool {
+    let body = |b: &[u8]| -> Option<String> {
+        let t = std::str::from_utf8(b).ok()?;
+        let t = t.strip_prefix('\u{feff}').unwrap_or(t);
+        Some(
+            crate::publish::without_signature(t)
+                .trim_end_matches(['\r', '\n'])
+                .to_string(),
+        )
+    };
+    let (Some(a), Some(b)) = (body(sent), body(signed)) else {
+        return false;
+    };
+    a == b
 }
 
 /// A `multipart/form-data` body with the fields `workerName` and `file`.
@@ -403,6 +428,21 @@ fn company_path(company: &Company, p: &str) -> Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_signature_may_be_added() {
+        let sent = "\u{feff}Write-Output 'hi'\r\n";
+        let block =
+            "\r\n# SIG # Begin signature block\r\n# MIIabc+/=\r\n# SIG # End signature block\r\n";
+        let signed = format!("{sent}{block}");
+        assert!(same_script(sent.as_bytes(), signed.as_bytes()));
+        // Signing again replaces the block.
+        assert!(same_script(signed.as_bytes(), signed.as_bytes()));
+        let other = format!("\u{feff}Write-Output 'hi'; calc\r\n{block}");
+        assert!(!same_script(sent.as_bytes(), other.as_bytes()));
+        let hidden = format!("{sent}{block}calc\r\n");
+        assert!(!same_script(sent.as_bytes(), hidden.as_bytes()));
+    }
 
     fn company(method: SigningMethod) -> Company {
         let tmp = std::env::temp_dir();
