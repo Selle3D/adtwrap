@@ -207,6 +207,18 @@ pub(crate) fn checked_copy(
     dir: &Path,
 ) -> Result<Checked> {
     crate::approval::check_publish(company, package)?;
+    checked_release(company, project, package, env, dir)
+}
+
+/// [`checked_copy`] without the approval check, for a test on this machine: the release
+/// is run elevated there, so it too must be exactly what the build made.
+pub(crate) fn checked_release(
+    company: &Company,
+    project: &Project,
+    package: &PackagePath,
+    env: &Env,
+    dir: &Path,
+) -> Result<Checked> {
     let release = package.release();
     let detect_name = crate::build::detect_script_name(project);
     let detection = release.join("Detection").join(&detect_name);
@@ -214,7 +226,7 @@ pub(crate) fn checked_copy(
     if without_signature(&detect) != adtwrap_gen::detect::render(project, &env.generator) {
         return Err(Error::Other(format!(
             "{} is not the detection script adtwrap generates for this package. Build the \
-             package again before publishing.",
+             package again first.",
             detection.display()
         )));
     }
@@ -284,12 +296,13 @@ fn manifest_key(rel: &str) -> String {
 /// against `manifest` from the bytes it copies, so the copy is exactly what was checked.
 /// The files must be those the build listed, no more and no fewer, and no links. With
 /// `signed`, every PowerShell file of the copy must carry a valid Authenticode signature.
-fn copy_checked(source: &Path, manifest: &Path, dest: &Path, signed: bool) -> Result<()> {
-    let again = |what: String| {
-        Error::Other(format!(
-            "{what}. Build the package again before publishing."
-        ))
-    };
+pub(crate) fn copy_checked(
+    source: &Path,
+    manifest: &Path,
+    dest: &Path,
+    signed: bool,
+) -> Result<()> {
+    let again = |what: String| Error::Other(format!("{what}. Build the package again first."));
     let built: BuiltFiles = std::fs::read_to_string(manifest)
         .ok()
         .and_then(|t| serde_json::from_str(&t).ok())

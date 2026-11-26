@@ -522,13 +522,32 @@ pub fn test(
                 config_value(company, &t.pd.project, "Toolkit", "LogPath")
                     .unwrap_or_else(|| r"C:\Windows\Logs\Software".into()),
             );
-            let r = adtwrap_runner::run_local(
-                &t.release,
-                t.detect.as_deref(),
-                &opts.steps,
-                &log_dir,
-                log,
-            )?;
+            // The share may be written by others: what runs elevated here is a private copy
+            // checked against the build's manifest, as a publish does.
+            let dir = crate::publish::private_dir("adtwrap-test-")?;
+            let (release, detect) = if t.detect.is_some() {
+                let c = crate::publish::checked_release(
+                    company,
+                    &t.pd.project,
+                    &t.package,
+                    env,
+                    dir.path(),
+                )?;
+                (c.content, Some(c.detection))
+            } else {
+                let content = dir.path().join("PSADT");
+                crate::publish::copy_checked(
+                    &t.release,
+                    &t.package
+                        .release_detection()
+                        .join(adtwrap_workspace::index::MANIFEST),
+                    &content,
+                    crate::sign::enabled(company),
+                )?;
+                (content, None)
+            };
+            let r =
+                adtwrap_runner::run_local(&release, detect.as_deref(), &opts.steps, &log_dir, log)?;
             (r, "this machine")
         }
         Place::Sandbox => {
