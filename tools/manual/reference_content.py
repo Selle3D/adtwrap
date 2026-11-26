@@ -551,7 +551,10 @@ CHAPTERS = [
                     ("Where", "Windows Sandbox, or this machine (it really installs here)."),
                     ("Steps", "The deployment types in order, e.g. install, then uninstall."),
                     ("Deploy mode", "Silent, or a mode with dialogs to see them."),
-                    ("Keep the sandbox open", "Look around after the run; close it before the next test."),
+                    ("Keep the sandbox open", "Look around after the run; close it before the next test. The last line "
+                                              "of the log says whether the sandbox is closed."),
+                    ("Close the open sandbox…", "Closes a Windows Sandbox that is still open, after asking; Windows runs "
+                                                "one at a time."),
                     ("Check for leftovers", "Records what every step changes; an uninstall that leaves something behind fails."),
                     ("Install the prerequisites first", "<i>In a package with prerequisites.</i> Installs them before the first "
                                                         "step, so an uninstall is judged without them: the package keeps them on "

@@ -2039,7 +2039,9 @@ impl Ctx {
         let Some(dir) = self.project_dir() else {
             return false;
         };
-        if self.sign_in.with_value(Option::is_some) {
+        // A package with errors stops before signing: build it at once, so the errors show
+        // without asking for a password first.
+        if self.sign_in.with_value(Option::is_some) || self.counts().0 > 0 {
             return false;
         }
         match api::call::<Option<String>>("sign_in_needed", json!({ "project_dir": dir })).await {
