@@ -284,8 +284,49 @@ fn read_messages(stdout: std::process::ChildStdout, app: &AppHandle) {
     }
 }
 
+/// Whether the editor may send `message` to PSES. PSES also answers requests such as
+/// `evaluate`, `powerShell/*` and `workspace/executeCommand` that run PowerShell, so a
+/// script in the window would otherwise be one message away from running code. Only what
+/// an editor needs passes: the lifecycle, documents, resolving items, settings, and
+/// replies to the server's own requests (they carry no `method`).
+fn allowed(message: &str) -> bool {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(message) else {
+        return false;
+    };
+    // A batch could hide a request behind an allowed one.
+    let Some(obj) = v.as_object() else {
+        return false;
+    };
+    let Some(method) = obj.get("method") else {
+        return obj.contains_key("id");
+    };
+    let Some(m) = method.as_str() else {
+        return false;
+    };
+    matches!(
+        m,
+        "initialize"
+            | "initialized"
+            | "shutdown"
+            | "exit"
+            | "$/cancelRequest"
+            | "$/setTrace"
+            | "completionItem/resolve"
+            | "codeAction/resolve"
+            | "codeLens/resolve"
+            | "documentLink/resolve"
+            | "inlayHint/resolve"
+            | "workspace/didChangeConfiguration"
+            | "workspace/didChangeWatchedFiles"
+            | "window/workDoneProgress/cancel"
+    ) || m.starts_with("textDocument/")
+}
+
 #[tauri::command(rename_all = "snake_case")]
 pub fn lsp_send(lsp: tauri::State<'_, Lsp>, message: String) -> Result<(), String> {
+    if !allowed(&message) {
+        return Err("The editor may not send that message to the language server".into());
+    }
     let mut guard = lsp.inner.lock().expect("lsp lock");
     let stdin = &mut guard
         .as_mut()
@@ -305,6 +346,28 @@ mod tests {
             .iter()
             .map(|b| format!("{b:02x}"))
             .collect()
+    }
+
+    #[test]
+    fn only_editor_messages_reach_pses() {
+        for ok in [
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#,
+            r#"{"jsonrpc":"2.0","method":"textDocument/didChange","params":{}}"#,
+            r#"{"jsonrpc":"2.0","id":3,"result":[{}]}"#,
+        ] {
+            assert!(allowed(ok), "{ok}");
+        }
+        for bad in [
+            r#"{"jsonrpc":"2.0","id":2,"method":"evaluate","params":{"expression":"calc"}}"#,
+            r#"{"jsonrpc":"2.0","id":2,"method":"powerShell/runspace","params":{}}"#,
+            r#"{"jsonrpc":"2.0","id":2,"method":"workspace/executeCommand","params":{}}"#,
+            r#"[{"jsonrpc":"2.0","id":2,"method":"evaluate"}]"#,
+            r#"{"jsonrpc":"2.0","method":7}"#,
+            r#"{"jsonrpc":"2.0"}"#,
+            "Content-Length: 5\r\n\r\nx",
+        ] {
+            assert!(!allowed(bad), "{bad}");
+        }
     }
 
     #[test]
