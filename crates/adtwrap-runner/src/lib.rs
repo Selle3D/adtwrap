@@ -235,6 +235,22 @@ struct Tail {
     since: SystemTime,
     read: BTreeMap<PathBuf, u64>,
     partial: BTreeMap<PathBuf, String>,
+    /// Lines passed on so far; past [`MAX_LOG_LINES`] the rest is read but not shown.
+    shown: usize,
+}
+
+/// Most log lines one run shows. The package under test writes the logs and may write
+/// gigabytes; the window keeps every line it is shown.
+const MAX_LOG_LINES: usize = 50_000;
+/// Most characters of one log line shown, and most kept of a line that has no end yet.
+const MAX_LOG_LINE: usize = 4096;
+
+/// `line` cut to [`MAX_LOG_LINE`] characters.
+fn shorten(line: &str) -> std::borrow::Cow<'_, str> {
+    match line.char_indices().nth(MAX_LOG_LINE) {
+        Some((at, _)) => format!("{} …", &line[..at]).into(),
+        None => line.into(),
+    }
 }
 
 impl Tail {
@@ -245,6 +261,7 @@ impl Tail {
             since: since - Duration::from_secs(2),
             read: BTreeMap::new(),
             partial: BTreeMap::new(),
+            shown: 0,
         }
     }
 
@@ -287,12 +304,28 @@ impl Tail {
             let mut pending = self.partial.remove(&f).unwrap_or_default();
             pending.push_str(&text);
             let mut lines: Vec<&str> = pending.split('\n').collect();
-            let rest = lines.pop().unwrap_or_default().to_string();
-            for line in lines {
+            let mut rest = lines.pop().unwrap_or_default().to_string();
+            // A line with no end in sight is shown as far as it goes, so it cannot grow
+            // without bound waiting for its line break.
+            if rest.chars().count() > MAX_LOG_LINE {
+                lines.push(&rest);
+            }
+            for line in &lines {
                 let line = line.trim_end_matches('\r');
-                if !line.is_empty() {
-                    log(&clean(line));
+                if line.is_empty() {
+                    continue;
                 }
+                self.shown += 1;
+                if self.shown <= MAX_LOG_LINES {
+                    log(&shorten(&clean(line)));
+                } else if self.shown == MAX_LOG_LINES + 1 {
+                    log(&format!(
+                        "adtwrap: the logs are longer than {MAX_LOG_LINES} lines; the rest is not shown here, it is in the log files"
+                    ));
+                }
+            }
+            if rest.chars().count() > MAX_LOG_LINE {
+                rest.clear();
             }
             self.partial.insert(f, rest);
         }
@@ -1188,6 +1221,28 @@ fn copy_tree(from: &Path, to: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_log_follower_shows_a_bounded_amount() {
+        let tmp = tempfile::tempdir().unwrap();
+        let since = SystemTime::now();
+        let mut text = "line\r\n".repeat(MAX_LOG_LINES + 10);
+        text.push_str(&"y".repeat(MAX_LOG_LINE * 3));
+        std::fs::write(tmp.path().join("big.log"), &text).unwrap();
+        let mut tail = Tail::new(tmp.path(), since);
+        let mut shown = Vec::new();
+        for _ in 0..4 {
+            tail.poll(&mut |l: &str| shown.push(l.to_string()));
+        }
+        assert_eq!(shown.len(), MAX_LOG_LINES + 1);
+        assert!(shown.last().unwrap().contains("not shown here"));
+        assert!(
+            tail.partial
+                .values()
+                .all(|p| p.chars().count() <= MAX_LOG_LINE)
+        );
+        assert!(shorten(&"z".repeat(MAX_LOG_LINE + 5)).chars().count() <= MAX_LOG_LINE + 2);
+    }
 
     #[test]
     fn a_sandbox_file_past_its_cap_is_refused() {
