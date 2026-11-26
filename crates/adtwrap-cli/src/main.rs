@@ -412,6 +412,7 @@ enum OnOff {
 }
 
 fn main() -> ExitCode {
+    adtwrap_process::system32_only();
     match run(Cli::parse()) {
         Ok(code) => code,
         Err(e) => {

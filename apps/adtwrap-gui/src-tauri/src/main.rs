@@ -44,6 +44,7 @@ fn stays_in_app(url: &tauri::Url) -> bool {
 }
 
 fn main() {
+    adtwrap_process::system32_only();
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(
