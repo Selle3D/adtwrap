@@ -292,9 +292,33 @@ fn msi_actions(info: &InstallerInfo, project: &mut Project, prov: &mut Provenanc
     }
 }
 
-/// A PowerShell string in single quotes.
+/// A PowerShell string in single quotes. Like `adtwrap_gen::ps::quote`: the tokenizer also
+/// ends a string at the typographic single quotes, so those are doubled too.
 fn ps_text(s: &str) -> String {
-    format!("'{}'", s.replace('\'', "''"))
+    const SINGLE_QUOTES: [char; 5] = ['\'', '\u{2018}', '\u{2019}', '\u{201A}', '\u{201B}'];
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('\'');
+    for c in s.chars() {
+        if SINGLE_QUOTES.contains(&c) {
+            out.push(c);
+        }
+        out.push(c);
+    }
+    out.push('\'');
+    out
+}
+
+/// Text for a `#` comment: on one line.
+fn ps_comment(s: &str) -> String {
+    s.chars()
+        .map(|c| {
+            if c.is_control() || matches!(c, '\u{85}' | '\u{2028}' | '\u{2029}') {
+                ' '
+            } else {
+                c
+            }
+        })
+        .collect()
 }
 
 /// An MSIX is provisioned: installed for every user of the device, those who sign in later
@@ -328,7 +352,7 @@ fn msix_actions(info: &InstallerInfo, project: &mut Project, prov: &mut Provenan
     project.detection.push(DetectionRule::Script {
         script: format!(
             "# The package provisioned at this version or later; {family}.\n$p = Get-AppxProvisionedPackage -Online | Where-Object {{ $_.DisplayName -eq {name} -and [System.Version]$_.Version -ge [System.Version]{version} }}\nif ($p) {{ 'Installed' }}",
-            family = id.family_name
+            family = ps_comment(&id.family_name)
         ),
     });
     prov.insert("detection[0]".into(), "MSIX manifest Identity".into());
@@ -659,5 +683,16 @@ mod tests {
             install_args(true, ""),
             list(&["ALLUSERS=1", "DISABLEADVTSHORTCUTS=1"])
         );
+    }
+
+    #[test]
+    fn typographic_quotes_stay_inside_the_string() {
+        assert_eq!(ps_text("x\u{2019};calc"), "'x\u{2019}\u{2019};calc'");
+        assert_eq!(ps_text("it's"), "'it''s'");
+    }
+
+    #[test]
+    fn a_comment_stays_on_one_line() {
+        assert_eq!(ps_comment("a\nb\r\u{2028}c"), "a b  c");
     }
 }
