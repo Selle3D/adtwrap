@@ -11,6 +11,27 @@ use std::path::Path;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
+/// Most a manifest or summary stream may hold once unpacked.
+pub(crate) const MAX_TEXT: u64 = 10 << 20;
+/// Most an icon or logo may hold.
+pub(crate) const MAX_ICON: u64 = 16 << 20;
+/// Most an embedded cabinet or a file inside one may hold.
+pub(crate) const MAX_BLOB: u64 = 256 << 20;
+
+/// Reads at most `max` bytes. More than that is an error, so a compressed stream that
+/// unpacks to gigabytes cannot fill memory.
+pub(crate) fn read_limited(r: impl Read, max: u64) -> std::io::Result<Vec<u8>> {
+    let mut out = Vec::new();
+    r.take(max + 1).read_to_end(&mut out)?;
+    if out.len() as u64 > max {
+        return Err(std::io::Error::other(format!(
+            "the stream is larger than {} MB",
+            max >> 20
+        )));
+    }
+    Ok(out)
+}
+
 mod exe;
 mod framework;
 mod icon;

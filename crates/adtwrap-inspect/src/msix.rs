@@ -160,10 +160,20 @@ pub fn family_name(name: &str, publisher: &str) -> String {
 }
 
 fn read_entry<R: Read + Seek>(zip: &mut zip::ZipArchive<R>, name: &str) -> Option<Vec<u8>> {
-    let mut f = zip.by_name(name).ok()?;
-    let mut out = Vec::new();
-    f.read_to_end(&mut out).ok()?;
-    Some(out)
+    let f = zip.by_name(name).ok()?;
+    let lower = name.to_ascii_lowercase();
+    let max = if lower.ends_with(".xml") {
+        crate::MAX_TEXT
+    } else if lower.ends_with(".appx") || lower.ends_with(".msix") {
+        crate::MAX_BLOB
+    } else {
+        crate::MAX_ICON
+    };
+    // The size in the header is the packer's claim; the read is capped either way.
+    if f.size() > max {
+        return None;
+    }
+    crate::read_limited(f, max).ok()
 }
 
 fn text(bytes: Vec<u8>) -> String {
@@ -406,6 +416,12 @@ mod tests {
         assert_eq!(info.product_name.as_deref(), Some("Contoso Notes & More"));
         assert_eq!(info.arch.as_deref(), Some("x64"));
         assert_eq!(info.msix.unwrap().architectures, ["x86", "x64"]);
+    }
+
+    #[test]
+    fn a_stream_past_its_limit_is_refused() {
+        assert_eq!(crate::read_limited(&[7u8; 10][..], 10).unwrap().len(), 10);
+        assert!(crate::read_limited(&[7u8; 11][..], 10).is_err());
     }
 
     #[test]
