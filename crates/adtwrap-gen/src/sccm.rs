@@ -207,7 +207,9 @@ $content = Join-Path $ContentShare ({vendor} + '\' + {app} + '\' + $ApplicationN
 if (-not $env:SMS_ADMIN_UI_PATH) {{ throw 'The Configuration Manager console is not installed on this machine.' }}
 Import-Module (Join-Path (Split-Path -Parent $env:SMS_ADMIN_UI_PATH) 'ConfigurationManager.psd1')
 if (-not (Get-PSDrive -Name $SiteCode -PSProvider CMSite -ErrorAction SilentlyContinue)) {{
-    New-PSDrive -Name $SiteCode -PSProvider CMSite -Root $SiteServer | Out-Null
+    # Only a connection to the site, so it is made under -WhatIf too: without it the check
+    # below has no drive to look in and a dry run can never get past it.
+    New-PSDrive -Name $SiteCode -PSProvider CMSite -Root $SiteServer -WhatIf:$false -Confirm:$false | Out-Null
 }}
 # Before anything is copied: mirroring over the content of an application already in
 # production would change what its distribution points send next.
@@ -247,7 +249,11 @@ try {{
             Start-CMContentDistribution -ApplicationName $ApplicationName -DistributionPointGroupName $group
         }}
     }}
-    Write-Output "Created $ApplicationName in site $SiteCode."{return_codes}
+    if ($WhatIfPreference) {{
+        Write-Output "Dry run: nothing was created in site $SiteCode."
+    }} else {{
+        Write-Output "Created $ApplicationName in site $SiteCode."
+    }}{return_codes}
 }}
 finally {{
     Pop-Location
@@ -334,6 +340,9 @@ mod tests {
         ));
         // An application that exists already is refused before its content is touched.
         assert!(s.find("Get-CMApplication").unwrap() < s.find("robocopy.exe").unwrap());
+        // A -WhatIf run still connects, or the check above fails on a missing drive.
+        assert!(s.contains("-Root $SiteServer -WhatIf:$false -Confirm:$false"));
+        assert!(s.contains("Dry run: nothing was created"));
         assert!(s.starts_with('\u{feff}'));
         if cfg!(windows) {
             let dir = tempfile::tempdir().unwrap();
