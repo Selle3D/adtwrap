@@ -2281,6 +2281,17 @@ pub async fn sccm_folders(state: tauri::State<'_, State>, project_dir: String) -
     blocking(move || adtwrap_app::publish::sccm_folders(&company).map_err(e)).await
 }
 
+/// The applications of the company's site, for supersedence, read as the user adtwrap
+/// runs as.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn sccm_applications(
+    state: tauri::State<'_, State>,
+    project_dir: String,
+) -> R<Vec<adtwrap_app::publish::SiteApplication>> {
+    let (company, _) = state.guard(&project_dir)?;
+    blocking(move || adtwrap_app::publish::sccm_applications(&company).map_err(e)).await
+}
+
 /// The zip and the detection script in `Release\WorkspaceONE`; both or none, since half of
 /// it is nothing to upload.
 fn ws1_files(dir: &Path, project_dir: &Path) -> Option<Ws1Files> {

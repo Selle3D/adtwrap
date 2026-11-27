@@ -106,22 +106,38 @@ pub fn sccm_folder(
     adtwrap_gen::sccm::folder_path(template, &project.app.vendor, &project.app.name)
 }
 
-/// Reads the application folders of the site: `SMS_ObjectContainerNode` with object type
-/// 6000, over DCOM like the console, as the current user. The site server and code reach
-/// the script as environment variables, never as script text.
-const FOLDERS_SCRIPT: &str = r#"
+/// Opens a DCOM session to the site, as the console does, as the current user, and runs
+/// the rest of the script with `$session` and `$namespace` set. The site server and code
+/// reach it as environment variables, never as script text.
+const SITE_SESSION: &str = r#"
 $ErrorActionPreference = 'Stop'
+$namespace = 'root\sms\site_' + $env:ADTWRAP_SITE_CODE
 $session = New-CimSession -ComputerName $env:ADTWRAP_SITE_SERVER -SessionOption (New-CimSessionOption -Protocol Dcom)
 try {
-    $nodes = Get-CimInstance -CimSession $session -Namespace ('root\sms\site_' + $env:ADTWRAP_SITE_CODE) `
-        -ClassName SMS_ObjectContainerNode -Filter 'ObjectType = 6000'
-    ConvertTo-Json -Compress -InputObject @($nodes | ForEach-Object {
-        @{ id = [int64]$_.ContainerNodeID; parent = [int64]$_.ParentContainerNodeID; name = [string]$_.Name }
-    })
+"#;
+const SITE_SESSION_END: &str = r#"
 }
 finally {
     Remove-CimSession $session
 }
+"#;
+
+/// The application folders: `SMS_ObjectContainerNode` with object type 6000.
+const FOLDERS_QUERY: &str = r#"
+    $nodes = Get-CimInstance -CimSession $session -Namespace $namespace `
+        -ClassName SMS_ObjectContainerNode -Filter 'ObjectType = 6000'
+    ConvertTo-Json -Compress -InputObject @($nodes | ForEach-Object {
+        @{ id = [int64]$_.ContainerNodeID; parent = [int64]$_.ParentContainerNodeID; name = [string]$_.Name }
+    })
+"#;
+
+/// The applications, newest revision of each, as the console lists them.
+const APPLICATIONS_QUERY: &str = r#"
+    $apps = Get-CimInstance -CimSession $session -Namespace $namespace `
+        -ClassName SMS_ApplicationLatest -Filter 'IsHidden = 0' -Property LocalizedDisplayName, IsExpired
+    ConvertTo-Json -Compress -InputObject @($apps | ForEach-Object {
+        @{ name = [string]$_.LocalizedDisplayName; retired = [bool]$_.IsExpired }
+    })
 "#;
 
 #[derive(serde::Deserialize)]
@@ -131,9 +147,16 @@ struct FolderNode {
     name: String,
 }
 
-/// The application folders under Software Library › Applications of the company's site,
-/// as `A\B` paths sorted by name, read as the user adtwrap runs as.
-pub fn sccm_folders(company: &Company) -> Result<Vec<String>> {
+/// An application of the site, by the name supersedence and dependencies use.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SiteApplication {
+    pub name: String,
+    /// Retired in the console; it can still be superseded.
+    pub retired: bool,
+}
+
+/// Runs `query` against the company's site and returns what it printed.
+fn site_query(company: &Company, query: &str, what: &str) -> Result<String> {
     let s = &company.config.sccm;
     let server = s.site_server.as_deref().map(str::trim).unwrap_or_default();
     let code = s.site_code.as_deref().map(str::trim).unwrap_or_default();
@@ -152,13 +175,14 @@ pub fn sccm_folders(company: &Company) -> Result<Vec<String>> {
     cmd.env_remove("PSModulePath");
     cmd.env("ADTWRAP_SITE_SERVER", server);
     cmd.env("ADTWRAP_SITE_CODE", code);
+    let script = format!("{SITE_SESSION}{query}{SITE_SESSION_END}");
     cmd.args([
         "-NoProfile",
         "-NonInteractive",
         "-ExecutionPolicy",
         "Bypass",
         "-EncodedCommand",
-        &adtwrap_psadt::encode_command(FOLDERS_SCRIPT),
+        &adtwrap_psadt::encode_command(&script),
     ]);
     let out = cmd
         .output()
@@ -167,14 +191,32 @@ pub fn sccm_folders(company: &Company) -> Result<Vec<String>> {
         let err = String::from_utf8_lossy(&out.stderr);
         let first = err.lines().map(str::trim).find(|l| !l.is_empty());
         return Err(Error::Other(format!(
-            "could not read the folders of site {code} on {server}: {}",
+            "could not read the {what} of site {code} on {server}: {}",
             first.unwrap_or("PowerShell failed")
         )));
     }
-    let text = String::from_utf8_lossy(&out.stdout);
-    let nodes: Vec<FolderNode> = serde_json::from_str(text.trim())
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+/// The application folders under Software Library › Applications of the company's site,
+/// as `A\B` paths sorted by name, read as the user adtwrap runs as.
+pub fn sccm_folders(company: &Company) -> Result<Vec<String>> {
+    let text = site_query(company, FOLDERS_QUERY, "folders")?;
+    let nodes: Vec<FolderNode> = serde_json::from_str(&text)
         .map_err(|e| Error::Other(format!("the folder list could not be read: {e}")))?;
     Ok(folder_paths(&nodes))
+}
+
+/// The applications of the company's site, sorted by name, read as the user adtwrap runs
+/// as.
+pub fn sccm_applications(company: &Company) -> Result<Vec<SiteApplication>> {
+    let text = site_query(company, APPLICATIONS_QUERY, "applications")?;
+    let mut apps: Vec<SiteApplication> = serde_json::from_str(&text)
+        .map_err(|e| Error::Other(format!("the application list could not be read: {e}")))?;
+    apps.retain(|a| !a.name.trim().is_empty());
+    apps.sort_by_key(|a| a.name.to_lowercase());
+    apps.dedup_by(|a, b| a.name == b.name);
+    Ok(apps)
 }
 
 /// `A\B` for every node whose parents reach the root (0); a node in a loop or under a

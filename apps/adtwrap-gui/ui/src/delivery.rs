@@ -339,6 +339,111 @@ pub const CM_RESTART: &[(&str, &str)] = &[
     ),
 ];
 
+/// An application of the Configuration Manager site, as `sccm_applications` lists it.
+#[derive(Clone, PartialEq, serde::Deserialize)]
+struct SiteApp {
+    name: String,
+    retired: bool,
+}
+
+/// The site's applications, read on request and shared by supersedence and dependencies,
+/// so one reading serves both.
+#[derive(Clone, Copy)]
+struct SiteApps {
+    apps: RwSignal<Vec<SiteApp>>,
+    note: RwSignal<Option<Result<String, String>>>,
+    reading: RwSignal<bool>,
+}
+
+fn site_apps() -> SiteApps {
+    thread_local! {
+        static APPS: std::cell::OnceCell<SiteApps> = const { std::cell::OnceCell::new() };
+    }
+    APPS.with(|a| {
+        *a.get_or_init(|| SiteApps {
+            apps: RwSignal::new(Vec::new()),
+            note: RwSignal::new(None),
+            reading: RwSignal::new(false),
+        })
+    })
+}
+
+/// "Read applications": asks the site for its applications.
+fn read_apps_button(c: crate::state::Ctx) -> impl IntoView {
+    let s = site_apps();
+    let read = move |_| {
+        let Some(dir) = c.project_dir() else { return };
+        s.reading.set(true);
+        s.note.set(None);
+        leptos::task::spawn_local(async move {
+            let r: Result<Vec<SiteApp>, String> = crate::api::call(
+                "sccm_applications",
+                serde_json::json!({ "project_dir": dir }),
+            )
+            .await;
+            s.reading.set(false);
+            s.note.set(Some(r.map(|list| {
+                let text = match list.len() {
+                    0 => "The site has no applications yet.".to_string(),
+                    1 => "1 application read from the site.".to_string(),
+                    n => format!("{n} applications read from the site."),
+                };
+                s.apps.set(list);
+                text
+            })));
+        });
+    };
+    view! {
+        <button class="btn small" type="button" title="Reads the applications of the Configuration Manager site, as the console lists them"
+            prop:disabled=move || s.reading.get() on:click=read>
+            {move || if s.reading.get() { "Reading…" } else { "Read applications" }}</button>
+    }
+}
+
+/// What the last reading of the site's applications came to.
+fn site_apps_note() -> impl IntoView {
+    let s = site_apps();
+    move || {
+        s.note.get().map(|r| match r {
+            Ok(t) => view! { <p class="hint">{t}</p> }.into_any(),
+            Err(e) => view! { <p class="field-error" role="alert">{e}</p> }.into_any(),
+        })
+    }
+}
+
+/// A dropdown of every application read from the site, whatever the field beside it
+/// holds; picking one gives its name to `pick`. Nothing until the site was read.
+fn site_app_select(
+    c: crate::state::Ctx,
+    label: String,
+    current: impl Fn() -> String + Copy + Send + Sync + 'static,
+    pick: impl Fn(String) + Clone + Send + Sync + 'static,
+) -> impl IntoView {
+    let s = site_apps();
+    move || {
+        (!s.apps.with(Vec::is_empty)).then(|| {
+            let pick = pick.clone();
+            view! {
+                <select aria-label=label.clone() prop:disabled=move || c.read_only()
+                    prop:value=move || {
+                        let n = current();
+                        if s.apps.with(|l| l.iter().any(|a| a.name == n)) { n } else { String::new() }
+                    }
+                    on:change=move |ev| {
+                        let v = event_target_value(&ev);
+                        if !v.is_empty() { pick(v) }
+                    }>
+                    <option value="" disabled=true>"Pick an application…"</option>
+                    {s.apps.get().into_iter().map(|a| {
+                        let text = if a.retired { format!("{} (retired)", a.name) } else { a.name.clone() };
+                        view! { <option value=a.name.clone()>{text}</option> }
+                    }).collect_view()}
+                </select>
+            }
+        })
+    }
+}
+
 /// Configuration Manager delivery for the open package, on the Publish step: what
 /// Publish-SCCM.ps1 gives the deployment type.
 pub fn configmgr_section() -> impl IntoView {
@@ -361,7 +466,7 @@ pub fn configmgr_section() -> impl IntoView {
     // One superseded application: its name, a switch, Remove.
     let row = move |i: usize| {
         let key = format!("configmgr.supersedes[{i}]");
-        let (k1, k2, k3) = (key.clone(), key.clone(), key.clone());
+        let (k1, k2, k3, k4) = (key.clone(), key.clone(), key.clone(), key.clone());
         let name = move || {
             c.project.with(|p| {
                 p.as_ref()
@@ -388,14 +493,21 @@ pub fn configmgr_section() -> impl IntoView {
                 <div class="grid">
                     <div class="field wide">
                         <label>"Application name in Configuration Manager"</label>
-                        <input type="text" aria-label=format!("Supersedes {} application", i + 1)
-                            prop:value=name prop:readOnly=move || c.read_only()
-                            on:input=move |ev| {
-                                let v = event_target_value(&ev);
-                                c.edit_at(k2.clone(), move |p| {
+                        <div class="row-actions">
+                            <input type="text" aria-label=format!("Supersedes {} application", i + 1)
+                                prop:value=name prop:readOnly=move || c.read_only()
+                                on:input=move |ev| {
+                                    let v = event_target_value(&ev);
+                                    c.edit_at(k2.clone(), move |p| {
+                                        if let Some(s) = p.configmgr.supersedes.get_mut(i) { s.application = v; }
+                                    })
+                                } />
+                            {site_app_select(c, format!("Supersedes {} application from the site", i + 1), name, move |v| {
+                                c.edit_at(k4.clone(), move |p| {
                                     if let Some(s) = p.configmgr.supersedes.get_mut(i) { s.application = v; }
                                 })
-                            } />
+                            })}
+                        </div>
                     </div>
                     <label class="toggle">
                         <input type="checkbox" prop:checked=flag prop:disabled=move || c.read_only()
@@ -435,12 +547,14 @@ pub fn configmgr_section() -> impl IntoView {
             </div>
             <p class="note">"Minimum requirements and dependencies are under Requirements and dependencies."</p>
             <h4 class="delivery-sub">"Supersedence"</h4>
-            <p class="note gap-below">"Every deployment type of the application named is superseded."</p>
+            <p class="note gap-below">"Every deployment type of the application named is superseded. Read applications lists the site's, to pick from."</p>
             <For each=move || 0..sups() key=|i| *i children=row />
             <div class="row-actions">
                 <button class="btn small" type="button" prop:disabled=move || c.read_only()
                     on:click=move |_| c.edit_at("configmgr.supersedes", |p| p.configmgr.supersedes.push(CmSupersedence::default()))>"+ Superseded application"</button>
+                {read_apps_button(c)}
             </div>
+            {site_apps_note()}
         </section>
     }
 }
@@ -575,6 +689,7 @@ pub fn shared_section() -> impl IntoView {
     let row = move |i: usize| {
         let at = format!("dependencies[{i}]");
         let (k1, k2) = (at.clone(), format!("{at}.auto_install"));
+        let k3 = format!("{at}.configmgr_application");
         view! {
             <div class="delivery-item" data-key=at>
                 <div class="item-head">
@@ -589,6 +704,9 @@ pub fn shared_section() -> impl IntoView {
                         |d| d.intune_app_id.clone(), |d, v| d.intune_app_id = v)}
                     {field(i, "Configuration Manager application", "configmgr_application", "Optional", None,
                         |d| d.configmgr_application.clone(), |d, v| d.configmgr_application = v)}
+                    {site_app_select(c, format!("Dependency {} Configuration Manager application from the site", i + 1),
+                        move || dep(i, |d| d.configmgr_application.clone()),
+                        move |v| c.edit_at(k3.clone(), move |p| if let Some(d) = p.dependencies.get_mut(i) { d.configmgr_application = Some(v) }))}
                     <label class="toggle">
                         <input type="checkbox"
                             prop:checked=move || c.project.with(|p| p.as_ref().and_then(|p| p.dependencies.get(i)).is_some_and(|d| d.auto_install))
@@ -637,7 +755,9 @@ pub fn shared_section() -> impl IntoView {
             <div class="row-actions">
                 <button class="btn small" type="button" prop:disabled=move || c.read_only()
                     on:click=move |_| c.edit_at("dependencies", |p| p.dependencies.push(Dependency { package: Some(String::new()), auto_install: true, ..Default::default() }))>"+ Dependency"</button>
+                <span data-feature="sccm">{read_apps_button(c)}</span>
             </div>
+            <div data-feature="sccm">{site_apps_note()}</div>
             <datalist id="shared-packages">
                 {move || suggestions.get().into_iter().map(|s| view! { <option value=s></option> }).collect_view()}
             </datalist>
