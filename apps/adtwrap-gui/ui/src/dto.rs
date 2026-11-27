@@ -703,3 +703,38 @@ pub struct UploadProgress {
     pub done: u64,
     pub total: u64,
 }
+
+/// The content of an application on its distribution points (`sccm_status`).
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default)]
+pub struct ContentStatus {
+    pub targeted: i64,
+    pub success: i64,
+    pub in_progress: i64,
+    pub errors: i64,
+    pub unknown: i64,
+}
+
+/// A deployment of an application, as the site last summarized it (`sccm_status`).
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default)]
+pub struct DeploymentStatus {
+    pub collection: String,
+    pub required: bool,
+    pub summarized: bool,
+    pub targeted: i64,
+    pub success: i64,
+    pub in_progress: i64,
+    pub errors: i64,
+    pub unknown: i64,
+    pub other: i64,
+}
+
+/// How the package's application stands in the site (`sccm_status`).
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default)]
+pub struct SccmStatus {
+    pub found: bool,
+    pub content: Option<ContentStatus>,
+    pub deployments: Vec<DeploymentStatus>,
+}

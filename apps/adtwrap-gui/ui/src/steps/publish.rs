@@ -883,6 +883,95 @@ fn show_in_explorer(c: Ctx, path: String) -> impl Fn(web_sys::MouseEvent) + Clon
     }
 }
 
+/// The Status section of the Configuration Manager tab: the application's content and
+/// deployments as the site has them, read on request and after a publish.
+fn sccm_status(refresh: RwSignal<u64>) -> impl IntoView {
+    use crate::dto::SccmStatus;
+    let c = ctx();
+    let status = RwSignal::new(None::<Result<SccmStatus, String>>);
+    let reading = RwSignal::new(false);
+    let read = move || {
+        let Some(dir) = c.project_dir() else { return };
+        reading.set(true);
+        spawn_local(async move {
+            let r =
+                api::call::<SccmStatus>("sccm_status", json!({ "project_dir": dir.clone() })).await;
+            reading.try_set(false);
+            if c.project_dir().as_deref() == Some(dir.as_str()) {
+                status.try_set(Some(r));
+            }
+        });
+    };
+    // A publish that made the application bumps `refresh`; the first run reads nothing.
+    Effect::new(move |seen: Option<u64>| {
+        let n = refresh.get();
+        if seen.is_some_and(|s| s != n) {
+            read();
+        }
+        n
+    });
+    let count = |n: i64, of: i64| {
+        if of > 0 {
+            format!("{n} of {of}")
+        } else {
+            n.to_string()
+        }
+    };
+    let body = move || {
+        status.get().map(|r| match r {
+            Err(e) => view! { <p class="field-error" role="alert">{e}</p> }.into_any(),
+            Ok(s) if !s.found => view! { <p class="note">"Not in the site: no application of the package's name."</p> }.into_any(),
+            Ok(s) => {
+                let content = match s.content {
+                    None => view! { <tr><td>"Content"</td><td colspan="4">"Not distributed to any distribution point yet."</td></tr> }.into_any(),
+                    Some(x) => view! {
+                        <tr>
+                            <td>"Content"</td>
+                            <td class:ok={x.targeted > 0 && x.success == x.targeted}>{count(x.success, x.targeted)}" distribution points"</td>
+                            <td>{x.in_progress}</td>
+                            <td class:err-text={x.errors > 0}>{x.errors}</td>
+                            <td>{x.unknown}</td>
+                        </tr>
+                    }.into_any(),
+                };
+                let deployments = s.deployments.into_iter().map(|d| {
+                    let what = format!("{} to {}", if d.required { "Required" } else { "Available" }, d.collection);
+                    if d.summarized {
+                        view! {
+                            <tr>
+                                <td>{what}</td>
+                                <td class:ok={d.targeted > 0 && d.success == d.targeted}>{format!("{} installed", count(d.success, d.targeted))}</td>
+                                <td>{d.in_progress}</td>
+                                <td class:err-text={d.errors > 0}>{d.errors}</td>
+                                <td>{d.unknown + d.other}</td>
+                            </tr>
+                        }.into_any()
+                    } else {
+                        view! { <tr><td>{what}</td><td colspan="4">"Not summarized by the site yet: the counts come once clients report."</td></tr> }.into_any()
+                    }
+                }).collect_view();
+                view! {
+                    <div class="tablewrap"><table class="list">
+                        <thead><tr><th>""</th><th>"Done"</th><th>"In progress"</th><th>"Errors"</th><th>"Unknown"</th></tr></thead>
+                        <tbody>{content}{deployments}</tbody>
+                    </table></div>
+                }.into_any()
+            }
+        })
+    };
+    view! {
+        <section class="group">
+            <h3>"Status"</h3>
+            <p class="note gap-below">"The application as the site has it: the content on the distribution points and each deployment, as the console counts them."</p>
+            {body}
+            <div class="row-actions">
+                <button class="btn small" type="button" prop:disabled=move || reading.get() on:click=move |_| read()>
+                    {move || if reading.get() { "Reading…" } else { "Refresh status" }}</button>
+            </div>
+        </section>
+    }
+}
+
 /// What the tab of the deployment tool `tool` is called.
 pub fn tool_title(tool: &str) -> &'static str {
     match tool {
@@ -1034,6 +1123,8 @@ fn sccm_tab() -> impl IntoView {
         })
     };
     let deploy = RwSignal::new(true);
+    // Bumped when a publish made the application, so Status reads it.
+    let published = RwSignal::new(0u64);
     let sccm = move |what_if: bool| {
         let Some(dir) = c.project_dir() else { return };
         running.set(true);
@@ -1072,6 +1163,7 @@ fn sccm_tab() -> impl IntoView {
                     c.check_index();
                     if here {
                         c.published.set(true);
+                        published.update(|n| *n += 1);
                     }
                     Ok(text)
                 }
@@ -1209,6 +1301,7 @@ fn sccm_tab() -> impl IntoView {
             <Show when=move || c.publish_target.get() == "sccm">{log_view(log, publish_line)}</Show>
             {result("sccm")}
         </section>
+        {sccm_status(published)}
     }
 }
 

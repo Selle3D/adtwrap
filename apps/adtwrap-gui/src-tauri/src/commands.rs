@@ -2359,6 +2359,22 @@ pub async fn sccm_folders(state: tauri::State<'_, State>, project_dir: String) -
     blocking(move || adtwrap_app::publish::sccm_folders(&company).map_err(e)).await
 }
 
+/// How the package's application stands in the company's site, read as the user adtwrap
+/// runs as.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn sccm_status(
+    state: tauri::State<'_, State>,
+    project_dir: String,
+) -> R<adtwrap_app::publish::SccmStatus> {
+    let (company, dir) = state.guard(&project_dir)?;
+    let settings = state.effective();
+    blocking(move || {
+        let pd = ProjectDir::open(&dir).map_err(e)?;
+        adtwrap_app::publish::sccm_status(&settings, &company, &pd.project).map_err(e)
+    })
+    .await
+}
+
 /// The collections of the company's site, read as the user adtwrap runs as.
 #[tauri::command(rename_all = "snake_case")]
 pub async fn sccm_collections(

@@ -165,6 +165,72 @@ pub struct SiteCollection {
     pub members: i64,
 }
 
+/// How the application named `ADTWRAP_APP_NAME` stands in the site: whether it is there,
+/// its content on the distribution points, and each deployment as the site last
+/// summarized it. The name reaches WQL escaped as WQL escapes a string.
+const STATUS_QUERY: &str = r#"
+    $name = $env:ADTWRAP_APP_NAME.Replace('\', '\\').Replace("'", "\'")
+    $app = @(Get-CimInstance -CimSession $session -Namespace $namespace `
+        -ClassName SMS_ApplicationLatest -Filter "LocalizedDisplayName = '$name'" -Property LocalizedDisplayName)
+    $content = @(Get-CimInstance -CimSession $session -Namespace $namespace `
+        -ClassName SMS_ObjectContentExtraInfo -Filter "SoftwareName = '$name'")
+    $deployments = @(Get-CimInstance -CimSession $session -Namespace $namespace `
+        -ClassName SMS_DeploymentSummary -Filter "SoftwareName = '$name' AND FeatureType = 1")
+    $counts = $null
+    if ($content.Count) {
+        $c = $content[0]
+        $counts = @{ targeted = [int64]$c.Targeted; success = [int64]$c.NumberSuccess; in_progress = [int64]$c.NumberInProgress; errors = [int64]$c.NumberErrors; unknown = [int64]$c.NumberUnknown }
+    }
+    ConvertTo-Json -Compress -Depth 4 -InputObject @{
+        found = [bool]$app.Count
+        content = $counts
+        deployments = @($deployments | ForEach-Object {
+            @{
+                collection = [string]$_.CollectionName
+                required = ($_.DeploymentIntent -eq 1)
+                summarized = [bool]$_.SummarizationTime
+                targeted = [int64]$_.NumberTargeted; success = [int64]$_.NumberSuccess
+                in_progress = [int64]$_.NumberInProgress; errors = [int64]$_.NumberErrors
+                unknown = [int64]$_.NumberUnknown; other = [int64]$_.NumberOther
+            }
+        })
+    }
+"#;
+
+/// The content of an application on its distribution points, as the console counts them.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ContentStatus {
+    pub targeted: i64,
+    pub success: i64,
+    pub in_progress: i64,
+    pub errors: i64,
+    pub unknown: i64,
+}
+
+/// A deployment of an application, as the site last summarized it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct DeploymentStatus {
+    pub collection: String,
+    pub required: bool,
+    /// False until the site has summarized it once; the counts are 0 until then.
+    pub summarized: bool,
+    pub targeted: i64,
+    pub success: i64,
+    pub in_progress: i64,
+    pub errors: i64,
+    pub unknown: i64,
+    pub other: i64,
+}
+
+/// How an application stands in the site.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SccmStatus {
+    /// Whether the site has an application of that name.
+    pub found: bool,
+    pub content: Option<ContentStatus>,
+    pub deployments: Vec<DeploymentStatus>,
+}
+
 #[derive(serde::Deserialize)]
 struct FolderNode {
     id: i64,
@@ -182,6 +248,17 @@ pub struct SiteApplication {
 
 /// Runs `query` against the company's site and returns what it printed.
 fn site_query(company: &Company, query: &str, what: &str) -> Result<String> {
+    site_query_with(company, query, what, &[])
+}
+
+/// [`site_query`] with `vars` set in the script's environment, for values it must never
+/// take as script text.
+fn site_query_with(
+    company: &Company,
+    query: &str,
+    what: &str,
+    vars: &[(&str, &str)],
+) -> Result<String> {
     let s = &company.config.sccm;
     let server = s.site_server.as_deref().map(str::trim).unwrap_or_default();
     let code = s.site_code.as_deref().map(str::trim).unwrap_or_default();
@@ -200,6 +277,9 @@ fn site_query(company: &Company, query: &str, what: &str) -> Result<String> {
     cmd.env_remove("PSModulePath");
     cmd.env("ADTWRAP_SITE_SERVER", server);
     cmd.env("ADTWRAP_SITE_CODE", code);
+    for (k, v) in vars {
+        cmd.env(k, v);
+    }
     let script = format!("{SITE_SESSION}{query}{SITE_SESSION_END}");
     cmd.args([
         "-NoProfile",
@@ -242,6 +322,28 @@ pub fn sccm_applications(company: &Company) -> Result<Vec<SiteApplication>> {
     apps.sort_by_key(|a| a.name.to_lowercase());
     apps.dedup_by(|a, b| a.name == b.name);
     Ok(apps)
+}
+
+/// How the application Publish-SCCM.ps1 makes for `project` stands in the company's site,
+/// read as the user adtwrap runs as.
+pub fn sccm_status(
+    settings: &Settings,
+    company: &Company,
+    project: &Project,
+) -> Result<SccmStatus> {
+    let name = adtwrap_gen::package_name(&settings.package_pattern, &project.app);
+    let text = site_query_with(
+        company,
+        STATUS_QUERY,
+        "application status",
+        &[("ADTWRAP_APP_NAME", &name)],
+    )?;
+    let mut status: SccmStatus = serde_json::from_str(&text)
+        .map_err(|e| Error::Other(format!("the application status could not be read: {e}")))?;
+    status
+        .deployments
+        .sort_by_key(|d| d.collection.to_lowercase());
+    Ok(status)
 }
 
 /// The collections of the company's site, devices' first, each sorted by name, read as
@@ -808,6 +910,17 @@ pub(crate) fn without_signature(script: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_status_reads_as_the_query_writes_it() {
+        let text = r#"{"found":true,"content":{"targeted":1,"success":1,"in_progress":0,"errors":0,"unknown":0},"deployments":[{"collection":"Pilot","required":false,"summarized":false,"targeted":0,"success":0,"in_progress":0,"errors":0,"unknown":0,"other":0}]}"#;
+        let s: SccmStatus = serde_json::from_str(text).unwrap();
+        assert!(s.found && s.content.unwrap().success == 1);
+        assert_eq!(s.deployments[0].collection, "Pilot");
+        let none: SccmStatus =
+            serde_json::from_str(r#"{"found":false,"content":null,"deployments":[]}"#).unwrap();
+        assert!(!none.found && none.content.is_none());
+    }
 
     #[test]
     fn dp_groups_join_into_one_value_and_a_semicolon_is_refused() {
