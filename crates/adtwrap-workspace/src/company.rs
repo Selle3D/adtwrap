@@ -117,6 +117,11 @@ pub struct Sccm {
     pub content_share: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub dp_groups: Vec<String>,
+    /// The console folder under Software Library › Applications that a new application is
+    /// moved to, such as `Vendors\{vendor}`; `{vendor}` and `{name}` are the package's.
+    /// Empty leaves it in the Applications root.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub app_folder: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]

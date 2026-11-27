@@ -1281,6 +1281,7 @@ fn publishing_tab(co: Co) -> impl IntoView {
                         } />
                     {move || co.error("sccm.dp_groups").map(|e| view! { <span class="field-error" role="alert">{e}</span> })}
                     <span class="inherit">"Comma separated."</span></div>
+                {company_text(co, "sccm.app_folder", "Console folder", true, "Under Software Library › Applications, such as Vendors\\{vendor}; {vendor} and {name} are the package's. Empty leaves new applications in the root.")}
             </div></fieldset></section>
             <section class="group"><h3>"Review"</h3><fieldset class="lock" prop:disabled=move || !co.writable()><div class="field wide">
                 <label class="toggle"><input type="checkbox" aria-label="Require an approval before publishing" data-co-path="require_approval"

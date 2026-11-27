@@ -2201,6 +2201,9 @@ pub struct PublishInfo {
     /// What to enter in the Intune admin center, field by field; empty while Intune is
     /// off.
     intune_values: Vec<adtwrap_gen::docs::IntuneValue>,
+    /// The console folder the company's settings name for the package, under
+    /// Applications; none when it has none or it cannot be used.
+    sccm_folder: Option<String>,
 }
 
 /// What a build wrote to `Release\WorkspaceONE` for upload in the UEM console.
@@ -2254,6 +2257,11 @@ pub async fn publish_info(state: tauri::State<'_, State>, project_dir: String) -
     } else {
         Vec::new()
     };
+    let sccm_folder = ProjectDir::open(&dir).ok().and_then(|pd| {
+        adtwrap_app::publish::sccm_folder(&company, &pd.project)
+            .ok()
+            .flatten()
+    });
     Ok(PublishInfo {
         intunewin,
         sccm_script: script.is_file().then(|| display(&script)),
@@ -2262,7 +2270,15 @@ pub async fn publish_info(state: tauri::State<'_, State>, project_dir: String) -
         built_at,
         release_current,
         intune_values,
+        sccm_folder,
     })
+}
+
+/// The application folders of the company's site, read as the user adtwrap runs as.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn sccm_folders(state: tauri::State<'_, State>, project_dir: String) -> R<Vec<String>> {
+    let (company, _) = state.guard(&project_dir)?;
+    blocking(move || adtwrap_app::publish::sccm_folders(&company).map_err(e)).await
 }
 
 /// The zip and the detection script in `Release\WorkspaceONE`; both or none, since half of
@@ -2298,6 +2314,7 @@ pub async fn publish_sccm(
     state: tauri::State<'_, State>,
     project_dir: String,
     what_if: bool,
+    folder: Option<String>,
 ) -> R<()> {
     // Started before the script is prepared: a Cancel pressed meanwhile still counts.
     let publish = SCCM_PUBLISHES.start()?;
@@ -2332,21 +2349,75 @@ pub async fn publish_sccm(
     .arg(&run.content)
     .arg("-Detection")
     .arg(&run.detection);
+    // The folder chosen in the window, checked as the company's is; an empty one keeps the
+    // application in the Applications root.
+    if let Some(f) = folder {
+        match adtwrap_gen::sccm::folder_path(&f, "", "")? {
+            // Joined with a colon, so a name starting with - is still the value.
+            Some(f) => cmd.arg(format!("-Folder:{f}")),
+            // `-Folder:` alone would leave the script's own folder; an empty argument does not.
+            None => cmd.args(["-Folder", ""]),
+        };
+    }
     if what_if {
         cmd.arg("-WhatIf");
     }
+    // Kept in the package for later; a dry run of a package open read-only, or a log that
+    // cannot be made, goes without one.
+    let env = Env::current();
+    let log = (!what_if || state.holds(&dir))
+        .then(|| adtwrap_app::publish::new_publish_log(&p, "ConfigMgr", what_if, &env))
+        .and_then(Result::ok)
+        .map(|(path, file)| {
+            let log = PublishLog(std::sync::Arc::new(std::sync::Mutex::new(file)));
+            log.line(&format!(
+                "adtwrap {} of {} to Configuration Manager",
+                if what_if { "dry run" } else { "publish" },
+                p.dir().display()
+            ));
+            log.line(&format!("Started {} by {}", env.datetime, env.user));
+            (path, log)
+        });
+    let log_for_run = log.as_ref().map(|(_, l)| l.clone());
+    let (app2, dir2) = (app.clone(), project_dir.clone());
     let status = blocking(move || {
-        run_streamed(cmd, &app, "publish-log", &project_dir, &publish.cancel).map_err(|err| {
+        run_streamed(
+            cmd,
+            &app,
+            "publish-log",
+            &project_dir,
+            &publish.cancel,
+            log_for_run,
+        )
+        .map_err(|err| {
             if err == CANCELLED {
                 "Cancelled. What Publish-SCCM.ps1 did before it was stopped stays in \
-                 Configuration Manager; look at the application and its content there"
+                     Configuration Manager; look at the application and its content there"
                     .to_string()
             } else {
                 err
             }
         })
     })
-    .await?;
+    .await;
+    if let Some((path, l)) = &log {
+        l.line(&match &status {
+            Ok(s) if s.success() => format!("Finished {}: succeeded", Env::current().datetime),
+            Ok(s) => format!(
+                "Finished {}: failed with exit code {}",
+                Env::current().datetime,
+                s.code().unwrap_or(-1)
+            ),
+            Err(err) => format!("Finished {}: {err}", Env::current().datetime),
+        });
+        emit_line(
+            &app2,
+            "publish-log",
+            &dir2,
+            format!("adtwrap: log saved as {}", path.display()),
+        );
+    }
+    let status = status?;
     if status.success() {
         if !what_if {
             adtwrap_app::publish::record(
@@ -2377,6 +2448,7 @@ fn run_streamed(
     event: &'static str,
     project_dir: &str,
     cancel: &AtomicBool,
+    log: Option<PublishLog>,
 ) -> R<std::process::ExitStatus> {
     use std::process::Stdio;
     cmd.stdin(Stdio::null())
@@ -2387,8 +2459,8 @@ fn run_streamed(
     // process tree that ended up, and none of it outlives this window.
     let job = adtwrap_process::Job::around(&child);
     let readers = [
-        pipe_lines(child.stdout.take(), app, event, project_dir),
-        pipe_lines(child.stderr.take(), app, event, project_dir),
+        pipe_lines(child.stdout.take(), app, event, project_dir, log.clone()),
+        pipe_lines(child.stderr.take(), app, event, project_dir, log.clone()),
     ];
     let status = loop {
         if let Some(s) = child.try_wait().map_err(e)? {
@@ -2429,6 +2501,7 @@ fn pipe_lines(
     app: &AppHandle,
     event: &'static str,
     project_dir: &str,
+    log: Option<PublishLog>,
 ) -> Option<std::thread::JoinHandle<()>> {
     use std::io::{BufRead, Read};
     /// A line longer than this arrives in pieces, so output without line ends cannot
@@ -2449,10 +2522,27 @@ fn pipe_lines(
             let line = line.trim_end();
             if !line.trim().is_empty() {
                 emit_line(&app, event, &project_dir, line);
+                if let Some(log) = &log {
+                    log.line(line);
+                }
             }
             buf.clear();
         }
     }))
+}
+
+/// A publish log in the package's `Documentation\PublishLogs`, written line by line as the
+/// lines come in, from both pipes. Failing to write it never fails the publish.
+#[derive(Clone)]
+struct PublishLog(std::sync::Arc<std::sync::Mutex<std::fs::File>>);
+
+impl PublishLog {
+    fn line(&self, text: &str) {
+        use std::io::Write;
+        if let Ok(mut f) = self.0.lock() {
+            let _ = writeln!(f, "{text}\r");
+        }
+    }
 }
 
 /// Intune sign-ins, from the Publish step or from Settings.

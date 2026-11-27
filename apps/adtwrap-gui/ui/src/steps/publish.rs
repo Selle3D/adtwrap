@@ -582,6 +582,8 @@ fn publish_line(line: &str) -> &'static str {
         "warn"
     } else if line.starts_with("adtwrap:") {
         "dim"
+    } else if line.starts_with("Created ") || line.starts_with("Moved ") {
+        "ok"
     } else {
         ""
     }
@@ -873,6 +875,40 @@ pub fn view() -> impl IntoView {
     let log = c.publish_log;
     let running = c.publishing;
     c.load_release(false);
+    // The console folder: the company's for the package until the packager picks another.
+    let folder = RwSignal::new(String::new());
+    let folder_touched = RwSignal::new(false);
+    Effect::new(move |_| {
+        let default = info.with(|i| i.as_ref().and_then(|i| i.sccm_folder.clone()));
+        if !folder_touched.get_untracked() {
+            folder.set(default.unwrap_or_default());
+        }
+    });
+    let folders = RwSignal::new(Vec::<String>::new());
+    let folders_note = RwSignal::new(None::<Result<String, String>>);
+    let reading = RwSignal::new(false);
+    let read_folders = move |_| {
+        let Some(dir) = c.project_dir() else { return };
+        reading.set(true);
+        folders_note.set(None);
+        spawn_local(async move {
+            let r: Result<Vec<String>, String> =
+                api::call("sccm_folders", json!({ "project_dir": dir })).await;
+            reading.set(false);
+            folders_note.set(Some(match r {
+                Ok(list) => {
+                    let text = match list.len() {
+                        0 => "The site has no application folders yet.".to_string(),
+                        1 => "1 folder read from the site.".to_string(),
+                        n => format!("{n} folders read from the site."),
+                    };
+                    folders.set(list);
+                    Ok(text)
+                }
+                Err(e) => Err(e),
+            }));
+        });
+    };
     let sccm = move |what_if: bool| {
         let Some(dir) = c.project_dir() else { return };
         running.set(true);
@@ -881,10 +917,11 @@ pub fn view() -> impl IntoView {
         c.publish_target.set("sccm");
         c.publish_result.set(None);
         let name = c.package_name();
+        let folder = folder.get_untracked().trim().to_string();
         spawn_local(async move {
             let r = api::run(
                 "publish_sccm",
-                json!({ "project_dir": dir.clone(), "what_if": what_if }),
+                json!({ "project_dir": dir.clone(), "what_if": what_if, "folder": folder }),
             )
             .await;
             let took = c.publish_timer.stop();
@@ -977,6 +1014,42 @@ pub fn view() -> impl IntoView {
                 Some(script) => view! {
                     <p class="note">"Publish-SCCM.ps1 copies the content to the company's content share, creates the application with a PSADT deployment type and the detection script, and distributes it."</p>
                     {(!i.console).then(|| view! { <p class="warn-text">"The Configuration Manager console is not installed on this machine; run the script where it is."</p> })}
+                    <div class="field wide"><label for="cm-folder">"Console folder"</label>
+                        <div class="row-actions">
+                            <input id="cm-folder" type="text" placeholder="Applications root"
+                                prop:value=move || folder.get()
+                                prop:disabled=move || running.get()
+                                on:input=move |ev| { folder_touched.set(true); folder.set(event_target_value(&ev)); } />
+                            // Every folder of the site, whatever the field holds; picking one fills the field.
+                            {move || (!folders.with(Vec::is_empty)).then(|| view! {
+                                <select aria-label="Folders of the site" prop:disabled=move || running.get()
+                                    prop:value=move || {
+                                        let f = folder.get();
+                                        if f.trim().is_empty() { "\u{0}root".to_string() }
+                                        else if folders.with(|l| l.contains(&f)) { f }
+                                        else { String::new() }
+                                    }
+                                    on:change=move |ev| {
+                                        let v = event_target_value(&ev);
+                                        if v.is_empty() { return; }
+                                        folder_touched.set(true);
+                                        folder.set(if v == "\u{0}root" { String::new() } else { v });
+                                    }>
+                                    <option value="" disabled=true>"Pick a folder…"</option>
+                                    <option value="\u{0}root">"(Applications root)"</option>
+                                    {folders.get().into_iter().map(|f| view! { <option value=f.clone()>{f.clone()}</option> }).collect_view()}
+                                </select>
+                            })}
+                            <button class="btn" type="button" title="Reads the folders under Software Library > Applications from the site"
+                                prop:disabled=move || reading.get() || running.get() on:click=read_folders>
+                                {move || if reading.get() { "Reading…" } else { "Read folders" }}</button>
+                        </div>
+                        {move || folders_note.get().map(|r| match r {
+                            Ok(t) => view! { <span class="inherit">{t}</span> }.into_any(),
+                            Err(e) => view! { <span class="field-error" role="alert">{e}</span> }.into_any(),
+                        })}
+                        <span class="inherit">"Under Software Library › Applications. Pick one of the site's folders after Read folders, or type a path; a new application lands in the root and is moved here after it is made, and missing folders are made. Empty leaves it in the root."</span>
+                    </div>
                     <div class="row-actions">
                         <button class="btn" type="button" prop:disabled=move || running.get() || !i.console on:click=move |_| sccm(true)>"Dry run (WhatIf)"</button>
                         <button class="btn primary" type="button" prop:disabled=move || running.get() || !i.console || c.read_only() on:click=move |_| sccm_publish()>"Publish"</button>

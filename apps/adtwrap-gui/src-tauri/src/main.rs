@@ -133,6 +133,7 @@ fn main() {
             commands::pfx_password,
             commands::publish_info,
             commands::publish_sccm,
+            commands::sccm_folders,
             commands::intune_status,
             commands::intune_sign_in,
             commands::intune_sign_out,

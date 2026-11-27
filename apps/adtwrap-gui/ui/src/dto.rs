@@ -633,6 +633,8 @@ pub struct PublishInfo {
     pub release_current: Option<bool>,
     #[serde(default)]
     pub intune_values: Vec<IntuneValue>,
+    #[serde(default)]
+    pub sccm_folder: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]

@@ -18,6 +18,35 @@ pub struct SccmInfo<'a> {
     pub dp_groups: &'a [String],
     pub detect_script: &'a str,
     pub generator: &'a str,
+    /// The console folder under Applications, already checked with [`folder_path`].
+    pub folder: Option<&'a str>,
+}
+
+/// The console folder `template` names for the package, as `A\B` under Applications:
+/// `{vendor}` and `{name}` filled in, `/` read as `\`, empty parts dropped. `None` for an
+/// empty template. A part that is `.` or `..`, or holds a character the console refuses
+/// in a folder name, is an error.
+pub fn folder_path(template: &str, vendor: &str, name: &str) -> Result<Option<String>, String> {
+    let filled = template.replace("{vendor}", vendor).replace("{name}", name);
+    let mut parts = Vec::new();
+    for part in filled.split(['\\', '/']).map(str::trim) {
+        if part.is_empty() {
+            continue;
+        }
+        if part == "." || part == ".." {
+            return Err(format!("the folder {filled} has a part {part}"));
+        }
+        if let Some(c) = part
+            .chars()
+            .find(|c| c.is_control() || matches!(c, '*' | '?' | '"' | '<' | '>' | '|' | ':'))
+        {
+            return Err(format!(
+                "the folder name {part} has a character Configuration Manager refuses: {c:?}"
+            ));
+        }
+        parts.push(part);
+    }
+    Ok((!parts.is_empty()).then(|| parts.join("\\")))
 }
 
 fn opt(v: Option<&str>) -> String {
@@ -193,10 +222,15 @@ param(
     [string]$Content = (Join-Path $Release 'PSADT'),
     [string]$Detection = (Join-Path $Release ('Detection\' + {detect_script})),
     # The application's icon in Software Center, from the Project folder beside Release.
-    [string]$Icon = {icon}
+    [string]$Icon = {icon},
+    # The console folder under Software Library > Applications to move the new application
+    # to, such as 'Vendors\Contoso'; missing folders are made. Empty leaves it in the root.
+    [string]$Folder = {folder}
 )
 
 $ErrorActionPreference = 'Stop'
+# A line as each step starts, so whoever runs it sees where it is while it works.
+function Write-Step([string]$Text) {{ Write-Output "[$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')] $Text" }}
 if (-not $SiteCode -or -not $ContentShare) {{
     throw 'Set the site code and the content share (company settings in adtwrap, or -SiteCode and -ContentShare).'
 }}
@@ -207,7 +241,17 @@ $detection = $Detection
 $content = Join-Path $ContentShare ({vendor} + '\' + {app} + '\' + $ApplicationName)
 
 if (-not $env:SMS_ADMIN_UI_PATH) {{ throw 'The Configuration Manager console is not installed on this machine.' }}
-Import-Module (Join-Path (Split-Path -Parent $env:SMS_ADMIN_UI_PATH) 'ConfigurationManager.psd1')
+Write-Step "Connecting to site $SiteCode on $SiteServer..."
+# Loading the module changes nothing in the site, but under -WhatIf its own aliases would
+# each print a What if line; it is loaded with the dry run set aside.
+$dryRun = $WhatIfPreference
+$WhatIfPreference = $false
+try {{
+    Import-Module (Join-Path (Split-Path -Parent $env:SMS_ADMIN_UI_PATH) 'ConfigurationManager.psd1')
+}}
+finally {{
+    $WhatIfPreference = $dryRun
+}}
 if (-not (Get-PSDrive -Name $SiteCode -PSProvider CMSite -ErrorAction SilentlyContinue)) {{
     # Only a connection to the site, so it is made under -WhatIf too: without it the check
     # below has no drive to look in and a dry run can never get past it.
@@ -215,6 +259,7 @@ if (-not (Get-PSDrive -Name $SiteCode -PSProvider CMSite -ErrorAction SilentlyCo
 }}
 # Before anything is copied: mirroring over the content of an application already in
 # production would change what its distribution points send next.
+Write-Step "Checking that no application named $ApplicationName exists..."
 Push-Location "$($SiteCode):"
 try {{
     if (Get-CMApplication -Name $ApplicationName -Fast) {{
@@ -226,18 +271,24 @@ finally {{
 }}
 
 if ($PSCmdlet.ShouldProcess($content, 'Copy the package content')) {{
+    $files = @(Get-ChildItem -LiteralPath $source -Recurse -File)
+    $mb = [math]::Round((($files | Measure-Object Length -Sum).Sum) / 1MB, 1)
+    Write-Step "Copying $($files.Count) files ($mb MB) to $content..."
     New-Item -ItemType Directory -Path $content -Force | Out-Null
     & robocopy.exe $source $content /MIR /R:2 /W:5 /NP /NFL /NDL | Out-Null
     if ($LASTEXITCODE -ge 8) {{ throw "robocopy failed with exit code $LASTEXITCODE" }}
+    Write-Step 'Content copied.'
 }}
 
 Push-Location "$($SiteCode):"
 try {{
     if ($PSCmdlet.ShouldProcess($ApplicationName, 'Create the application')) {{
+        Write-Step "Creating the application $ApplicationName..."
 {requirements}        $iconArg = @{{}}
         if ($Icon -and (Test-Path -LiteralPath $Icon -PathType Leaf)) {{ $iconArg.IconLocationFile = $Icon }}
         New-CMApplication -Name $ApplicationName -Publisher {vendor} -SoftwareVersion {version} `
             -Description {description} -LocalizedApplicationName {display} @iconArg | Out-Null
+        Write-Step 'Adding the PSADT deployment type with the detection script...'
         Add-CMScriptDeploymentType -ApplicationName $ApplicationName -DeploymentTypeName "$ApplicationName (PSADT)" `
             -ContentLocation $content `
             -InstallCommand {install} `
@@ -250,7 +301,29 @@ try {{
     }}
     foreach ($group in $DistributionPointGroup) {{
         if ($PSCmdlet.ShouldProcess($group, 'Distribute the content')) {{
+            Write-Step "Distributing the content to $group..."
             Start-CMContentDistribution -ApplicationName $ApplicationName -DistributionPointGroupName $group
+        }}
+    }}
+    # A new application always lands in the Applications root; it is moved from there.
+    $parts = @($Folder -split '[\\/]' | ForEach-Object {{ $_.Trim() }} | Where-Object {{ $_ }})
+    if ($parts.Count -and $PSCmdlet.ShouldProcess("Application\$($parts -join '\')", 'Move the application to the folder')) {{
+        try {{
+            if ($parts | Where-Object {{ $_ -in '.', '..' }}) {{ throw "the folder $Folder has a part . or .." }}
+            Write-Step "Moving the application to Applications\$($parts -join '\')..."
+            $path = "$($SiteCode):\Application"
+            foreach ($part in $parts) {{
+                if (-not (Test-Path -LiteralPath "$path\$part")) {{
+                    New-Item -Path $path -Name $part -ItemType Directory | Out-Null
+                    Write-Output "Made the folder $path\$part."
+                }}
+                $path = "$path\$part"
+            }}
+            Move-CMObject -FolderPath $path -InputObject (Get-CMApplication -Name $ApplicationName -Fast)
+            Write-Output "Moved $ApplicationName to $path."
+        }}
+        catch {{
+            Write-Warning "$ApplicationName was created, but stays in the Applications root: it could not be moved to $Folder ($($_.Exception.Message)). Move it in the console."
         }}
     }}
     if ($WhatIfPreference) {{
@@ -269,6 +342,7 @@ finally {{
         site_server = opt(info.site_server),
         site_code = opt(info.site_code),
         content_share = opt(info.content_share),
+        folder = opt(info.folder),
         groups = groups,
         package_name = quote(info.package_name),
         detect_script = quote(info.detect_script),
@@ -336,6 +410,7 @@ mod tests {
                 dp_groups: &groups,
                 detect_script: "Detect-7-Zip.ps1",
                 generator: "adtwrap test",
+                folder: None,
             },
         );
         assert!(s.contains("[string]$SiteCode = 'CON'"));
@@ -391,6 +466,7 @@ mod tests {
                 dp_groups: &[],
                 detect_script: "Detect-P.ps1",
                 generator: "adtwrap test",
+                folder: None,
             },
         )
     }
@@ -403,7 +479,7 @@ mod tests {
         assert!(!s.contains("-DeployMode"));
         assert!(s.contains("-InstallationBehaviorType InstallForSystem"));
         assert!(
-            !s.contains("Write-Warning"),
+            !s.contains("Write-Warning 'Add these return codes"),
             "default return codes need no note"
         );
 
@@ -455,6 +531,7 @@ mod tests {
                 dp_groups: &groups,
                 detect_script: "Detect-X‚;iex('calc');‚.ps1",
                 generator: "adtwrap #> test",
+                folder: Some(r"Vendors\F‛;iex('calc');‛"),
             },
         );
         let synopsis = s.lines().nth(2).unwrap();
@@ -484,6 +561,7 @@ mod tests {
             "X‘;iex('calc');‘",
             "cm01’;iex('calc');’",
             "Detect-X‚;iex('calc');‚.ps1",
+            r"Vendors\F‛;iex('calc');‛",
         ] {
             // The script's line endings become CRLF, inside strings too; that only
             // changes the line breaks.
@@ -493,6 +571,69 @@ mod tests {
                 .any(|s| s.replace('\r', "") == v.replace('\r', ""));
             assert!(found, "{v}: {:?}", parsed.strings);
         }
+    }
+
+    #[test]
+    fn the_folder_is_filled_in_and_checked() {
+        let f = |t| folder_path(t, "Igor Pavlov", "7-Zip");
+        assert_eq!(f(""), Ok(None));
+        assert_eq!(f(r" \ / "), Ok(None));
+        assert_eq!(
+            f(r"Vendors\{vendor}"),
+            Ok(Some(r"Vendors\Igor Pavlov".into()))
+        );
+        assert_eq!(
+            f(r"/Apps//{vendor}/{name}\ "),
+            Ok(Some(r"Apps\Igor Pavlov\7-Zip".into()))
+        );
+        assert!(f(r"Apps\..\Other").is_err());
+        assert!(f(r"Apps\.").is_err());
+        assert!(f("Apps\\A:B").is_err());
+        assert!(f("Apps\\A\nB").is_err());
+        assert!(folder_path("{vendor}", "Bad|Vendor", "x").is_err());
+    }
+
+    #[test]
+    fn the_application_is_moved_to_its_folder_after_it_is_made() {
+        let p = Project::new(App::new("V", "A", "1.0"));
+        let none = render_for(&p);
+        assert!(none.contains("[string]$Folder = ''"));
+        let s = render(
+            &p,
+            &SccmInfo {
+                package_name: "V_A_1.0",
+                site_server: Some("cm01"),
+                site_code: Some("CON"),
+                content_share: Some(r"\\cm01\Sources"),
+                dp_groups: &[],
+                detect_script: "Detect-A.ps1",
+                generator: "adtwrap test",
+                folder: Some(r"Vendors\V"),
+            },
+        );
+        assert!(s.contains(r"[string]$Folder = 'Vendors\V'"));
+        // Made and distributed first; only then moved, and a failed move is a warning.
+        let made = s.find("New-CMApplication -Name").unwrap();
+        let moved = s.find("Move-CMObject -FolderPath").unwrap();
+        assert!(made < moved && s.find("Start-CMContentDistribution").unwrap() < moved);
+        assert!(s.contains("'Move the application to the folder'"));
+        // Each step says when it starts, in order, for the log in the window.
+        let steps = [
+            "Write-Step \"Connecting to site",
+            "Write-Step \"Checking that no application",
+            "Write-Step \"Copying $($files.Count) files",
+            "Write-Step \"Creating the application",
+            "Write-Step 'Adding the PSADT deployment type",
+            "Write-Step \"Distributing the content",
+            "Write-Step \"Moving the application",
+        ];
+        // The module is loaded with -WhatIf set aside, and the dry run put back after.
+        let load = s.find("Import-Module").unwrap();
+        assert!(s[..load].contains("$WhatIfPreference = $false"));
+        assert!(s[load..].contains("$WhatIfPreference = $dryRun"));
+        let at: Vec<usize> = steps.iter().map(|t| s.find(t).expect(t)).collect();
+        assert!(at.windows(2).all(|w| w[0] < w[1]), "{at:?}");
+        assert!(s.contains("stays in the Applications root"));
     }
 
     #[test]

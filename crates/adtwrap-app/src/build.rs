@@ -265,6 +265,11 @@ pub fn build(
         if !opts.sign.unwrap_or_else(|| crate::sign::enabled(company)) {
             log(UNSIGNED_SCCM_DETECTION);
         }
+        if let Err(why) = crate::publish::sccm_folder(company, project) {
+            log(&format!(
+                "warning: {why}, so the application stays in the Applications root; fix the console folder in the company's Configuration Manager settings"
+            ));
+        }
         for d in &project.dependencies {
             if d.configmgr_application().is_none()
                 && let Some(pkg) = d.package()
