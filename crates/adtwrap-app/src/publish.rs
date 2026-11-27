@@ -147,6 +147,24 @@ const DP_GROUPS_QUERY: &str = r#"
     ConvertTo-Json -Compress -InputObject @($groups | ForEach-Object { [string]$_.Name })
 "#;
 
+/// The collections, devices' and users', with their member counts.
+const COLLECTIONS_QUERY: &str = r#"
+    $all = Get-CimInstance -CimSession $session -Namespace $namespace `
+        -ClassName SMS_Collection -Property Name, CollectionType, MemberCount
+    ConvertTo-Json -Compress -InputObject @($all | ForEach-Object {
+        @{ name = [string]$_.Name; kind = $(if ($_.CollectionType -eq 1) { 'user' } else { 'device' }); members = [int64]$_.MemberCount }
+    })
+"#;
+
+/// A collection of the site, to deploy to.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SiteCollection {
+    pub name: String,
+    /// `device` or `user`.
+    pub kind: String,
+    pub members: i64,
+}
+
 #[derive(serde::Deserialize)]
 struct FolderNode {
     id: i64,
@@ -224,6 +242,17 @@ pub fn sccm_applications(company: &Company) -> Result<Vec<SiteApplication>> {
     apps.sort_by_key(|a| a.name.to_lowercase());
     apps.dedup_by(|a, b| a.name == b.name);
     Ok(apps)
+}
+
+/// The collections of the company's site, devices' first, each sorted by name, read as
+/// the user adtwrap runs as.
+pub fn sccm_collections(company: &Company) -> Result<Vec<SiteCollection>> {
+    let text = site_query(company, COLLECTIONS_QUERY, "collections")?;
+    let mut all: Vec<SiteCollection> = serde_json::from_str(&text)
+        .map_err(|e| Error::Other(format!("the collection list could not be read: {e}")))?;
+    all.retain(|c| !c.name.trim().is_empty());
+    all.sort_by_key(|c| (c.kind != "device", c.name.to_lowercase()));
+    Ok(all)
 }
 
 /// The distribution point groups of the company's site, sorted by name, read as the user

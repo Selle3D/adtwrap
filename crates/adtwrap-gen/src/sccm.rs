@@ -137,15 +137,74 @@ pub fn render(p: &Project, info: &SccmInfo<'_>) -> String {
             )
         })
         .collect::<Vec<_>>();
+    let deployments = cm
+        .deployments
+        .iter()
+        .filter(|d| !d.collection.trim().is_empty())
+        .map(|d| {
+            let required = d.purpose == adtwrap_types::CmPurpose::Required;
+            format!(
+                "@{{ Collection = {}; Purpose = '{}'; Notification = '{}'; Deadline = {}; Override = ${}; Reboot = ${} }}",
+                quote(d.collection.trim()),
+                d.purpose.cmdlet(),
+                d.notification.cmdlet(),
+                if required { d.deadline_days.unwrap_or(0) } else { 0 },
+                required && d.override_service_window,
+                required && d.reboot_outside_service_window,
+            )
+        })
+        .collect::<Vec<_>>();
     let lists = format!(
-        "$dependsOn = @({})\n$supersedes = @({})\n",
+        "$dependsOn = @({})\n$supersedes = @({})\n$deployments = @({})\n",
         depends_on.join(", "),
-        supersedes.join(", ")
+        supersedes.join(", "),
+        deployments.join(", ")
     );
     let others_check = if depends_on.is_empty() && supersedes.is_empty() {
         String::new()
     } else {
         "\n    foreach ($name in @($dependsOn | ForEach-Object { $_.Name }) + @($supersedes | ForEach-Object { $_.Name })) {\n        if (-not (Get-CMApplication -Name $name -Fast)) {\n            throw \"Application $name is not in Configuration Manager. Nothing was copied.\"\n        }\n    }".to_string()
+    };
+    let collections_check = if deployments.is_empty() {
+        String::new()
+    } else {
+        "\n    if (-not $NoDeployment) {\n        foreach ($d in $deployments) {\n            if (-not (Get-CMCollection -Name $d.Collection)) {\n                throw \"No collection named $($d.Collection) in Configuration Manager. Nothing was copied.\"\n            }\n        }\n    }".to_string()
+    };
+    let deploy = if deployments.is_empty() {
+        String::new()
+    } else {
+        r#"
+    if ($NoDeployment) {{
+        Write-Output 'The deployments were left out (-NoDeployment): deploy the application in the console.'
+    }}
+    else {{
+        # The times count from now, as the package's deployments are set in days.
+        $now = Get-Date
+        foreach ($d in $deployments) {{
+            if ($PSCmdlet.ShouldProcess($d.Collection, "Deploy the application as $($d.Purpose)")) {{
+                try {{
+                    Write-Step "Deploying to $($d.Collection) as $($d.Purpose)..."
+                    $deploy = @{{
+                        Name = $ApplicationName; CollectionName = $d.Collection; DeployAction = 'Install'
+                        DeployPurpose = $d.Purpose; UserNotification = $d.Notification
+                        AvailableDateTime = $now; TimeBaseOn = 'LocalTime'
+                    }}
+                    if ($d.Purpose -eq 'Required') {{
+                        $deploy.DeadlineDateTime = $now.AddDays($d.Deadline)
+                        $deploy.OverrideServiceWindow = $d.Override
+                        $deploy.RebootOutsideServiceWindow = $d.Reboot
+                    }}
+                    New-CMApplicationDeployment @deploy | Out-Null
+                    Write-Output "Deployed $ApplicationName to $($d.Collection) as $($d.Purpose)."
+                }}
+                catch {{
+                    Write-Warning "$ApplicationName was created, but not deployed to $($d.Collection) ($($_.Exception.Message)). Deploy it in the console."
+                }}
+            }}
+        }}
+    }}"#
+        .replace("{{", "{")
+        .replace("}}", "}")
     };
     let mut rules = Vec::new();
     if let Some(mb) = cm.min_free_disk_mb {
@@ -242,7 +301,9 @@ param(
     # The distribution point groups as one value, names separated by ';', for a caller that
     # cannot pass a list (powershell.exe -File). Given, it replaces -DistributionPointGroup;
     # empty distributes to none.
-    [string]$DistributionPointGroupList
+    [string]$DistributionPointGroupList,
+    # Makes the application without the package's deployments to collections.
+    [switch]$NoDeployment
 )
 
 $ErrorActionPreference = 'Stop'
@@ -284,7 +345,7 @@ Push-Location "$($SiteCode):"
 try {{
     if (Get-CMApplication -Name $ApplicationName -Fast) {{
         throw "An application named $ApplicationName already exists. Nothing was copied."
-    }}{others_check}
+    }}{others_check}{collections_check}
 }}
 finally {{
     Pop-Location
@@ -348,7 +409,7 @@ try {{
         catch {{
             Write-Warning "$ApplicationName was created, but stays in the Applications root: it could not be moved to $Folder ($($_.Exception.Message)). Move it in the console."
         }}
-    }}
+    }}{deploy}
     if ($WhatIfPreference) {{
         Write-Output "Dry run: nothing was created in site $SiteCode."
     }} else {{
@@ -395,6 +456,8 @@ finally {{
         return_codes = return_codes,
         lists = lists,
         others_check = others_check,
+        collections_check = collections_check,
+        deploy = deploy,
         requirements = requirements,
         add_requirements = add_requirements,
         relations = relations,
@@ -433,6 +496,47 @@ mod tests {
     }
 
     #[test]
+    fn deployments_are_checked_first_and_made_last() {
+        use adtwrap_types::{CmDeployment, CmPurpose};
+        let mut p = Project::new(App::new("V", "A", "1"));
+        let none = render(&p, &info(&[]));
+        assert!(none.contains("$deployments = @()"));
+        assert!(
+            !none.contains("Get-CMCollection") && !none.contains("New-CMApplicationDeployment")
+        );
+        p.configmgr.deployments = vec![
+            CmDeployment {
+                collection: "Pilot's devices".into(),
+                ..Default::default()
+            },
+            CmDeployment {
+                collection: "All Workstations".into(),
+                purpose: CmPurpose::Required,
+                deadline_days: Some(3),
+                override_service_window: true,
+                ..Default::default()
+            },
+            CmDeployment::default(),
+        ];
+        let s = render(&p, &info(&[]));
+        assert!(s.contains("$deployments = @(@{ Collection = 'Pilot''s devices'; Purpose = 'Available'; Notification = 'DisplayAll'; Deadline = 0; Override = $false; Reboot = $false }, @{ Collection = 'All Workstations'; Purpose = 'Required'; Notification = 'DisplayAll'; Deadline = 3; Override = $true; Reboot = $false })"));
+        // Every collection is looked for before anything is copied.
+        let check = s.find("Get-CMCollection -Name $d.Collection").unwrap();
+        assert!(check < s.find("Copy the package content").unwrap());
+        // Made after the distribution and the move, a deadline only when required.
+        let deploy = s.find("New-CMApplicationDeployment @deploy").unwrap();
+        assert!(s.find("Start-CMContentDistribution").unwrap() < deploy);
+        assert!(s.find("Move-CMObject -FolderPath").unwrap() < deploy);
+        assert!(s.contains("if ($d.Purpose -eq 'Required') {\r\n                        $deploy.DeadlineDateTime = $now.AddDays($d.Deadline)"));
+        assert!(s.contains("[switch]$NoDeployment"));
+        assert!(s.contains("if (-not $NoDeployment) {"));
+        assert!(s.contains(
+            "if ($NoDeployment) {\r\n        Write-Output 'The deployments were left out"
+        ));
+        assert!(!s.contains("{{") && !s.contains("}}"));
+    }
+
+    #[test]
     fn content_options_go_to_the_deployment_type_only_when_set() {
         let mut p = Project::new(App::new("V", "A", "1"));
         let s = render(&p, &info(&[]));
@@ -451,7 +555,7 @@ mod tests {
     fn a_group_list_replaces_the_groups_and_none_is_said() {
         let groups = vec!["Corp DPs".to_string()];
         let s = render(&Project::new(App::new("V", "A", "1")), &info(&groups));
-        assert!(s.contains("[string]$DistributionPointGroupList\r\n)"));
+        assert!(s.contains("[string]$DistributionPointGroupList,"));
         assert!(s.contains("if ($PSBoundParameters.ContainsKey('DistributionPointGroupList')) {"));
         assert!(s.contains("$DistributionPointGroupList -split ';'"));
         let warn = s.find("No distribution point group").unwrap();

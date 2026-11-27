@@ -479,6 +479,34 @@ fn validate_configmgr(project: &Project, out: &mut Vec<Diagnostic>) {
             ));
         }
     }
+    let mut seen = std::collections::HashSet::new();
+    for (i, d) in cm.deployments.iter().enumerate() {
+        let at = format!("configmgr.deployments[{i}]");
+        let name = d.collection.trim();
+        if name.is_empty() {
+            out.push(Diagnostic::warning(
+                at,
+                "the deployment names no collection and is left out",
+            ));
+            continue;
+        }
+        if !seen.insert(name.to_lowercase()) {
+            out.push(Diagnostic::error(
+                at.clone(),
+                format!("{name} has a deployment above already; a collection gets one deployment of an application"),
+            ));
+        }
+        if d.purpose == adtwrap_types::CmPurpose::Available
+            && (d.deadline_days.is_some()
+                || d.override_service_window
+                || d.reboot_outside_service_window)
+        {
+            out.push(Diagnostic::warning(
+                at,
+                "a deadline and the maintenance window settings are only for a required deployment",
+            ));
+        }
+    }
 }
 
 /// The MSI property assignments (`NAME=value`) in an MSI step's argument lists, with the
@@ -2425,5 +2453,37 @@ mod tests {
             .supersedes
             .push(adtwrap_types::CmSupersedence::default());
         assert_eq!(at(&p), ["configmgr.supersedes[0]"]);
+    }
+
+    #[test]
+    fn configmgr_deployments() {
+        use adtwrap_types::{CmDeployment, CmPurpose, Severity};
+        let mut p = project();
+        let to = |name: &str| CmDeployment {
+            collection: name.into(),
+            ..Default::default()
+        };
+        p.configmgr.deployments = vec![to("Pilot"), to(" "), to("pilot")];
+        p.configmgr.deployments[0].deadline_days = Some(2);
+        let d: Vec<_> = run(&p, &["7z.msi"])
+            .into_iter()
+            .filter(|d| d.location.starts_with("configmgr.deployments"))
+            .map(|d| (d.location, d.severity))
+            .collect();
+        assert_eq!(
+            d,
+            [
+                ("configmgr.deployments[0]".to_string(), Severity::Warning),
+                ("configmgr.deployments[1]".to_string(), Severity::Warning),
+                ("configmgr.deployments[2]".to_string(), Severity::Error),
+            ]
+        );
+        p.configmgr.deployments.truncate(1);
+        p.configmgr.deployments[0].purpose = CmPurpose::Required;
+        assert!(
+            run(&p, &["7z.msi"])
+                .iter()
+                .all(|d| !d.location.starts_with("configmgr.deployments"))
+        );
     }
 }

@@ -391,6 +391,78 @@ fn site_apps() -> SiteApps {
     })
 }
 
+/// A collection of the Configuration Manager site, as `sccm_collections` lists it.
+#[derive(Clone, PartialEq, serde::Deserialize)]
+struct SiteCollection {
+    name: String,
+    kind: String,
+    members: i64,
+}
+
+/// The site's collections, read on request, for every deployment row.
+#[derive(Clone, Copy)]
+struct SiteCollections {
+    all: RwSignal<Vec<SiteCollection>>,
+    note: RwSignal<Option<Result<String, String>>>,
+    reading: RwSignal<bool>,
+}
+
+fn site_collections() -> SiteCollections {
+    // Under a root of their own, as `site_apps`: made under the view that first asked,
+    // they would go when that step is left.
+    thread_local! {
+        static ALL: std::cell::OnceCell<(Owner, SiteCollections)> = const { std::cell::OnceCell::new() };
+    }
+    ALL.with(|a| {
+        a.get_or_init(|| {
+            let current = Owner::current();
+            let owner = Owner::new_root(None);
+            let all = owner.with(|| SiteCollections {
+                all: RwSignal::new(Vec::new()),
+                note: RwSignal::new(None),
+                reading: RwSignal::new(false),
+            });
+            if let Some(current) = current {
+                current.set();
+            }
+            (owner, all)
+        })
+        .1
+    })
+}
+
+/// "Read collections": asks the site for its collections.
+fn read_collections_button(c: crate::state::Ctx) -> impl IntoView {
+    let s = site_collections();
+    let read = move |_| {
+        let Some(dir) = c.project_dir() else { return };
+        s.reading.set(true);
+        s.note.set(None);
+        leptos::task::spawn_local(async move {
+            let r: Result<Vec<SiteCollection>, String> = crate::api::call(
+                "sccm_collections",
+                serde_json::json!({ "project_dir": dir }),
+            )
+            .await;
+            s.reading.set(false);
+            s.note.set(Some(r.map(|list| {
+                let text = match list.len() {
+                    0 => "The site has no collections.".to_string(),
+                    1 => "1 collection read from the site.".to_string(),
+                    n => format!("{n} collections read from the site."),
+                };
+                s.all.set(list);
+                text
+            })));
+        });
+    };
+    view! {
+        <button class="btn small" type="button" title="Reads the device and user collections of the Configuration Manager site"
+            prop:disabled=move || s.reading.get() on:click=read>
+            {move || if s.reading.get() { "Reading…" } else { "Read collections" }}</button>
+    }
+}
+
 /// "Read applications": asks the site for its applications.
 fn read_apps_button(c: crate::state::Ctx) -> impl IntoView {
     let s = site_apps();
@@ -608,6 +680,169 @@ pub fn configmgr_supersedence() -> impl IntoView {
                 {read_apps_button(c)}
             </div>
             {site_apps_note()}
+        </section>
+    }
+}
+
+/// The deployment purposes, in the console's words.
+const CM_PURPOSE: &[(&str, &str)] = &[("available", "Available"), ("required", "Required")];
+
+/// What the user sees of a deployment, in the console's words.
+const CM_NOTIFICATION: &[(&str, &str)] = &[
+    (
+        "display-all",
+        "Display in Software Center and show all notifications",
+    ),
+    (
+        "display-software-center-only",
+        "Display in Software Center, and only show notifications for computer restarts",
+    ),
+    ("hide-all", "Hide in Software Center and all notifications"),
+];
+
+/// The collections the open package is deployed to by Publish-SCCM.ps1.
+pub fn configmgr_deployments() -> impl IntoView {
+    use adtwrap_types::{CmDeployment, CmNotification, CmPurpose};
+    let c = ctx();
+    let s = site_collections();
+    let count = move || {
+        c.project
+            .with(|p| p.as_ref().map_or(0, |p| p.configmgr.deployments.len()))
+    };
+    let get = move |i: usize| {
+        c.project.with(|p| {
+            p.as_ref()
+                .and_then(|p| p.configmgr.deployments.get(i).cloned())
+                .unwrap_or_default()
+        })
+    };
+    let row = move |i: usize| {
+        let key = format!("configmgr.deployments[{i}]");
+        let remove_key = key.clone();
+        let set = move |f: fn(&mut CmDeployment, String), v: String| {
+            c.edit_at(format!("configmgr.deployments[{i}]"), move |p| {
+                if let Some(d) = p.configmgr.deployments.get_mut(i) {
+                    f(d, v)
+                }
+            })
+        };
+        let flag = move |f: fn(&mut CmDeployment, bool), v: bool| {
+            c.edit_at(format!("configmgr.deployments[{i}]"), move |p| {
+                if let Some(d) = p.configmgr.deployments.get_mut(i) {
+                    f(d, v)
+                }
+            })
+        };
+        let required = move || get(i).purpose == CmPurpose::Required;
+        let picker = move || {
+            (!s.all.with(Vec::is_empty)).then(|| {
+                let group = |kind: &'static str, label: &'static str| {
+                    let list: Vec<SiteCollection> = s.all.with(|l| l.iter().filter(|x| x.kind == kind).cloned().collect());
+                    (!list.is_empty()).then(|| view! {
+                        <optgroup label=label>
+                            {list.into_iter().map(|x| {
+                                let text = format!("{} ({} member{})", x.name, x.members, if x.members == 1 { "" } else { "s" });
+                                view! { <option value=x.name.clone()>{text}</option> }
+                            }).collect_view()}
+                        </optgroup>
+                    })
+                };
+                view! {
+                    <select aria-label=format!("Deployment {} collection from the site", i + 1) prop:disabled=move || c.read_only()
+                        prop:value=move || {
+                            let n = get(i).collection;
+                            if s.all.with(|l| l.iter().any(|x| x.name == n)) { n } else { String::new() }
+                        }
+                        on:change=move |ev| {
+                            let v = event_target_value(&ev);
+                            if !v.is_empty() { set(|d, v| d.collection = v, v) }
+                        }>
+                        <option value="" disabled=true>"Pick a collection…"</option>
+                        {group("device", "Device collections")}
+                        {group("user", "User collections")}
+                    </select>
+                }
+            })
+        };
+        view! {
+            <div class="delivery-item" data-key=key.clone()>
+                <div class="item-head">
+                    <b>{format!("Deployment {}", i + 1)}</b><span class="spacer"></span>
+                    <button class="btn small" type="button" prop:disabled=move || c.read_only()
+                        on:click=move |_| c.edit_at(remove_key.clone(), move |p| {
+                            if i < p.configmgr.deployments.len() { p.configmgr.deployments.remove(i); }
+                        })>"Remove"</button>
+                </div>
+                <div class="grid">
+                    <div class="field wide">
+                        <label>"Collection"</label>
+                        <div class="row-actions">
+                            <input type="text" aria-label=format!("Deployment {} collection", i + 1)
+                                prop:value=move || get(i).collection prop:readOnly=move || c.read_only()
+                                on:input=move |ev| set(|d, v| d.collection = v, event_target_value(&ev)) />
+                            {picker}
+                        </div>
+                    </div>
+                    <div class="field">
+                        <label>"Purpose"</label>
+                        <select aria-label=format!("Deployment {} purpose", i + 1) prop:disabled=move || c.read_only()
+                            prop:value=move || crate::widgets::tag(&get(i).purpose)
+                            on:change=move |ev| set(|d, v| {
+                                d.purpose = crate::widgets::untag::<CmPurpose>(&v).unwrap_or_default();
+                                if d.purpose == CmPurpose::Available {
+                                    d.deadline_days = None;
+                                    d.override_service_window = false;
+                                    d.reboot_outside_service_window = false;
+                                }
+                            }, event_target_value(&ev))>
+                            {CM_PURPOSE.iter().map(|(v, t)| view! { <option value=*v>{*t}</option> }).collect_view()}
+                        </select>
+                    </div>
+                    <div class="field">
+                        <label>"User experience"</label>
+                        <select aria-label=format!("Deployment {} notifications", i + 1) prop:disabled=move || c.read_only()
+                            prop:value=move || crate::widgets::tag(&get(i).notification)
+                            on:change=move |ev| set(|d, v| d.notification = crate::widgets::untag::<CmNotification>(&v).unwrap_or_default(), event_target_value(&ev))>
+                            {CM_NOTIFICATION.iter().map(|(v, t)| view! { <option value=*v>{*t}</option> }).collect_view()}
+                        </select>
+                    </div>
+                    <Show when=required>
+                        <div class="field">
+                            <label>"Deadline (days after the publish)"</label>
+                            <input type="number" min="0" placeholder="0: as soon as possible" aria-label=format!("Deployment {} deadline in days", i + 1)
+                                prop:value=move || get(i).deadline_days.map(|d| d.to_string()).unwrap_or_default()
+                                prop:readOnly=move || c.read_only()
+                                on:input=move |ev| set(|d, v| d.deadline_days = v.trim().parse().ok(), event_target_value(&ev)) />
+                        </div>
+                        <label class="toggle">
+                            <input type="checkbox" prop:checked=move || get(i).override_service_window prop:disabled=move || c.read_only()
+                                on:change=move |ev| flag(|d, v| d.override_service_window = v, event_target_checked(&ev)) />
+                            <span>"Install outside maintenance windows"<small>"Software installation outside the device's maintenance windows."</small></span>
+                        </label>
+                        <label class="toggle">
+                            <input type="checkbox" prop:checked=move || get(i).reboot_outside_service_window prop:disabled=move || c.read_only()
+                                on:change=move |ev| flag(|d, v| d.reboot_outside_service_window = v, event_target_checked(&ev)) />
+                            <span>"Restart outside maintenance windows"<small>"A system restart, if needed, outside the maintenance windows."</small></span>
+                        </label>
+                    </Show>
+                </div>
+            </div>
+        }
+    };
+    view! {
+        <section class="group">
+            <h3>"Deployments"</h3>
+            <p class="note gap-below">"Made by Publish-SCCM.ps1 once the application is distributed, each available from the publish. Every collection must be in the site: the publish stops before it copies anything if one is not."</p>
+            <For each=move || 0..count() key=|i| *i children=row />
+            <div class="row-actions">
+                <button class="btn small" type="button" prop:disabled=move || c.read_only()
+                    on:click=move |_| c.edit_at("configmgr.deployments", |p| p.configmgr.deployments.push(CmDeployment::default()))>"+ Deployment"</button>
+                {read_collections_button(c)}
+            </div>
+            {move || s.note.get().map(|r| match r {
+                Ok(t) => view! { <p class="hint">{t}</p> }.into_any(),
+                Err(e) => view! { <p class="field-error" role="alert">{e}</p> }.into_any(),
+            })}
         </section>
     }
 }

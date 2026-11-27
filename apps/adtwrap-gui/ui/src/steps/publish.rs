@@ -582,7 +582,10 @@ fn publish_line(line: &str) -> &'static str {
         "warn"
     } else if line.starts_with("adtwrap:") {
         "dim"
-    } else if line.starts_with("Created ") || line.starts_with("Moved ") {
+    } else if line.starts_with("Created ")
+        || line.starts_with("Moved ")
+        || line.starts_with("Deployed ")
+    {
         "ok"
     } else {
         ""
@@ -1003,6 +1006,34 @@ fn sccm_tab() -> impl IntoView {
             </label>
         }
     };
+    // The package's deployments, each as the question before a publish names it.
+    let deployments = move || {
+        c.project.with(|p| {
+            p.as_ref()
+                .map(|p| {
+                    p.configmgr
+                        .deployments
+                        .iter()
+                        .filter(|d| !d.collection.trim().is_empty())
+                        .map(|d| match d.purpose {
+                            adtwrap_types::CmPurpose::Available => {
+                                format!("Available to {}", d.collection.trim())
+                            }
+                            adtwrap_types::CmPurpose::Required => format!(
+                                "REQUIRED to {}, deadline {}",
+                                d.collection.trim(),
+                                match d.deadline_days.unwrap_or(0) {
+                                    0 => "as soon as possible".to_string(),
+                                    n => format!("in {n} day(s)"),
+                                }
+                            ),
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default()
+        })
+    };
+    let deploy = RwSignal::new(true);
     let sccm = move |what_if: bool| {
         let Some(dir) = c.project_dir() else { return };
         running.set(true);
@@ -1013,10 +1044,11 @@ fn sccm_tab() -> impl IntoView {
         let name = c.package_name();
         let folder = folder.get_untracked().trim().to_string();
         let dp_groups = untrack(chosen);
+        let no_deployment = !deploy.get_untracked();
         spawn_local(async move {
             let r = api::run(
                 "publish_sccm",
-                json!({ "project_dir": dir.clone(), "what_if": what_if, "folder": folder, "dp_groups": dp_groups }),
+                json!({ "project_dir": dir.clone(), "what_if": what_if, "folder": folder, "dp_groups": dp_groups, "no_deployment": no_deployment }),
             )
             .await;
             let took = c.publish_timer.stop();
@@ -1069,10 +1101,17 @@ fn sccm_tab() -> impl IntoView {
             [] => "It distributes the content to no distribution point group.".to_string(),
             g => format!("It distributes the content to {}.", g.join(", ")),
         };
+        let deployed = match untrack(deployments) {
+            list if list.is_empty() => String::new(),
+            _ if !deploy.get_untracked() => {
+                " It deploys it nowhere: Create the deployments is off.".to_string()
+            }
+            list => format!(" Then it deploys it:\n• {}", list.join("\n• ")),
+        };
         c.confirm_final(
             "Publish to Configuration Manager",
             format!(
-                "Publish-SCCM.ps1 copies {} to the company's content share and creates the application with its deployment type and detection script. {distribution}\n\n{}",
+                "Publish-SCCM.ps1 copies {} to the company's content share and creates the application with its deployment type and detection script. {distribution}{deployed}\n\n{}",
                 c.package_name(),
                 open_checks(c)
             ),
@@ -1138,6 +1177,15 @@ fn sccm_tab() -> impl IntoView {
                     {move || chosen().is_empty().then(|| view! { <span class="warn-text">"None ticked: the content is not distributed; distribute it in the console."</span> })}
                     <span class="inherit">"The company's groups are ticked; Read DP groups adds the site's others."</span>
                 </div>
+                {move || (!deployments().is_empty()).then(|| view! {
+                    <div class="toggles mt-10">
+                        <label class="toggle">
+                            <input type="checkbox" prop:checked=move || deploy.get() prop:disabled=move || running.get()
+                                on:change=move |ev| deploy.set(event_target_checked(&ev)) />
+                            <span>"Create the deployments"<small>{move || format!("{}. Off makes the application without them (-NoDeployment).", deployments().join("; "))}</small></span>
+                        </label>
+                    </div>
+                })}
                 <div class="row-actions">
                     <button class="btn" type="button" prop:disabled=move || running.get() || !i.console on:click=move |_| sccm(true)>"Dry run (WhatIf)"</button>
                     <button class="btn primary" type="button" prop:disabled=move || running.get() || !i.console || c.read_only() on:click=move |_| sccm_publish()>"Publish"</button>
@@ -1154,6 +1202,7 @@ fn sccm_tab() -> impl IntoView {
     view! {
         {crate::delivery::configmgr_deployment_type()}
         {crate::delivery::configmgr_supersedence()}
+        {crate::delivery::configmgr_deployments()}
         <section class="group">
             <h3>"Publish"</h3>
             {publish}

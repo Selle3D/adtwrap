@@ -1102,8 +1102,8 @@ impl Project {
 }
 
 /// How Configuration Manager delivers the app: the script deployment type's run time, user
-/// experience, restart, requirements, dependencies and the applications it supersedes.
-/// Nothing here deploys the app to a collection: that is done in the console.
+/// experience, restart, content, requirements, dependencies, the applications it supersedes
+/// and the collections Publish-SCCM.ps1 deploys it to.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct ConfigMgrDelivery {
@@ -1144,6 +1144,75 @@ pub struct ConfigMgrDelivery {
     /// "Allow clients to share content with other clients on the same subnet" (BranchCache).
     #[serde(skip_serializing_if = "is_false")]
     pub branch_cache: bool,
+    /// The collections the application is deployed to once it is made.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub deployments: Vec<CmDeployment>,
+}
+
+/// A deployment of the application to a collection. Its times count from the publish, as
+/// the package is published more than once (another revision, another site).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CmDeployment {
+    /// The collection's name in Configuration Manager, of devices or users.
+    pub collection: String,
+    #[serde(default)]
+    pub purpose: CmPurpose,
+    /// For a required deployment: the deadline, in days after the publish; 0 or none is
+    /// as soon as possible.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deadline_days: Option<u32>,
+    #[serde(default)]
+    pub notification: CmNotification,
+    /// For a required deployment: install outside the maintenance windows.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub override_service_window: bool,
+    /// For a required deployment: restart outside the maintenance windows.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub reboot_outside_service_window: bool,
+}
+
+/// Whether the user installs it or it is installed (`-DeployPurpose`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CmPurpose {
+    /// In Software Center for the user to install.
+    #[default]
+    Available,
+    /// Installed by the deadline.
+    Required,
+}
+
+impl CmPurpose {
+    pub fn cmdlet(self) -> &'static str {
+        match self {
+            Self::Available => "Available",
+            Self::Required => "Required",
+        }
+    }
+}
+
+/// What the user is shown (`-UserNotification`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CmNotification {
+    /// "Display in Software Center and show all notifications".
+    #[default]
+    DisplayAll,
+    /// "Display in Software Center, and only show notifications for computer restarts".
+    DisplaySoftwareCenterOnly,
+    /// "Hide in Software Center and all notifications".
+    HideAll,
+}
+
+impl CmNotification {
+    pub fn cmdlet(self) -> &'static str {
+        match self {
+            Self::DisplayAll => "DisplayAll",
+            Self::DisplaySoftwareCenterOnly => "DisplaySoftwareCenterOnly",
+            Self::HideAll => "HideAll",
+        }
+    }
 }
 
 impl ConfigMgrDelivery {

@@ -535,6 +535,50 @@ fn configmgr_lines(p: &Project) -> Vec<String> {
             named(sups)
         ));
     }
+    let deployments: Vec<String> = cm
+        .deployments
+        .iter()
+        .filter(|d| !d.collection.trim().is_empty())
+        .map(|d| {
+            let notify = match d.notification {
+                adtwrap_types::CmNotification::DisplayAll => "",
+                adtwrap_types::CmNotification::DisplaySoftwareCenterOnly => {
+                    ", only restart notifications"
+                }
+                adtwrap_types::CmNotification::HideAll => ", hidden in Software Center",
+            };
+            match d.purpose {
+                adtwrap_types::CmPurpose::Available => {
+                    format!("Available to `{}`{notify}", d.collection.trim())
+                }
+                adtwrap_types::CmPurpose::Required => format!(
+                    "Required to `{}`, deadline {}{}{}{notify}",
+                    d.collection.trim(),
+                    match d.deadline_days.unwrap_or(0) {
+                        0 => "as soon as possible".to_string(),
+                        1 => "1 day after the publish".to_string(),
+                        n => format!("{n} days after the publish"),
+                    },
+                    if d.override_service_window {
+                        ", installs outside maintenance windows"
+                    } else {
+                        ""
+                    },
+                    if d.reboot_outside_service_window {
+                        ", restarts outside maintenance windows"
+                    } else {
+                        ""
+                    },
+                ),
+            }
+        })
+        .collect();
+    if !deployments.is_empty() {
+        out.push(format!(
+            "Deployments, made by Publish-SCCM.ps1: {}.",
+            deployments.join("; ")
+        ));
+    }
     out
 }
 
