@@ -72,8 +72,17 @@ enum Command {
     /// Create a package from an installer and/or typed values.
     New {
         /// MSI, MSIX or EXE to read and copy into Files.
-        #[arg(long, value_name = "FILE")]
+        #[arg(long, value_name = "FILE", conflicts_with = "winget")]
         from: Option<PathBuf>,
+        /// A WinGet package id, such as 7zip.7zip: winget downloads its installer (checking
+        /// its SHA-256) and the manifest gives the publisher, name, version and silent
+        /// switches. --app-version picks its version; else the newest.
+        #[arg(long, value_name = "ID")]
+        winget: Option<String>,
+        /// With --winget: the installer type to take, such as msi, exe or nullsoft. Without
+        /// it an MSI is always taken when the package has one, else what winget picks.
+        #[arg(long, value_name = "TYPE", requires = "winget")]
+        installer_type: Option<String>,
         #[arg(long)]
         vendor: Option<String>,
         #[arg(long)]
@@ -229,6 +238,17 @@ enum Command {
         #[arg(long, value_enum)]
         workspaceone: Option<OnOff>,
     },
+    /// Packages in WinGet, to create one from with `new --winget`.
+    #[command(subcommand)]
+    Winget(WingetCmd),
+}
+
+#[derive(Subcommand)]
+enum WingetCmd {
+    /// Search the winget source.
+    Search { query: String },
+    /// The versions of a package, newest first.
+    Versions { id: String },
 }
 
 #[derive(Subcommand)]
@@ -451,8 +471,24 @@ fn run(cli: Cli) -> Result<ExitCode> {
             }
         }
         Command::Publish(cmd) => publish_cmd(cmd, &settings, cli.company.as_deref(), &env)?,
+        Command::Winget(WingetCmd::Search { query }) => {
+            let hits = adtwrap_app::winget::search(&query)?;
+            if hits.is_empty() {
+                println!("nothing in WinGet matches {query}");
+            }
+            for h in hits {
+                println!("{:<40} {:<40} {}", h.name, h.id, h.version);
+            }
+        }
+        Command::Winget(WingetCmd::Versions { id }) => {
+            for v in adtwrap_app::winget::versions(&id)? {
+                println!("{v}");
+            }
+        }
         Command::New {
             from,
+            winget,
+            installer_type,
             vendor,
             name,
             app_version,
@@ -476,7 +512,26 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 install_as: None,
                 personal: settings.package_defaults.clone(),
             };
-            let made = adtwrap_app::new_package(&company, &req, &env)?;
+            let made = match winget {
+                Some(id) => {
+                    println!("downloading {id} with winget...");
+                    // The version given is WinGet's; the package takes the manifest's.
+                    let version = req.version.clone();
+                    let req = NewRequest {
+                        version: None,
+                        ..req
+                    };
+                    adtwrap_app::winget::new_package(
+                        &company,
+                        &id,
+                        version.as_deref(),
+                        installer_type.as_deref(),
+                        req,
+                        &env,
+                    )?
+                }
+                None => adtwrap_app::new_package(&company, &req, &env)?,
+            };
             println!("created {}", made.project_dir.display());
             for (field, source) in &made.provenance {
                 println!("  {field:<30} from {source}");

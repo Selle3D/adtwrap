@@ -269,6 +269,197 @@ const INSTALL_FOR: &[(&str, &str)] = &[
     ("user", "The signed-in user"),
 ];
 
+/// A package `winget_search` found.
+#[derive(Clone, PartialEq, serde::Deserialize)]
+struct WingetHit {
+    name: String,
+    id: String,
+    version: String,
+}
+
+/// What a WinGet manifest says of the package, over what its installer says.
+#[derive(Clone, PartialEq)]
+struct WingetValues {
+    id: String,
+    publisher: String,
+    name: String,
+    version: String,
+    arch: Option<Arch>,
+}
+
+#[derive(serde::Deserialize)]
+struct WingetDownloaded {
+    path: String,
+    manifest: WingetManifest,
+}
+
+#[derive(serde::Deserialize)]
+struct WingetManifest {
+    id: String,
+    version: String,
+    name: String,
+    publisher: String,
+    architecture: Option<String>,
+    installer_type: Option<String>,
+    silent: Option<String>,
+}
+
+/// The installer types the packager can ask WinGet for; empty is MSI first, then what
+/// winget picks.
+const WINGET_TYPES: &[(&str, &str)] = &[
+    ("", "Auto (MSI first)"),
+    ("msi", "MSI"),
+    ("wix", "MSI (WiX)"),
+    ("msix", "MSIX"),
+    ("exe", "EXE"),
+    ("nullsoft", "EXE (NSIS)"),
+    ("inno", "EXE (Inno Setup)"),
+    ("burn", "EXE (WiX Burn)"),
+];
+
+/// Search WinGet, pick a package, version and installer type, and download it; `done`
+/// gets the installer's path and the manifest's values.
+fn winget_panel(
+    arch: RwSignal<Arch>,
+    done: impl Fn(String, WingetValues) + Copy + Send + Sync + 'static,
+) -> impl IntoView {
+    let query = RwSignal::new(String::new());
+    let hits = RwSignal::new(Vec::<WingetHit>::new());
+    let picked = RwSignal::new(None::<WingetHit>);
+    let versions = RwSignal::new(Vec::<String>::new());
+    let version = RwSignal::new(String::new());
+    let kind = RwSignal::new(String::new());
+    let busy = RwSignal::new(None::<&'static str>);
+    let note = RwSignal::new(None::<Result<String, String>>);
+    let search = move || {
+        let q = query.get_untracked();
+        if q.trim().is_empty() {
+            return;
+        }
+        busy.set(Some("Searching…"));
+        note.set(None);
+        picked.set(None);
+        spawn_local(async move {
+            match api::call::<Vec<WingetHit>>("winget_search", json!({ "query": q })).await {
+                Ok(list) => {
+                    if list.is_empty() {
+                        note.set(Some(Err(format!("Nothing in WinGet matches {q}."))));
+                    }
+                    hits.set(list);
+                }
+                Err(e) => note.set(Some(Err(e))),
+            }
+            busy.set(None);
+        });
+    };
+    let pick = move |h: WingetHit| {
+        let id = h.id.clone();
+        versions.set(vec![h.version.clone()]);
+        version.set(h.version.clone());
+        picked.set(Some(h));
+        spawn_local(async move {
+            if let Ok(list) = api::call::<Vec<String>>("winget_versions", json!({ "id": id })).await
+                && !list.is_empty()
+                && picked.with_untracked(|p| p.as_ref().is_some_and(|p| p.id == id))
+            {
+                versions.set(list);
+            }
+        });
+    };
+    let download = move |_| {
+        let Some(h) = picked.get_untracked() else {
+            return;
+        };
+        busy.set(Some("Downloading…"));
+        note.set(None);
+        let t = kind.get_untracked();
+        let req = json!({
+            "id": h.id,
+            "version": version.get_untracked(),
+            "arch": arch.get_untracked(),
+            "installer_type": (!t.is_empty()).then_some(t),
+        });
+        spawn_local(async move {
+            match api::call::<WingetDownloaded>("winget_download", req).await {
+                Ok(d) => {
+                    let m = d.manifest;
+                    note.set(Some(Ok(format!(
+                        "Downloaded {} {} ({}{}); its SHA-256 matched the manifest.",
+                        m.name,
+                        m.version,
+                        m.installer_type.as_deref().unwrap_or("installer"),
+                        m.silent
+                            .as_deref()
+                            .map(|s| format!(", silent {s}"))
+                            .unwrap_or_default()
+                    ))));
+                    let arch = match m.architecture.as_deref() {
+                        Some("x64") => Some(Arch::X64),
+                        Some("x86") => Some(Arch::X86),
+                        Some("arm64") => Some(Arch::Arm64),
+                        _ => None,
+                    };
+                    done(
+                        d.path,
+                        WingetValues {
+                            id: m.id,
+                            publisher: m.publisher,
+                            name: m.name,
+                            version: m.version,
+                            arch,
+                        },
+                    );
+                }
+                Err(e) => note.set(Some(Err(e))),
+            }
+            busy.set(None);
+        });
+    };
+    view! {
+        <div class="delivery-item" style="margin-top:8px">
+            <div class="row-actions">
+                <input type="search" aria-label="Search WinGet" placeholder="Search WinGet, such as 7-Zip or Notepad++"
+                    prop:value=move || query.get()
+                    on:input=move |ev| query.set(event_target_value(&ev))
+                    on:keydown=move |ev| if ev.key() == "Enter" { ev.prevent_default(); search() } />
+                <button class="btn" type="button" prop:disabled=move || busy.get().is_some()
+                    on:click=move |_| search()>"Search"</button>
+                <span class="hint">{move || busy.get()}</span>
+            </div>
+            <ul class="hint" style="margin:8px 0 0;list-style:none;padding:0;max-height:180px;overflow:auto">
+                {move || hits.get().into_iter().map(|h| {
+                    let chosen = { let id = h.id.clone(); move || picked.with(|p| p.as_ref().is_some_and(|p| p.id == id)) };
+                    let label = format!("{} — {} {}", h.name, h.id, h.version);
+                    view! { <li><button class="linkbtn" type="button" class:selected=chosen
+                        on:click=move |_| pick(h.clone())>{label}</button></li> }
+                }).collect_view()}
+            </ul>
+            {move || picked.get().map(|h| view! {
+                <div class="row-actions" style="margin-top:8px">
+                    <b>{h.name.clone()}</b>
+                    <label>"Version"</label>
+                    <select aria-label="WinGet version" prop:value=move || version.get()
+                        on:change=move |ev| version.set(event_target_value(&ev))>
+                        {move || versions.get().into_iter().map(|v| view! { <option value=v.clone()>{v.clone()}</option> }).collect_view()}
+                    </select>
+                    <label>"Installer"</label>
+                    <select aria-label="Installer type" prop:value=move || kind.get()
+                        on:change=move |ev| kind.set(event_target_value(&ev))>
+                        {WINGET_TYPES.iter().map(|(v, l)| view! { <option value=*v>{*l}</option> }).collect_view()}
+                    </select>
+                    <button class="btn primary" type="button" prop:disabled=move || busy.get().is_some()
+                        on:click=download>"Download"</button>
+                </div>
+            })}
+            {move || note.get().map(|r| match r {
+                Ok(t) => view! { <p class="hint">{t}</p> }.into_any(),
+                Err(e) => view! { <p class="err-text" role="alert">{e}</p> }.into_any(),
+            })}
+            <p class="hint">"winget downloads the installer and checks its SHA-256 against the manifest. An MSI is taken over an EXE unless you pick a type. The manifest's publisher, name, version and silent switches go into the package."</p>
+        </div>
+    }
+}
+
 fn new_package(initial: Option<String>, start_vendor: Option<String>) -> impl IntoView {
     let c = ctx();
     let installer = RwSignal::new(initial.clone());
@@ -330,12 +521,29 @@ fn new_package(initial: Option<String>, start_vendor: Option<String>) -> impl In
         });
     }
 
+    // An installer winget downloaded: its path and the manifest's publisher, name, version
+    // and architecture, which win over what the file itself says.
+    let from_winget = RwSignal::new(None::<(String, WingetValues)>);
     let read = move |path: String| {
         reading.set(true);
         error.set(None);
         spawn_local(async move {
             match api::call::<InspectView>("inspect", json!({ "path": path })).await {
-                Ok(v) => {
+                Ok(mut v) => {
+                    if let Some((p, w)) = from_winget.get_untracked()
+                        && p == path
+                    {
+                        v.vendor = w.publisher.clone();
+                        v.name = w.name.clone();
+                        v.version = w.version.clone();
+                        if let Some(a) = w.arch {
+                            v.arch = a;
+                        }
+                        for f in ["app.vendor", "app.name", "app.version"] {
+                            v.provenance
+                                .insert(f.into(), format!("WinGet manifest {}", w.id));
+                        }
+                    }
                     vendor.set(v.vendor.clone());
                     name.set(v.name.clone());
                     version.set(v.version.clone());
@@ -370,11 +578,19 @@ fn new_package(initial: Option<String>, start_vendor: Option<String>) -> impl In
             if let Ok(Some(p)) =
                 api::call::<Option<String>>("pick_file", json!({ "kind": "installer" })).await
             {
+                from_winget.set(None);
                 installer.set(Some(p.clone()));
                 read(p);
             }
         });
     };
+    let winget_open = RwSignal::new(false);
+    let winget = winget_panel(arch, move |path, values| {
+        from_winget.set(Some((path.clone(), values)));
+        winget_open.set(false);
+        installer.set(Some(path.clone()));
+        read(path);
+    });
 
     // The newest version of the application, when the company has it already.
     let existing = Memo::new(move |_| {
@@ -820,7 +1036,10 @@ fn new_package(initial: Option<String>, start_vendor: Option<String>) -> impl In
             {file}
             <span class="spacer"></span>
             <button class="btn" type="button" on:click=choose>"Choose installer…"</button>
+            <button class="btn" type="button" title="Search WinGet and download an installer, its SHA-256 checked"
+                on:click=move |_| winget_open.update(|o| *o = !*o)>"From WinGet…"</button>
         </div>
+        <div hidden=move || !winget_open.get()>{winget}</div>
         <ul class="hint" style="margin:8px 0 0">{notes}</ul>
         {choice}
         {fields}

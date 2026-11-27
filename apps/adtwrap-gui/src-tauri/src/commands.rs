@@ -44,6 +44,9 @@ pub struct State {
     /// Files the packager chose outside the company folders, newest last: from the file
     /// picker or dropped on the window. See [`State::chosen`].
     handed: Mutex<Vec<String>>,
+    /// Installers winget downloaded for the packager, with their manifests, newest last;
+    /// a package made from one takes the manifest's values, switches and source.
+    winget: Mutex<Vec<adtwrap_app::winget::Download>>,
 }
 
 /// How many chosen files [`State::chosen`] remembers.
@@ -66,6 +69,7 @@ impl State {
             open: Mutex::new(None),
             app: OnceLock::new(),
             handed: Mutex::new(Vec::new()),
+            winget: Mutex::new(Vec::new()),
         }
     }
 
@@ -1578,22 +1582,93 @@ pub async fn new_package(state: tauri::State<'_, State>, req: NewReq) -> R<NewPa
         Some(p) => Some(state.chosen(p)?),
         None => None,
     };
-    adtwrap_app::new_package(
-        &company,
-        &NewRequest {
-            installer,
-            vendor: some(req.vendor),
-            name: some(req.name),
-            version: some(req.version),
-            arch: Some(req.arch),
-            lang: some(req.lang),
-            template: req.template.filter(|t| t != "builtin" && !t.is_empty()),
-            install_as: req.install_as,
-            personal,
-        },
-        &Env::current(),
-    )
-    .map_err(e)
+    // An installer winget downloaded brings its manifest.
+    let from_winget = installer.as_ref().and_then(|p| {
+        state
+            .winget
+            .lock()
+            .expect("winget lock")
+            .iter()
+            .find(|d| d.installer == *p)
+            .cloned()
+    });
+    let new = NewRequest {
+        installer,
+        vendor: some(req.vendor),
+        name: some(req.name),
+        version: some(req.version),
+        arch: Some(req.arch),
+        lang: some(req.lang),
+        template: req.template.filter(|t| t != "builtin" && !t.is_empty()),
+        install_as: req.install_as,
+        personal,
+    };
+    match from_winget {
+        Some(d) => {
+            blocking(move || {
+                adtwrap_app::winget::from_download(&company, &d, new, &Env::current()).map_err(e)
+            })
+            .await
+        }
+        None => adtwrap_app::new_package(&company, &new, &Env::current()).map_err(e),
+    }
+}
+
+/// Packages in the winget source matching `query`.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn winget_search(query: String) -> R<Vec<adtwrap_app::winget::Hit>> {
+    blocking(move || adtwrap_app::winget::search(&query).map_err(e)).await
+}
+
+/// The versions of a WinGet package, newest first.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn winget_versions(id: String) -> R<Vec<String>> {
+    blocking(move || adtwrap_app::winget::versions(&id).map_err(e)).await
+}
+
+/// What [`winget_download`] answers: the installer, as a file the packager chose, and the
+/// manifest's values.
+#[derive(Serialize)]
+pub struct WingetDownloaded {
+    path: String,
+    manifest: adtwrap_app::winget::Manifest,
+}
+
+/// Downloads a WinGet package's installer into a folder of its own; the window then reads
+/// it as an installer the packager chose.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn winget_download(
+    state: tauri::State<'_, State>,
+    id: String,
+    version: Option<String>,
+    arch: Option<Arch>,
+    installer_type: Option<String>,
+) -> R<WingetDownloaded> {
+    let d = blocking(move || {
+        let dir = adtwrap_app::winget::download_dir().map_err(e)?;
+        adtwrap_app::winget::download(
+            &id,
+            version.as_deref().filter(|v| !v.is_empty()),
+            arch,
+            installer_type.as_deref(),
+            &dir,
+        )
+        .map_err(|err| {
+            let _ = std::fs::remove_dir_all(&dir);
+            e(err)
+        })
+    })
+    .await?;
+    let path = d.installer.display().to_string();
+    state.hand([path.clone()]);
+    let manifest = d.manifest.clone();
+    {
+        let mut kept = state.winget.lock().expect("winget lock");
+        kept.push(d);
+        let over = kept.len().saturating_sub(8);
+        kept.drain(..over);
+    }
+    Ok(WingetDownloaded { path, manifest })
 }
 
 #[tauri::command(rename_all = "snake_case")]
