@@ -356,15 +356,29 @@ struct SiteApps {
 }
 
 fn site_apps() -> SiteApps {
+    // Made under a root of their own, kept here for as long as the window runs: made under
+    // the view that first asked, they would be disposed when that step is left, and the
+    // next read of them would stop the whole front end.
     thread_local! {
-        static APPS: std::cell::OnceCell<SiteApps> = const { std::cell::OnceCell::new() };
+        static APPS: std::cell::OnceCell<(Owner, SiteApps)> = const { std::cell::OnceCell::new() };
     }
     APPS.with(|a| {
-        *a.get_or_init(|| SiteApps {
-            apps: RwSignal::new(Vec::new()),
-            note: RwSignal::new(None),
-            reading: RwSignal::new(false),
+        a.get_or_init(|| {
+            // `new_root` also makes the new root the current owner; the view being built
+            // must get its own back, or what it builds next has no context.
+            let current = Owner::current();
+            let owner = Owner::new_root(None);
+            let apps = owner.with(|| SiteApps {
+                apps: RwSignal::new(Vec::new()),
+                note: RwSignal::new(None),
+                reading: RwSignal::new(false),
+            });
+            if let Some(current) = current {
+                current.set();
+            }
+            (owner, apps)
         })
+        .1
     })
 }
 
