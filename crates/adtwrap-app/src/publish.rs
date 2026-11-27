@@ -402,6 +402,64 @@ pub(crate) fn checked_release(
     })
 }
 
+/// The Configuration Manager console's `bin\i386` folder, as `SMS_ADMIN_UI_PATH` names it,
+/// when its PowerShell module is there. The process's own environment is asked first, then
+/// the machine's as the registry holds it now, so a console installed while adtwrap (or
+/// what started it) was running is found without signing out.
+pub fn console_path() -> Option<String> {
+    let from_process = std::env::var("SMS_ADMIN_UI_PATH").ok();
+    [from_process, machine_env("SMS_ADMIN_UI_PATH")]
+        .into_iter()
+        .flatten()
+        .map(|p| p.trim().to_string())
+        .find(|p| {
+            !p.is_empty()
+                && Path::new(p)
+                    .parent()
+                    .is_some_and(|bin| bin.join("ConfigurationManager.psd1").is_file())
+        })
+}
+
+/// A variable of the machine's environment, read from the registry as Windows holds it.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn machine_env(name: &str) -> Option<String> {
+    use windows::Win32::System::Registry::{
+        HKEY_LOCAL_MACHINE, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ, RegGetValueW,
+    };
+    use windows::core::HSTRING;
+    let key = HSTRING::from(r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment");
+    let value = HSTRING::from(name);
+    let mut buf = vec![0u16; 1024];
+    let mut size = (buf.len() * 2) as u32;
+    // SAFETY: the buffer and its size in bytes are passed together; RegGetValueW writes at
+    // most `size` bytes and sets `size` to what it wrote.
+    let ok = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            &key,
+            &value,
+            RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ,
+            None,
+            Some(buf.as_mut_ptr().cast()),
+            Some(&mut size),
+        )
+    };
+    if ok.is_err() {
+        return None;
+    }
+    // An expanded value's size is the unexpanded one's, which can be longer: the text ends at
+    // its first NUL, whatever the size says.
+    let len = (size as usize / 2).min(buf.len());
+    let end = buf[..len].iter().position(|&c| c == 0).unwrap_or(len);
+    Some(String::from_utf16_lossy(&buf[..end])).filter(|s| !s.is_empty())
+}
+
+#[cfg(not(windows))]
+fn machine_env(_: &str) -> Option<String> {
+    None
+}
+
 /// Where publish logs are kept: `Documentation\PublishLogs`, which a build leaves alone and
 /// a new version does not copy.
 pub const PUBLISH_LOGS: &str = "PublishLogs";
@@ -680,6 +738,21 @@ pub(crate) fn without_signature(script: &str) -> &str {
 mod tests {
     use super::*;
     use crate::{NewRequest, new_package};
+
+    #[cfg(windows)]
+    #[test]
+    fn the_machine_environment_is_read_from_the_registry() {
+        // Every Windows has these in the machine's environment.
+        assert!(machine_env("OS").is_some_and(|v| v == "Windows_NT"));
+        let comspec = machine_env("ComSpec");
+        assert!(
+            comspec
+                .as_deref()
+                .is_some_and(|v| v.to_lowercase().ends_with("cmd.exe")),
+            "{comspec:?}"
+        );
+        assert_eq!(machine_env("ADTWRAP_SURELY_NOT_SET"), None);
+    }
 
     #[test]
     fn publish_logs_are_named_by_time_and_never_overwritten() {

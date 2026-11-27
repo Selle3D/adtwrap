@@ -2266,7 +2266,7 @@ pub async fn publish_info(state: tauri::State<'_, State>, project_dir: String) -
         intunewin,
         sccm_script: script.is_file().then(|| display(&script)),
         workspaceone,
-        console: std::env::var_os("SMS_ADMIN_UI_PATH").is_some(),
+        console: adtwrap_app::publish::console_path().is_some(),
         built_at,
         release_current,
         intune_values,
@@ -2372,6 +2372,10 @@ pub async fn publish_sccm(
     }
     if what_if {
         cmd.arg("-WhatIf");
+    }
+    // The console as found now, also when it was installed after adtwrap started.
+    if let Some(ui) = adtwrap_app::publish::console_path() {
+        cmd.env("SMS_ADMIN_UI_PATH", ui);
     }
     // Kept in the package for later; a dry run of a package open read-only, or a log that
     // cannot be made, goes without one.
