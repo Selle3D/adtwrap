@@ -170,6 +170,14 @@ fn msi_to_release_to_next_version() {
         "Invoke-AppDeployToolkit.exe -DeploymentType Install"
     );
     assert!(release.join("SCCM").join("Publish-SCCM.ps1").is_file());
+    // No signing set up: the packager hears that Configuration Manager's defaults refuse
+    // the unsigned detection script.
+    assert!(
+        lines
+            .iter()
+            .any(|l| l == adtwrap_app::UNSIGNED_SCCM_DETECTION),
+        "{lines:?}"
+    );
     assert!(!release.join("Intune").exists(), "Intune is off");
 
     // Workspace ONE: the toolkit zipped with the launcher at its root, and the detection

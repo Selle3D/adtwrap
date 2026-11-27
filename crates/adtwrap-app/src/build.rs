@@ -48,6 +48,9 @@ pub struct BuildOptions {
     pub sign_in: Option<crate::sign::Login>,
 }
 
+/// Logged when a build for Configuration Manager leaves the detection script unsigned.
+pub const UNSIGNED_SCCM_DETECTION: &str = "warning: the detection script is not signed, and Configuration Manager's default client settings only run signed PowerShell, so detection fails with 0x87d00327 and the install never starts; set up signing for the company, or set the PowerShell execution policy in the client settings (Computer Agent) to Bypass";
+
 #[derive(Debug, Clone, Serialize)]
 pub struct BuildReport {
     pub release: PathBuf,
@@ -257,6 +260,11 @@ pub fn build(
             &crate::publish::sccm_script(settings, company, project, env),
         )?;
         log("wrote SCCM\\Publish-SCCM.ps1");
+        // Configuration Manager's default client settings run PowerShell AllSigned, so an
+        // unsigned detection script fails with 0x87d00327 and the install never starts.
+        if !opts.sign.unwrap_or_else(|| crate::sign::enabled(company)) {
+            log(UNSIGNED_SCCM_DETECTION);
+        }
         for d in &project.dependencies {
             if d.configmgr_application().is_none()
                 && let Some(pkg) = d.package()
