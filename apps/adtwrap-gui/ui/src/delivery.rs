@@ -292,8 +292,8 @@ pub fn package_section() -> impl IntoView {
         (!list.is_empty()).then(|| crate::steps::diag_list(list))
     };
     view! {
-        <section class="group" data-feature="intune">
-            <h3>"Intune delivery"</h3>
+        <section class="group">
+            <h3>"Delivery"</h3>
             <p class="note gap-below">"Sent with Publish to Intune. Assign the app to groups in the Intune admin center."</p>
             {problems}
             <div class="grid">
@@ -458,16 +458,9 @@ fn site_app_select(
     }
 }
 
-/// Configuration Manager delivery for the open package, on the Publish step: what
-/// Publish-SCCM.ps1 gives the deployment type.
-pub fn configmgr_section() -> impl IntoView {
-    use adtwrap_types::{CmRestart, CmSupersedence, CmVisibility};
-    let c = ctx();
-    let sups = move || {
-        c.project
-            .with(|p| p.as_ref().map_or(0, |p| p.configmgr.supersedes.len()))
-    };
-    let problems = move || {
+/// The diagnostics of the open package under `configmgr`.
+fn configmgr_problems(c: crate::state::Ctx) -> impl IntoView {
+    move || {
         let list: Vec<_> = c.preview.with(|p| {
             p.iter()
                 .flat_map(|p| p.diagnostics.iter())
@@ -476,6 +469,48 @@ pub fn configmgr_section() -> impl IntoView {
                 .collect()
         });
         (!list.is_empty()).then(|| crate::steps::diag_list(list))
+    }
+}
+
+/// The Configuration Manager deployment type of the open package, on the Publish step:
+/// what Publish-SCCM.ps1 gives it.
+pub fn configmgr_deployment_type() -> impl IntoView {
+    use adtwrap_types::{CmRestart, CmVisibility};
+    let c = ctx();
+    view! {
+        <section class="group">
+            <h3>"Deployment type"</h3>
+            <p class="note gap-below">"Given to the PSADT deployment type by Publish-SCCM.ps1."</p>
+            {configmgr_problems(c)}
+            <div class="grid">
+                {number_opt("Max run time (minutes)", "configmgr.max_run_minutes", |p| p.configmgr.max_run_minutes, |p, v| p.configmgr.max_run_minutes = v)}
+                {number_opt("Estimated run time (minutes)", "configmgr.estimated_run_minutes", |p| p.configmgr.estimated_run_minutes, |p, v| p.configmgr.estimated_run_minutes = v)}
+                {select("Installation program visibility", "configmgr.visibility", CM_VISIBILITY,
+                    |p| tag(&p.configmgr.visibility.unwrap_or_default()),
+                    |p, v| p.configmgr.visibility = untag::<CmVisibility>(&v).filter(|x| *x != CmVisibility::Hidden))}
+                {select("Device restart", "configmgr.restart", CM_RESTART,
+                    |p| tag(&p.configmgr.restart.unwrap_or_default()),
+                    |p, v| p.configmgr.restart = untag::<CmRestart>(&v).filter(|x| *x != CmRestart::BasedOnExitCode))}
+            </div>
+            <p class="note">"Empty run times: 60 and 15 minutes."</p>
+            <div class="toggles">
+                {toggle("Allow users to view and interact with the installation", "configmgr.user_interaction",
+                    "Only for an install in the system context.",
+                    |p| p.configmgr.user_interaction,
+                    |p, v| p.configmgr.user_interaction = v)}
+            </div>
+            <p class="note">"Minimum requirements and dependencies are under Requirements and dependencies."</p>
+        </section>
+    }
+}
+
+/// The applications the open package supersedes in Configuration Manager.
+pub fn configmgr_supersedence() -> impl IntoView {
+    use adtwrap_types::CmSupersedence;
+    let c = ctx();
+    let sups = move || {
+        c.project
+            .with(|p| p.as_ref().map_or(0, |p| p.configmgr.supersedes.len()))
     };
     // One superseded application: its name, a switch, Remove.
     let row = move |i: usize| {
@@ -538,29 +573,8 @@ pub fn configmgr_section() -> impl IntoView {
         }
     };
     view! {
-        <section class="group" data-feature="sccm">
-            <h3>"Configuration Manager delivery"</h3>
-            <p class="note gap-below">"Given to the deployment type by Publish-SCCM.ps1. Deploy the app to collections in the console."</p>
-            {problems}
-            <div class="grid">
-                {number_opt("Max run time (minutes)", "configmgr.max_run_minutes", |p| p.configmgr.max_run_minutes, |p, v| p.configmgr.max_run_minutes = v)}
-                {number_opt("Estimated run time (minutes)", "configmgr.estimated_run_minutes", |p| p.configmgr.estimated_run_minutes, |p, v| p.configmgr.estimated_run_minutes = v)}
-                {select("Installation program visibility", "configmgr.visibility", CM_VISIBILITY,
-                    |p| tag(&p.configmgr.visibility.unwrap_or_default()),
-                    |p, v| p.configmgr.visibility = untag::<CmVisibility>(&v).filter(|x| *x != CmVisibility::Hidden))}
-                {select("Device restart", "configmgr.restart", CM_RESTART,
-                    |p| tag(&p.configmgr.restart.unwrap_or_default()),
-                    |p, v| p.configmgr.restart = untag::<CmRestart>(&v).filter(|x| *x != CmRestart::BasedOnExitCode))}
-            </div>
-            <p class="note">"Empty run times: 60 and 15 minutes."</p>
-            <div class="toggles">
-                {toggle("Allow users to view and interact with the installation", "configmgr.user_interaction",
-                    "Only for an install in the system context.",
-                    |p| p.configmgr.user_interaction,
-                    |p, v| p.configmgr.user_interaction = v)}
-            </div>
-            <p class="note">"Minimum requirements and dependencies are under Requirements and dependencies."</p>
-            <h4 class="delivery-sub">"Supersedence"</h4>
+        <section class="group">
+            <h3>"Supersedence"</h3>
             <p class="note gap-below">"Every deployment type of the application named is superseded. Read applications lists the site's, to pick from."</p>
             <For each=move || 0..sups() key=|i| *i children=row />
             <div class="row-actions">
@@ -700,6 +714,8 @@ pub fn shared_section() -> impl IntoView {
             })
         })
     };
+    let intune = Memo::new(move |_| c.features().intune);
+    let sccm = Memo::new(move |_| c.features().sccm);
     let row = move |i: usize| {
         let at = format!("dependencies[{i}]");
         let (k1, k2) = (at.clone(), format!("{at}.auto_install"));
@@ -714,13 +730,17 @@ pub fn shared_section() -> impl IntoView {
                 <div class="grid">
                     {field(i, "Package", "package", "Vendor\\App or Vendor\\App\\Version", Some("shared-packages"),
                         |d| d.package.clone(), |d, v| d.package = v)}
-                    {field(i, "Intune app id", "intune_app_id", "Optional", None,
-                        |d| d.intune_app_id.clone(), |d, v| d.intune_app_id = v)}
-                    {field(i, "Configuration Manager application", "configmgr_application", "Optional", None,
-                        |d| d.configmgr_application.clone(), |d, v| d.configmgr_application = v)}
-                    {site_app_select(c, format!("Dependency {} Configuration Manager application from the site", i + 1),
-                        move || dep(i, |d| d.configmgr_application.clone()),
-                        move |v| c.edit_at(k3.clone(), move |p| if let Some(d) = p.dependencies.get_mut(i) { d.configmgr_application = Some(v) }))}
+                    <Show when=move || intune.get()>
+                        {field(i, "Intune app id", "intune_app_id", "Optional", None,
+                            |d| d.intune_app_id.clone(), |d, v| d.intune_app_id = v)}
+                    </Show>
+                    <Show when=move || sccm.get()>
+                        {field(i, "Configuration Manager application", "configmgr_application", "Optional", None,
+                            |d| d.configmgr_application.clone(), |d, v| d.configmgr_application = v)}
+                        {site_app_select(c, format!("Dependency {} Configuration Manager application from the site", i + 1),
+                            move || dep(i, |d| d.configmgr_application.clone()),
+                            { let k3 = k3.clone(); move |v| c.edit_at(k3.clone(), move |p| if let Some(d) = p.dependencies.get_mut(i) { d.configmgr_application = Some(v) }) })}
+                    </Show>
                     <label class="toggle">
                         <input type="checkbox"
                             prop:checked=move || c.project.with(|p| p.as_ref().and_then(|p| p.dependencies.get(i)).is_some_and(|d| d.auto_install))
@@ -762,16 +782,18 @@ pub fn shared_section() -> impl IntoView {
                 {number_opt("Processors", "requirements.min_processors", |p| p.requirements.min_processors, |p, v| p.requirements.min_processors = v)}
                 {number_opt("CPU speed (MHz)", "requirements.min_cpu_mhz", |p| p.requirements.min_cpu_mhz, |p, v| p.requirements.min_cpu_mhz = v)}
             </div>
-            <p class="note">"CPU speed is for Intune only; Configuration Manager has no rule for it."</p>
+            <Show when=move || intune.get() && sccm.get()>
+                <p class="note">"CPU speed is for Intune only; Configuration Manager has no rule for it."</p>
+            </Show>
             <h4 class="delivery-sub">"Dependencies"</h4>
             <p class="note gap-below">"Apps that must be on the device first. Intune finds a package as its newest version published from adtwrap; Configuration Manager as the application the package's Publish-SCCM.ps1 creates. Publish it first. An Intune app id or a Configuration Manager application is used in that tool instead."</p>
             <For each=move || 0..deps() key=|i| *i children=row />
             <div class="row-actions">
                 <button class="btn small" type="button" prop:disabled=move || c.read_only()
                     on:click=move |_| c.edit_at("dependencies", |p| p.dependencies.push(Dependency { package: Some(String::new()), auto_install: true, ..Default::default() }))>"+ Dependency"</button>
-                <span data-feature="sccm">{read_apps_button(c)}</span>
+                <Show when=move || sccm.get()>{read_apps_button(c)}</Show>
             </div>
-            <div data-feature="sccm">{site_apps_note()}</div>
+            <Show when=move || sccm.get()>{site_apps_note()}</Show>
             <datalist id="shared-packages">
                 {move || suggestions.get().into_iter().map(|s| view! { <option value=s></option> }).collect_view()}
             </datalist>

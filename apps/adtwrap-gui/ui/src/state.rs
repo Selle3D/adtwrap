@@ -474,6 +474,8 @@ pub struct Ctx {
     pub lsp: RwSignal<(String, String)>,
     /// The Settings tab shown; it stays when the view is left.
     pub settings_tab: RwSignal<crate::settings::Tab>,
+    /// The deployment tool whose tab the Publish step shows; it stays when the step is left.
+    pub publish_tab: RwSignal<&'static str>,
     /// The mark for the last refresh; read it when `flash_tick` changes.
     pub flash: StoredValue<Flash>,
     /// Bumped when `flash` is set or cleared, so the script pane applies it.
@@ -581,6 +583,7 @@ impl Ctx {
             menu: RwSignal::new(None),
             lsp: RwSignal::new(("idle".to_string(), String::new())),
             settings_tab: RwSignal::new(crate::settings::Tab::App),
+            publish_tab: RwSignal::new("sccm"),
             flash: StoredValue::new(Flash::default()),
             flash_tick: RwSignal::new(0),
             pending_keys: StoredValue::new(Vec::new()),
@@ -635,6 +638,15 @@ impl Ctx {
             .with(|i| i.as_ref().map(|i| i.settings.features))
             .unwrap_or_default();
         self.company_choices().features.over(own)
+    }
+
+    /// The deployment tools in use, in the order the Publish step shows them.
+    pub fn tools(&self) -> Vec<&'static str> {
+        let f = self.features();
+        ["sccm", "intune", "workspaceone"]
+            .into_iter()
+            .filter(|t| f.get(t))
+            .collect()
     }
 
     /// What the active company has decided for everyone, tracked.
