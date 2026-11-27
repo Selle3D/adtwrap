@@ -1035,9 +1035,12 @@ fn new_package(initial: Option<String>, start_vendor: Option<String>) -> impl In
         <div class="drop">
             {file}
             <span class="spacer"></span>
-            <button class="btn" type="button" on:click=choose>"Choose installer…"</button>
-            <button class="btn" type="button" title="Search WinGet and download an installer, its SHA-256 checked"
-                on:click=move |_| winget_open.update(|o| *o = !*o)>"From WinGet…"</button>
+            // One above the other, the file first.
+            <div style="display:flex;flex-direction:column;align-items:stretch;gap:8px">
+                <button class="btn" type="button" on:click=choose>"Choose installer…"</button>
+                <button class="btn" type="button" title="Search WinGet and download an installer, its SHA-256 checked"
+                    on:click=move |_| winget_open.update(|o| *o = !*o)>"From WinGet…"</button>
+            </div>
         </div>
         <div hidden=move || !winget_open.get()>{winget}</div>
         <ul class="hint" style="margin:8px 0 0">{notes}</ul>
