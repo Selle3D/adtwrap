@@ -191,7 +191,9 @@ param(
     # The toolkit folder to copy and the detection script to use. adtwrap passes copies it
     # checked against the build, in a folder only the packager can write.
     [string]$Content = (Join-Path $Release 'PSADT'),
-    [string]$Detection = (Join-Path $Release ('Detection\' + {detect_script}))
+    [string]$Detection = (Join-Path $Release ('Detection\' + {detect_script})),
+    # The application's icon in Software Center, from the Project folder beside Release.
+    [string]$Icon = {icon}
 )
 
 $ErrorActionPreference = 'Stop'
@@ -232,8 +234,10 @@ if ($PSCmdlet.ShouldProcess($content, 'Copy the package content')) {{
 Push-Location "$($SiteCode):"
 try {{
     if ($PSCmdlet.ShouldProcess($ApplicationName, 'Create the application')) {{
-{requirements}        New-CMApplication -Name $ApplicationName -Publisher {vendor} -SoftwareVersion {version} `
-            -Description {description} -LocalizedApplicationName {display} | Out-Null
+{requirements}        $iconArg = @{{}}
+        if ($Icon -and (Test-Path -LiteralPath $Icon -PathType Leaf)) {{ $iconArg.IconLocationFile = $Icon }}
+        New-CMApplication -Name $ApplicationName -Publisher {vendor} -SoftwareVersion {version} `
+            -Description {description} -LocalizedApplicationName {display} @iconArg | Out-Null
         Add-CMScriptDeploymentType -ApplicationName $ApplicationName -DeploymentTypeName "$ApplicationName (PSADT)" `
             -ContentLocation $content `
             -InstallCommand {install} `
@@ -272,6 +276,13 @@ finally {{
         app = quote(&a.name),
         version = quote(&a.version),
         description = quote(description),
+        icon = match a.icon.as_deref() {
+            Some(rel) => format!(
+                "(Join-Path (Split-Path -Parent $Release) {})",
+                quote(&format!("Project\\{}", rel.replace('/', "\\")))
+            ),
+            None => "''".to_string(),
+        },
         install = quote(&crate::commands::line(
             DeploymentKind::Install,
             d.deploy_mode
@@ -343,6 +354,15 @@ mod tests {
         // A -WhatIf run still connects, or the check above fails on a missing drive.
         assert!(s.contains("-Root $SiteServer -WhatIf:$false -Confirm:$false"));
         assert!(s.contains("Dry run: nothing was created"));
+        // No icon in the project: Software Center keeps its default one.
+        assert!(s.contains("[string]$Icon = ''"));
+        let mut with_icon = p.clone();
+        with_icon.app.icon = Some("Assets/AppIcon.png".into());
+        let s2 = render_for(&with_icon);
+        assert!(s2.contains(
+            r"[string]$Icon = (Join-Path (Split-Path -Parent $Release) 'Project\Assets\AppIcon.png')"
+        ));
+        assert!(s2.contains("@iconArg | Out-Null"));
         assert!(s.starts_with('\u{feff}'));
         if cfg!(windows) {
             let dir = tempfile::tempdir().unwrap();
