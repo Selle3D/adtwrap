@@ -2279,6 +2279,8 @@ pub struct PublishInfo {
     /// The console folder the company's settings name for the package, under
     /// Applications; none when it has none or it cannot be used.
     sccm_folder: Option<String>,
+    /// The distribution point groups the company's settings name.
+    sccm_dp_groups: Vec<String>,
 }
 
 /// What a build wrote to `Release\WorkspaceONE` for upload in the UEM console.
@@ -2346,6 +2348,7 @@ pub async fn publish_info(state: tauri::State<'_, State>, project_dir: String) -
         release_current,
         intune_values,
         sccm_folder,
+        sccm_dp_groups: company.config.sccm.dp_groups.clone(),
     })
 }
 
@@ -2354,6 +2357,13 @@ pub async fn publish_info(state: tauri::State<'_, State>, project_dir: String) -
 pub async fn sccm_folders(state: tauri::State<'_, State>, project_dir: String) -> R<Vec<String>> {
     let (company, _) = state.guard(&project_dir)?;
     blocking(move || adtwrap_app::publish::sccm_folders(&company).map_err(e)).await
+}
+
+/// The distribution point groups of the company's site, read as the user adtwrap runs as.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn sccm_dp_groups(state: tauri::State<'_, State>, project_dir: String) -> R<Vec<String>> {
+    let (company, _) = state.guard(&project_dir)?;
+    blocking(move || adtwrap_app::publish::sccm_dp_groups(&company).map_err(e)).await
 }
 
 /// The applications of the company's site, for supersedence, read as the user adtwrap
@@ -2401,6 +2411,7 @@ pub async fn publish_sccm(
     project_dir: String,
     what_if: bool,
     folder: Option<String>,
+    dp_groups: Option<Vec<String>>,
 ) -> R<()> {
     // Started before the script is prepared: a Cancel pressed meanwhile still counts.
     let publish = SCCM_PUBLISHES.start()?;
@@ -2443,6 +2454,13 @@ pub async fn publish_sccm(
             Some(f) => cmd.arg(format!("-Folder:{f}")),
             // `-Folder:` alone would leave the script's own folder; an empty argument does not.
             None => cmd.args(["-Folder", ""]),
+        };
+    }
+    // The groups ticked in the window, as one value; none ticked distributes to none.
+    if let Some(groups) = dp_groups {
+        match adtwrap_app::publish::dp_group_list(&groups).map_err(e)? {
+            list if list.is_empty() => cmd.args(["-DistributionPointGroupList", ""]),
+            list => cmd.arg(format!("-DistributionPointGroupList:{list}")),
         };
     }
     if what_if {

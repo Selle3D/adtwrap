@@ -635,6 +635,8 @@ pub struct PublishInfo {
     pub intune_values: Vec<IntuneValue>,
     #[serde(default)]
     pub sccm_folder: Option<String>,
+    #[serde(default)]
+    pub sccm_dp_groups: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]

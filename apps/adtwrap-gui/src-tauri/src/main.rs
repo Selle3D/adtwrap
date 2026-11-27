@@ -135,6 +135,7 @@ fn main() {
             commands::publish_sccm,
             commands::sccm_folders,
             commands::sccm_applications,
+            commands::sccm_dp_groups,
             commands::winget_search,
             commands::winget_versions,
             commands::winget_download,

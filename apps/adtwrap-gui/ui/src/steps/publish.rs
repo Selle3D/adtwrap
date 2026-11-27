@@ -930,6 +930,79 @@ fn sccm_tab() -> impl IntoView {
             }));
         });
     };
+    // The distribution point groups: the company's, ticked, until the packager changes them;
+    // the site's others, read on request, unticked.
+    let groups = RwSignal::new(Vec::<(String, bool)>::new());
+    let groups_touched = RwSignal::new(false);
+    Effect::new(move |_| {
+        let company = info.with(|i| {
+            i.as_ref()
+                .map(|i| i.sccm_dp_groups.clone())
+                .unwrap_or_default()
+        });
+        if groups_touched.get_untracked() {
+            return;
+        }
+        groups.update(|list| {
+            let read: Vec<(String, bool)> = list
+                .iter()
+                .filter(|(g, _)| !company.contains(g))
+                .map(|(g, _)| (g.clone(), false))
+                .collect();
+            *list = company.into_iter().map(|g| (g, true)).chain(read).collect();
+        });
+    });
+    let groups_note = RwSignal::new(None::<Result<String, String>>);
+    let reading_groups = RwSignal::new(false);
+    let read_groups = move |_| {
+        let Some(dir) = c.project_dir() else { return };
+        reading_groups.set(true);
+        groups_note.set(None);
+        spawn_local(async move {
+            let r: Result<Vec<String>, String> =
+                api::call("sccm_dp_groups", json!({ "project_dir": dir })).await;
+            reading_groups.try_set(false);
+            groups_note.try_set(Some(r.map(|read| {
+                let text = match read.len() {
+                    0 => "The site has no distribution point groups.".to_string(),
+                    1 => "1 distribution point group read from the site.".to_string(),
+                    n => format!("{n} distribution point groups read from the site."),
+                };
+                groups.update(|list| {
+                    for g in read {
+                        if !list.iter().any(|(x, _)| *x == g) {
+                            list.push((g, false));
+                        }
+                    }
+                });
+                text
+            })));
+        });
+    };
+    let chosen = move || {
+        groups.with(|l| {
+            l.iter()
+                .filter(|(_, on)| *on)
+                .map(|(g, _)| g.clone())
+                .collect::<Vec<_>>()
+        })
+    };
+    let group_names = move || groups.with(|l| l.iter().map(|(g, _)| g.clone()).collect::<Vec<_>>());
+    let group_row = move |g: String| {
+        let (a, b) = (g.clone(), g.clone());
+        view! {
+            <label class="toggle">
+                <input type="checkbox" prop:disabled=move || running.get()
+                    prop:checked=move || groups.with(|l| l.iter().any(|(x, on)| *x == a && *on))
+                    on:change=move |ev| {
+                        let on = event_target_checked(&ev);
+                        groups_touched.set(true);
+                        groups.update(|l| if let Some(x) = l.iter_mut().find(|(x, _)| *x == b) { x.1 = on });
+                    } />
+                <span>{g}</span>
+            </label>
+        }
+    };
     let sccm = move |what_if: bool| {
         let Some(dir) = c.project_dir() else { return };
         running.set(true);
@@ -939,10 +1012,11 @@ fn sccm_tab() -> impl IntoView {
         c.publish_result.set(None);
         let name = c.package_name();
         let folder = folder.get_untracked().trim().to_string();
+        let dp_groups = untrack(chosen);
         spawn_local(async move {
             let r = api::run(
                 "publish_sccm",
-                json!({ "project_dir": dir.clone(), "what_if": what_if, "folder": folder }),
+                json!({ "project_dir": dir.clone(), "what_if": what_if, "folder": folder, "dp_groups": dp_groups }),
             )
             .await;
             let took = c.publish_timer.stop();
@@ -991,10 +1065,14 @@ fn sccm_tab() -> impl IntoView {
     };
     // Asked first: it creates the application and distributes it, where Undo does not reach.
     let sccm_publish = move || {
+        let distribution = match untrack(chosen).as_slice() {
+            [] => "It distributes the content to no distribution point group.".to_string(),
+            g => format!("It distributes the content to {}.", g.join(", ")),
+        };
         c.confirm_final(
             "Publish to Configuration Manager",
             format!(
-                "Publish-SCCM.ps1 copies {} to the company's content share, creates the application with its deployment type and detection script, and distributes it.\n\n{}",
+                "Publish-SCCM.ps1 copies {} to the company's content share and creates the application with its deployment type and detection script. {distribution}\n\n{}",
                 c.package_name(),
                 open_checks(c)
             ),
@@ -1043,6 +1121,22 @@ fn sccm_tab() -> impl IntoView {
                         Err(e) => view! { <span class="field-error" role="alert">{e}</span> }.into_any(),
                     })}
                     <span class="inherit">"Under Software Library › Applications. Pick one of the site's folders after Read folders, or type a path; a new application lands in the root and is moved here after it is made, and missing folders are made. Empty leaves it in the root."</span>
+                </div>
+                <div class="field wide mt-10"><label>"Distribution point groups"</label>
+                    <div class="toggles">
+                        <For each=group_names key=|g| g.clone() children=group_row />
+                    </div>
+                    <div class="row-actions">
+                        <button class="btn small" type="button" title="Reads the distribution point groups of the site"
+                            prop:disabled=move || reading_groups.get() || running.get() on:click=read_groups>
+                            {move || if reading_groups.get() { "Reading…" } else { "Read DP groups" }}</button>
+                    </div>
+                    {move || groups_note.get().map(|r| match r {
+                        Ok(t) => view! { <span class="inherit">{t}</span> }.into_any(),
+                        Err(e) => view! { <span class="field-error" role="alert">{e}</span> }.into_any(),
+                    })}
+                    {move || chosen().is_empty().then(|| view! { <span class="warn-text">"None ticked: the content is not distributed; distribute it in the console."</span> })}
+                    <span class="inherit">"The company's groups are ticked; Read DP groups adds the site's others."</span>
                 </div>
                 <div class="row-actions">
                     <button class="btn" type="button" prop:disabled=move || running.get() || !i.console on:click=move |_| sccm(true)>"Dry run (WhatIf)"</button>

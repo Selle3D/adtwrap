@@ -339,6 +339,15 @@ pub const CM_RESTART: &[(&str, &str)] = &[
     ),
 ];
 
+/// What a client on a slow network does, in the console's words.
+pub const CM_SLOW_NETWORK: &[(&str, &str)] = &[
+    ("do-nothing", "Do not download content"),
+    (
+        "download",
+        "Download content from distribution point and run locally",
+    ),
+];
+
 /// An application of the Configuration Manager site, as `sccm_applications` lists it.
 #[derive(Clone, PartialEq, serde::Deserialize)]
 struct SiteApp {
@@ -475,7 +484,7 @@ fn configmgr_problems(c: crate::state::Ctx) -> impl IntoView {
 /// The Configuration Manager deployment type of the open package, on the Publish step:
 /// what Publish-SCCM.ps1 gives it.
 pub fn configmgr_deployment_type() -> impl IntoView {
-    use adtwrap_types::{CmRestart, CmVisibility};
+    use adtwrap_types::{CmRestart, CmSlowNetwork, CmVisibility};
     let c = ctx();
     view! {
         <section class="group">
@@ -498,6 +507,22 @@ pub fn configmgr_deployment_type() -> impl IntoView {
                     "Only for an install in the system context.",
                     |p| p.configmgr.user_interaction,
                     |p, v| p.configmgr.user_interaction = v)}
+            </div>
+            <h4 class="delivery-sub">"Content"</h4>
+            <div class="grid">
+                {select("On a slow or unreliable network", "configmgr.slow_network", CM_SLOW_NETWORK,
+                    |p| tag(&p.configmgr.slow_network.unwrap_or_default()),
+                    |p, v| p.configmgr.slow_network = untag::<CmSlowNetwork>(&v).filter(|x| *x != CmSlowNetwork::DoNothing))}
+            </div>
+            <div class="toggles">
+                {toggle("Allow a fallback source location for content", "configmgr.content_fallback",
+                    "Clients may get the content from a distribution point outside their boundary group.",
+                    |p| p.configmgr.content_fallback,
+                    |p, v| p.configmgr.content_fallback = v)}
+                {toggle("Allow clients to share content on the same subnet", "configmgr.branch_cache",
+                    "BranchCache.",
+                    |p| p.configmgr.branch_cache,
+                    |p, v| p.configmgr.branch_cache = v)}
             </div>
             <p class="note">"Minimum requirements and dependencies are under Requirements and dependencies."</p>
         </section>

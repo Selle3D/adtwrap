@@ -469,6 +469,21 @@ fn configmgr_lines(p: &Project) -> Vec<String> {
                 "Configuration Manager client will force a mandatory device restart",
         }
     ));
+    let mut content = Vec::new();
+    if cm.slow_network == Some(adtwrap_types::CmSlowNetwork::Download) {
+        content.push(
+            "on a slow network, download content from the distribution point and run locally",
+        );
+    }
+    if cm.content_fallback {
+        content.push("clients may use a fallback source location");
+    }
+    if cm.branch_cache {
+        content.push("clients may share content on the same subnet");
+    }
+    if !content.is_empty() {
+        out.push(format!("Content: {}.", content.join("; ")));
+    }
     let mut req = Vec::new();
     if let Some(v) = cm.min_free_disk_mb {
         req.push(format!("Disk space on the system drive at least {v} MB"));

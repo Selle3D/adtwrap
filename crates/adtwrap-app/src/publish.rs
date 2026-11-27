@@ -140,6 +140,13 @@ const APPLICATIONS_QUERY: &str = r#"
     })
 "#;
 
+/// The distribution point groups, by name.
+const DP_GROUPS_QUERY: &str = r#"
+    $groups = Get-CimInstance -CimSession $session -Namespace $namespace `
+        -ClassName SMS_DistributionPointGroup -Property Name
+    ConvertTo-Json -Compress -InputObject @($groups | ForEach-Object { [string]$_.Name })
+"#;
+
 #[derive(serde::Deserialize)]
 struct FolderNode {
     id: i64,
@@ -217,6 +224,41 @@ pub fn sccm_applications(company: &Company) -> Result<Vec<SiteApplication>> {
     apps.sort_by_key(|a| a.name.to_lowercase());
     apps.dedup_by(|a, b| a.name == b.name);
     Ok(apps)
+}
+
+/// The distribution point groups of the company's site, sorted by name, read as the user
+/// adtwrap runs as.
+pub fn sccm_dp_groups(company: &Company) -> Result<Vec<String>> {
+    let text = site_query(company, DP_GROUPS_QUERY, "distribution point groups")?;
+    let mut groups: Vec<String> = serde_json::from_str(&text).map_err(|e| {
+        Error::Other(format!(
+            "the distribution point group list could not be read: {e}"
+        ))
+    })?;
+    groups.retain(|g| !g.trim().is_empty());
+    groups.sort_by_key(|g| g.to_lowercase());
+    groups.dedup();
+    Ok(groups)
+}
+
+/// `groups` as the one value Publish-SCCM.ps1 takes in `-DistributionPointGroupList`:
+/// names separated by `;`. A name holding `;` or a control character is refused, as it
+/// would be read as two names or none.
+pub fn dp_group_list(groups: &[String]) -> Result<String> {
+    let mut names = Vec::new();
+    for g in groups {
+        let g = g.trim();
+        if g.is_empty() {
+            continue;
+        }
+        if g.chars().any(|c| c == ';' || c.is_control()) {
+            return Err(Error::Other(format!(
+                "the distribution point group name {g:?} has a ; or a control character"
+            )));
+        }
+        names.push(g);
+    }
+    Ok(names.join(";"))
 }
 
 /// `A\B` for every node whose parents reach the root (0); a node in a loop or under a
@@ -737,6 +779,18 @@ pub(crate) fn without_signature(script: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dp_groups_join_into_one_value_and_a_semicolon_is_refused() {
+        let g = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            dp_group_list(&g(&["Corp DPs", " Branch ", ""])).unwrap(),
+            "Corp DPs;Branch"
+        );
+        assert_eq!(dp_group_list(&[]).unwrap(), "");
+        assert!(dp_group_list(&g(&["A;B"])).is_err());
+        assert!(dp_group_list(&g(&["A\nB"])).is_err());
+    }
     use crate::{NewRequest, new_package};
 
     #[cfg(windows)]

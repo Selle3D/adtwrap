@@ -198,6 +198,19 @@ pub fn render(p: &Project, info: &SccmInfo<'_>) -> String {
     } else {
         ""
     };
+    let mut content_options = String::new();
+    if let Some(mode) = cm
+        .slow_network
+        .filter(|m| *m != adtwrap_types::CmSlowNetwork::DoNothing)
+    {
+        content_options.push_str(&format!(" -SlowNetworkDeploymentMode {}", mode.cmdlet()));
+    }
+    if cm.content_fallback {
+        content_options.push_str(" -ContentFallback");
+    }
+    if cm.branch_cache {
+        content_options.push_str(" -EnableBranchCache");
+    }
     let script = format!(
         r#"<#
 .SYNOPSIS
@@ -225,7 +238,11 @@ param(
     [string]$Icon = {icon},
     # The console folder under Software Library > Applications to move the new application
     # to, such as 'Vendors\Contoso'; missing folders are made. Empty leaves it in the root.
-    [string]$Folder = {folder}
+    [string]$Folder = {folder},
+    # The distribution point groups as one value, names separated by ';', for a caller that
+    # cannot pass a list (powershell.exe -File). Given, it replaces -DistributionPointGroup;
+    # empty distributes to none.
+    [string]$DistributionPointGroupList
 )
 
 $ErrorActionPreference = 'Stop'
@@ -233,6 +250,9 @@ $ErrorActionPreference = 'Stop'
 function Write-Step([string]$Text) {{ Write-Output "[$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')] $Text" }}
 if (-not $SiteCode -or -not $ContentShare) {{
     throw 'Set the site code and the content share (company settings in adtwrap, or -SiteCode and -ContentShare).'
+}}
+if ($PSBoundParameters.ContainsKey('DistributionPointGroupList')) {{
+    $DistributionPointGroup = @($DistributionPointGroupList -split ';' | ForEach-Object {{ $_.Trim() }} | Where-Object {{ $_ }})
 }}
 $source = $Content
 $detection = $Detection
@@ -296,8 +316,11 @@ try {{
             -RepairCommand {repair} `
             -ScriptLanguage PowerShell -ScriptText (Get-Content -LiteralPath $detection -Raw) `
             -InstallationBehaviorType {behaviour} `
-            -UserInteractionMode {visibility}{user_interaction} -RebootBehavior {restart} `
+            -UserInteractionMode {visibility}{user_interaction} -RebootBehavior {restart}{content_options} `
             -MaximumRuntimeMins {max_run} -EstimatedRuntimeMins {estimated_run}{add_requirements} | Out-Null{relations}
+    }}
+    if (-not $DistributionPointGroup) {{
+        Write-Warning 'No distribution point group: the content is not distributed. Distribute it in the console.'
     }}
     foreach ($group in $DistributionPointGroup) {{
         if ($PSCmdlet.ShouldProcess($group, 'Distribute the content')) {{
@@ -376,6 +399,7 @@ finally {{
         add_requirements = add_requirements,
         relations = relations,
         user_interaction = user_interaction,
+        content_options = content_options,
         visibility = cm.visibility.unwrap_or_default().cmdlet(),
         restart = cm.restart.unwrap_or_default().cmdlet(),
         max_run = cm.max_run_minutes.unwrap_or(60),
@@ -394,6 +418,45 @@ finally {{
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn info<'a>(groups: &'a [String]) -> SccmInfo<'a> {
+        SccmInfo {
+            package_name: "V_A_1_x64_EN_01",
+            site_server: Some("cm"),
+            site_code: Some("CON"),
+            content_share: Some(r"\\cm\src"),
+            dp_groups: groups,
+            detect_script: "Detect-A.ps1",
+            generator: "adtwrap test",
+            folder: None,
+        }
+    }
+
+    #[test]
+    fn content_options_go_to_the_deployment_type_only_when_set() {
+        let mut p = Project::new(App::new("V", "A", "1"));
+        let s = render(&p, &info(&[]));
+        assert!(!s.contains("-SlowNetworkDeploymentMode"));
+        assert!(!s.contains("-ContentFallback") && !s.contains("-EnableBranchCache"));
+        p.configmgr.slow_network = Some(adtwrap_types::CmSlowNetwork::Download);
+        p.configmgr.content_fallback = true;
+        p.configmgr.branch_cache = true;
+        let s = render(&p, &info(&[]));
+        assert!(s.contains(
+            "-RebootBehavior BasedOnExitCode -SlowNetworkDeploymentMode Download -ContentFallback -EnableBranchCache `"
+        ));
+    }
+
+    #[test]
+    fn a_group_list_replaces_the_groups_and_none_is_said() {
+        let groups = vec!["Corp DPs".to_string()];
+        let s = render(&Project::new(App::new("V", "A", "1")), &info(&groups));
+        assert!(s.contains("[string]$DistributionPointGroupList\r\n)"));
+        assert!(s.contains("if ($PSBoundParameters.ContainsKey('DistributionPointGroupList')) {"));
+        assert!(s.contains("$DistributionPointGroupList -split ';'"));
+        let warn = s.find("No distribution point group").unwrap();
+        assert!(warn < s.find("Start-CMContentDistribution").unwrap());
+    }
     use adtwrap_types::{App, DeployMode};
 
     #[test]

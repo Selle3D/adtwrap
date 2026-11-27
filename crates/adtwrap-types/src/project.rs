@@ -1135,6 +1135,15 @@ pub struct ConfigMgrDelivery {
     /// Applications this one supersedes, by their name in Configuration Manager.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub supersedes: Vec<CmSupersedence>,
+    /// What a client on a slow or unreliable network does; nothing when not set.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub slow_network: Option<CmSlowNetwork>,
+    /// "Allow clients to use a fallback source location for content".
+    #[serde(skip_serializing_if = "is_false")]
+    pub content_fallback: bool,
+    /// "Allow clients to share content with other clients on the same subnet" (BranchCache).
+    #[serde(skip_serializing_if = "is_false")]
+    pub branch_cache: bool,
 }
 
 impl ConfigMgrDelivery {
@@ -1161,6 +1170,27 @@ impl CmVisibility {
             Self::Normal => "Normal",
             Self::Minimized => "Minimized",
             Self::Maximized => "Maximized",
+        }
+    }
+}
+
+/// What a client on a slow or unreliable network does with the content
+/// (`-SlowNetworkDeploymentMode`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CmSlowNetwork {
+    /// "Do not download content".
+    #[default]
+    DoNothing,
+    /// "Download content from distribution point and run locally".
+    Download,
+}
+
+impl CmSlowNetwork {
+    pub fn cmdlet(self) -> &'static str {
+        match self {
+            Self::DoNothing => "DoNothing",
+            Self::Download => "Download",
         }
     }
 }
