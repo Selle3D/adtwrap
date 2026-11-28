@@ -2354,9 +2354,22 @@ pub async fn publish_info(state: tauri::State<'_, State>, project_dir: String) -
 
 /// The application folders of the company's site, read as the user adtwrap runs as.
 #[tauri::command(rename_all = "snake_case")]
-pub async fn sccm_folders(state: tauri::State<'_, State>, project_dir: String) -> R<Vec<String>> {
+pub async fn sccm_folders(
+    state: tauri::State<'_, State>,
+    project_dir: String,
+    kind: Option<adtwrap_app::publish::FolderKind>,
+) -> R<Vec<String>> {
     let (company, _) = state.guard(&project_dir)?;
-    blocking(move || adtwrap_app::publish::sccm_folders(&company).map_err(e)).await
+    let kind = kind.unwrap_or(adtwrap_app::publish::FolderKind::Applications);
+    blocking(move || adtwrap_app::publish::sccm_folders_of(&company, kind).map_err(e)).await
+}
+
+/// The Active Directory groups the company's site has discovered, read as the user adtwrap
+/// runs as.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn sccm_ad_groups(state: tauri::State<'_, State>, project_dir: String) -> R<Vec<String>> {
+    let (company, _) = state.guard(&project_dir)?;
+    blocking(move || adtwrap_app::publish::sccm_ad_groups(&company).map_err(e)).await
 }
 
 /// How the package's application stands in the company's site, read as the user adtwrap

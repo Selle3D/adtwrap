@@ -49,6 +49,125 @@ pub fn folder_path(template: &str, vendor: &str, name: &str) -> Result<Option<St
     Ok((!parts.is_empty()).then(|| parts.join("\\")))
 }
 
+/// Checks every deployment's collection before anything is copied: one the site lacks must
+/// be one to make, limited to a collection that is there.
+const COLLECTIONS_CHECK: &str = r#"
+    if (-not $NoDeployment) {
+        foreach ($d in $deployments) {
+            $d.Exists = [bool](Get-CMCollection -Name $d.Collection)
+            if ($d.Exists) { continue }
+            if (-not $d.New) {
+                throw "No collection named $($d.Collection) in Configuration Manager. Nothing was copied."
+            }
+            if (-not (Get-CMCollection -Name $d.New.Limiting)) {
+                throw "No collection named $($d.New.Limiting) to limit the new collection $($d.Collection) to. Nothing was copied."
+            }
+        }
+    }"#;
+
+/// Makes each missing collection and then each deployment, after the application is
+/// distributed and moved.
+const DEPLOY: &str = r#"
+    if ($NoDeployment) {
+        Write-Output 'The deployments were left out (-NoDeployment): deploy the application in the console.'
+    }
+    else {
+        # The times count from now, as the package's deployments are set in days.
+        $now = Get-Date
+        foreach ($d in $deployments) {
+            # A collection the site did not have when it was checked, made as the package says.
+            if (-not $d.Exists -and $PSCmdlet.ShouldProcess($d.Collection, "Create the $($d.New.Kind.ToLower()) collection")) {
+                try {
+                    Write-Step "Creating the $($d.New.Kind.ToLower()) collection $($d.Collection), limited to $($d.New.Limiting)..."
+                    $made = & "New-CM$($d.New.Kind)Collection" -Name $d.Collection -LimitingCollectionName $d.New.Limiting `
+                        -RefreshType Periodic -RefreshSchedule (New-CMSchedule -RecurInterval Days -RecurCount 1)
+                    Write-Output "Created the collection $($d.Collection)."
+                    foreach ($g in $d.New.Groups) {
+                        # A WQL string: backslash and quote escaped.
+                        $value = $g.Replace('\', '\\').Replace('"', '\"')
+                        if ($d.New.Kind -eq 'User') {
+                            $wql = "select SMS_R_USER.ResourceID,SMS_R_USER.ResourceType,SMS_R_USER.Name,SMS_R_USER.UniqueUserName,SMS_R_USER.WindowsNTDomain from SMS_R_User where SMS_R_User.SecurityGroupName = `"$value`""
+                        }
+                        else {
+                            $wql = "select SMS_R_SYSTEM.ResourceID,SMS_R_SYSTEM.ResourceType,SMS_R_SYSTEM.Name,SMS_R_SYSTEM.SMSUniqueIdentifier,SMS_R_SYSTEM.ResourceDomainORWorkgroup,SMS_R_SYSTEM.Client from SMS_R_System where SMS_R_System.SystemGroupName = `"$value`""
+                        }
+                        & "Add-CM$($d.New.Kind)CollectionQueryMembershipRule" -CollectionName $d.Collection -RuleName $g -QueryExpression $wql
+                        Write-Output "Added the members of $g to $($d.Collection)."
+                    }
+                    $parts = @($d.New.Folder -split '[\\/]' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+                    if ($parts.Count) {
+                        $path = "$($SiteCode):\$($d.New.Kind)Collection"
+                        foreach ($part in $parts) {
+                            if (-not (Test-Path -LiteralPath "$path\$part")) {
+                                New-Item -Path $path -Name $part -ItemType Directory | Out-Null
+                                Write-Output "Made the folder $path\$part."
+                            }
+                            $path = "$path\$part"
+                        }
+                        Move-CMObject -FolderPath $path -InputObject $made
+                        Write-Output "Moved the collection $($d.Collection) to $path."
+                    }
+                    Invoke-CMCollectionUpdate -Name $d.Collection
+                }
+                catch {
+                    Write-Warning "The collection $($d.Collection) was not made in full ($($_.Exception.Message)). Check it in the console."
+                    if (-not (Get-CMCollection -Name $d.Collection)) { continue }
+                }
+            }
+            if ($PSCmdlet.ShouldProcess($d.Collection, "Deploy the application as $($d.Purpose)")) {
+                try {
+                    Write-Step "Deploying to $($d.Collection) as $($d.Purpose)..."
+                    $deploy = @{
+                        Name = $ApplicationName; CollectionName = $d.Collection; DeployAction = 'Install'
+                        DeployPurpose = $d.Purpose; UserNotification = $d.Notification
+                        AvailableDateTime = $now; TimeBaseOn = 'LocalTime'
+                    }
+                    if ($d.Purpose -eq 'Required') {
+                        $deploy.DeadlineDateTime = $now.AddDays($d.Deadline)
+                        $deploy.OverrideServiceWindow = $d.Override
+                        $deploy.RebootOutsideServiceWindow = $d.Reboot
+                    }
+                    New-CMApplicationDeployment @deploy | Out-Null
+                    Write-Output "Deployed $ApplicationName to $($d.Collection) as $($d.Purpose)."
+                }
+                catch {
+                    Write-Warning "$ApplicationName was created, but not deployed to $($d.Collection) ($($_.Exception.Message)). Deploy it in the console."
+                }
+            }
+        }
+    }"#;
+
+/// A deployment's collection to make, as the script's data: `$null` for none. The folder
+/// takes `{vendor}` and `{name}` as the application's does; one it cannot use is left out,
+/// as validation says.
+fn new_collection(
+    new: Option<&adtwrap_types::CmNewCollection>,
+    vendor: &str,
+    name: &str,
+) -> String {
+    let Some(n) = new else {
+        return "$null".into();
+    };
+    let folder = n
+        .folder
+        .as_deref()
+        .and_then(|f| folder_path(f, vendor, name).ok().flatten());
+    let groups: Vec<String> = n
+        .ad_groups
+        .iter()
+        .map(|g| g.trim())
+        .filter(|g| !g.is_empty())
+        .map(quote)
+        .collect();
+    format!(
+        "@{{ Kind = '{}'; Folder = {}; Limiting = {}; Groups = @({}) }}",
+        n.kind.cmdlet(),
+        opt(folder.as_deref()),
+        quote(n.limiting()),
+        groups.join(", ")
+    )
+}
+
 fn opt(v: Option<&str>) -> String {
     v.filter(|s| !s.trim().is_empty())
         .map(|s| quote(s.trim()))
@@ -144,13 +263,14 @@ pub fn render(p: &Project, info: &SccmInfo<'_>) -> String {
         .map(|d| {
             let required = d.purpose == adtwrap_types::CmPurpose::Required;
             format!(
-                "@{{ Collection = {}; Purpose = '{}'; Notification = '{}'; Deadline = {}; Override = ${}; Reboot = ${} }}",
+                "@{{ Collection = {}; Purpose = '{}'; Notification = '{}'; Deadline = {}; Override = ${}; Reboot = ${}; New = {} }}",
                 quote(d.collection.trim()),
                 d.purpose.cmdlet(),
                 d.notification.cmdlet(),
                 if required { d.deadline_days.unwrap_or(0) } else { 0 },
                 required && d.override_service_window,
                 required && d.reboot_outside_service_window,
+                new_collection(d.create.as_ref(), &p.app.vendor, &p.app.name),
             )
         })
         .collect::<Vec<_>>();
@@ -168,43 +288,12 @@ pub fn render(p: &Project, info: &SccmInfo<'_>) -> String {
     let collections_check = if deployments.is_empty() {
         String::new()
     } else {
-        "\n    if (-not $NoDeployment) {\n        foreach ($d in $deployments) {\n            if (-not (Get-CMCollection -Name $d.Collection)) {\n                throw \"No collection named $($d.Collection) in Configuration Manager. Nothing was copied.\"\n            }\n        }\n    }".to_string()
+        COLLECTIONS_CHECK.to_string()
     };
     let deploy = if deployments.is_empty() {
         String::new()
     } else {
-        r#"
-    if ($NoDeployment) {{
-        Write-Output 'The deployments were left out (-NoDeployment): deploy the application in the console.'
-    }}
-    else {{
-        # The times count from now, as the package's deployments are set in days.
-        $now = Get-Date
-        foreach ($d in $deployments) {{
-            if ($PSCmdlet.ShouldProcess($d.Collection, "Deploy the application as $($d.Purpose)")) {{
-                try {{
-                    Write-Step "Deploying to $($d.Collection) as $($d.Purpose)..."
-                    $deploy = @{{
-                        Name = $ApplicationName; CollectionName = $d.Collection; DeployAction = 'Install'
-                        DeployPurpose = $d.Purpose; UserNotification = $d.Notification
-                        AvailableDateTime = $now; TimeBaseOn = 'LocalTime'
-                    }}
-                    if ($d.Purpose -eq 'Required') {{
-                        $deploy.DeadlineDateTime = $now.AddDays($d.Deadline)
-                        $deploy.OverrideServiceWindow = $d.Override
-                        $deploy.RebootOutsideServiceWindow = $d.Reboot
-                    }}
-                    New-CMApplicationDeployment @deploy | Out-Null
-                    Write-Output "Deployed $ApplicationName to $($d.Collection) as $($d.Purpose)."
-                }}
-                catch {{
-                    Write-Warning "$ApplicationName was created, but not deployed to $($d.Collection) ($($_.Exception.Message)). Deploy it in the console."
-                }}
-            }}
-        }}
-    }}"#
-        .replace("{{", "{")
-        .replace("}}", "}")
+        DEPLOY.to_string()
     };
     let mut rules = Vec::new();
     if let Some(mb) = cm.min_free_disk_mb {
@@ -519,7 +608,7 @@ mod tests {
             CmDeployment::default(),
         ];
         let s = render(&p, &info(&[]));
-        assert!(s.contains("$deployments = @(@{ Collection = 'Pilot''s devices'; Purpose = 'Available'; Notification = 'DisplayAll'; Deadline = 0; Override = $false; Reboot = $false }, @{ Collection = 'All Workstations'; Purpose = 'Required'; Notification = 'DisplayAll'; Deadline = 3; Override = $true; Reboot = $false })"));
+        assert!(s.contains("$deployments = @(@{ Collection = 'Pilot''s devices'; Purpose = 'Available'; Notification = 'DisplayAll'; Deadline = 0; Override = $false; Reboot = $false; New = $null }, @{ Collection = 'All Workstations'; Purpose = 'Required'; Notification = 'DisplayAll'; Deadline = 3; Override = $true; Reboot = $false; New = $null })"));
         // Every collection is looked for before anything is copied.
         let check = s.find("Get-CMCollection -Name $d.Collection").unwrap();
         assert!(check < s.find("Copy the package content").unwrap());
@@ -534,6 +623,55 @@ mod tests {
             "if ($NoDeployment) {\r\n        Write-Output 'The deployments were left out"
         ));
         assert!(!s.contains("{{") && !s.contains("}}"));
+    }
+
+    #[test]
+    fn a_missing_collection_is_made_with_its_groups_and_folder() {
+        use adtwrap_types::{CmCollectionKind, CmDeployment, CmNewCollection};
+        let mut p = Project::new(App::new("Contoso", "Tool", "1"));
+        p.configmgr.deployments = vec![
+            CmDeployment {
+                collection: "Tool users".into(),
+                create: Some(CmNewCollection {
+                    kind: CmCollectionKind::User,
+                    folder: Some("Apps/{vendor}".into()),
+                    limiting: None,
+                    ad_groups: vec!["CORP\\App-Tool".into(), " ".into()],
+                }),
+                ..Default::default()
+            },
+            CmDeployment {
+                collection: "Tool devices".into(),
+                create: Some(CmNewCollection {
+                    folder: Some("..".into()),
+                    limiting: Some("Workstations".into()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        ];
+        let s = render(&p, &info(&[]));
+        assert!(s.contains("New = @{ Kind = 'User'; Folder = 'Apps\\Contoso'; Limiting = 'All Users'; Groups = @('CORP\\App-Tool') }"));
+        assert!(s.contains(
+            "New = @{ Kind = 'Device'; Folder = ''; Limiting = 'Workstations'; Groups = @() }"
+        ));
+        // Missing and not to be made stops it; the limiting collection must be there.
+        let check = s.find("if (-not $d.New) {").unwrap();
+        assert!(s.find("No collection named $($d.New.Limiting)").unwrap() > check);
+        assert!(check < s.find("Copy the package content").unwrap());
+        // Made, given members and moved before its deployment.
+        let made = s.find("& \"New-CM$($d.New.Kind)Collection\"").unwrap();
+        let rule = s
+            .find("& \"Add-CM$($d.New.Kind)CollectionQueryMembershipRule\"")
+            .unwrap();
+        let moved = s
+            .find("Move-CMObject -FolderPath $path -InputObject $made")
+            .unwrap();
+        let deployed = s.find("New-CMApplicationDeployment @deploy").unwrap();
+        assert!(made < rule && rule < moved && moved < deployed);
+        assert!(s.contains("SMS_R_User.SecurityGroupName = `\"$value`\""));
+        assert!(s.contains("SMS_R_System.SystemGroupName = `\"$value`\""));
+        assert!(s.contains("$path = \"$($SiteCode):\\$($d.New.Kind)Collection\""));
     }
 
     #[test]

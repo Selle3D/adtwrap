@@ -122,10 +122,11 @@ finally {
 }
 "#;
 
-/// The application folders: `SMS_ObjectContainerNode` with object type 6000.
+/// The console folders of one kind: `SMS_ObjectContainerNode` with the object type
+/// `ADTWRAP_FOLDER_TYPE` (6000 applications, 5000 device and 5001 user collections).
 const FOLDERS_QUERY: &str = r#"
     $nodes = Get-CimInstance -CimSession $session -Namespace $namespace `
-        -ClassName SMS_ObjectContainerNode -Filter 'ObjectType = 6000'
+        -ClassName SMS_ObjectContainerNode -Filter ('ObjectType = ' + [int]$env:ADTWRAP_FOLDER_TYPE)
     ConvertTo-Json -Compress -InputObject @($nodes | ForEach-Object {
         @{ id = [int64]$_.ContainerNodeID; parent = [int64]$_.ParentContainerNodeID; name = [string]$_.Name }
     })
@@ -138,6 +139,13 @@ const APPLICATIONS_QUERY: &str = r#"
     ConvertTo-Json -Compress -InputObject @($apps | ForEach-Object {
         @{ name = [string]$_.LocalizedDisplayName; retired = [bool]$_.IsExpired }
     })
+"#;
+
+/// The Active Directory groups the site has discovered, as `DOMAIN\Group`.
+const AD_GROUPS_QUERY: &str = r#"
+    $groups = Get-CimInstance -CimSession $session -Namespace $namespace `
+        -ClassName SMS_R_UserGroup -Property UniqueUsergroupName
+    ConvertTo-Json -Compress -InputObject @($groups | ForEach-Object { [string]$_.UniqueUsergroupName })
 "#;
 
 /// The distribution point groups, by name.
@@ -306,7 +314,37 @@ fn site_query_with(
 /// The application folders under Software Library › Applications of the company's site,
 /// as `A\B` paths sorted by name, read as the user adtwrap runs as.
 pub fn sccm_folders(company: &Company) -> Result<Vec<String>> {
-    let text = site_query(company, FOLDERS_QUERY, "folders")?;
+    sccm_folders_of(company, FolderKind::Applications)
+}
+
+/// What a console folder holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum FolderKind {
+    Applications,
+    DeviceCollections,
+    UserCollections,
+}
+
+impl FolderKind {
+    fn object_type(self) -> &'static str {
+        match self {
+            Self::Applications => "6000",
+            Self::DeviceCollections => "5000",
+            Self::UserCollections => "5001",
+        }
+    }
+}
+
+/// The console folders of `kind` of the company's site, as `A\B` paths sorted by name,
+/// read as the user adtwrap runs as.
+pub fn sccm_folders_of(company: &Company, kind: FolderKind) -> Result<Vec<String>> {
+    let text = site_query_with(
+        company,
+        FOLDERS_QUERY,
+        "folders",
+        &[("ADTWRAP_FOLDER_TYPE", kind.object_type())],
+    )?;
     let nodes: Vec<FolderNode> = serde_json::from_str(&text)
         .map_err(|e| Error::Other(format!("the folder list could not be read: {e}")))?;
     Ok(folder_paths(&nodes))
@@ -355,6 +393,18 @@ pub fn sccm_collections(company: &Company) -> Result<Vec<SiteCollection>> {
     all.retain(|c| !c.name.trim().is_empty());
     all.sort_by_key(|c| (c.kind != "device", c.name.to_lowercase()));
     Ok(all)
+}
+
+/// The Active Directory groups the company's site has discovered, as `DOMAIN\Group`
+/// sorted by name, read as the user adtwrap runs as.
+pub fn sccm_ad_groups(company: &Company) -> Result<Vec<String>> {
+    let text = site_query(company, AD_GROUPS_QUERY, "AD groups")?;
+    let mut groups: Vec<String> = serde_json::from_str(&text)
+        .map_err(|e| Error::Other(format!("the AD group list could not be read: {e}")))?;
+    groups.retain(|g| !g.trim().is_empty());
+    groups.sort_by_key(|g| g.to_lowercase());
+    groups.dedup();
+    Ok(groups)
 }
 
 /// The distribution point groups of the company's site, sorted by name, read as the user

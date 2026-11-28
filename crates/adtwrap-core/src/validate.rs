@@ -496,6 +496,42 @@ fn validate_configmgr(project: &Project, out: &mut Vec<Diagnostic>) {
                 format!("{name} has a deployment above already; a collection gets one deployment of an application"),
             ));
         }
+        if let Some(new) = &d.create {
+            for (g, group) in new.ad_groups.iter().enumerate() {
+                let group = group.trim();
+                let at = format!("configmgr.deployments[{i}].create.ad_groups[{g}]");
+                let parts: Vec<&str> = group.split('\\').collect();
+                if group.is_empty() {
+                    out.push(Diagnostic::warning(
+                        at,
+                        "the AD group row is empty and is left out",
+                    ));
+                } else if parts.len() != 2
+                    || parts.iter().any(|p| p.trim().is_empty())
+                    || group.chars().any(|c| c == '"' || c.is_control())
+                {
+                    out.push(Diagnostic::error(
+                        at,
+                        format!("{group} is not an AD group as Configuration Manager names it: DOMAIN\\Group"),
+                    ));
+                }
+            }
+            if let Some(folder) = new.folder.as_deref() {
+                let bad = folder.split(['\\', '/']).map(str::trim).find(|p| {
+                    *p == "."
+                        || *p == ".."
+                        || p.chars().any(|c| {
+                            c.is_control() || matches!(c, '*' | '?' | '"' | '<' | '>' | '|' | ':')
+                        })
+                });
+                if let Some(part) = bad {
+                    out.push(Diagnostic::error(
+                        format!("configmgr.deployments[{i}].create.folder"),
+                        format!("the folder name {part} is one Configuration Manager refuses"),
+                    ));
+                }
+            }
+        }
         if d.purpose == adtwrap_types::CmPurpose::Available
             && (d.deadline_days.is_some()
                 || d.override_service_window
@@ -2480,6 +2516,38 @@ mod tests {
         );
         p.configmgr.deployments.truncate(1);
         p.configmgr.deployments[0].purpose = CmPurpose::Required;
+        p.configmgr.deployments[0].create = Some(adtwrap_types::CmNewCollection {
+            ad_groups: vec!["CORP\\App-Pilot".into(), "App-Pilot".into(), " ".into()],
+            folder: Some("Apps\\..".into()),
+            ..Default::default()
+        });
+        let d: Vec<_> = run(&p, &["7z.msi"])
+            .into_iter()
+            .filter(|d| d.location.starts_with("configmgr.deployments"))
+            .map(|d| (d.location, d.severity))
+            .collect();
+        assert_eq!(
+            d,
+            [
+                (
+                    "configmgr.deployments[0].create.ad_groups[1]".to_string(),
+                    Severity::Error
+                ),
+                (
+                    "configmgr.deployments[0].create.ad_groups[2]".to_string(),
+                    Severity::Warning
+                ),
+                (
+                    "configmgr.deployments[0].create.folder".to_string(),
+                    Severity::Error
+                ),
+            ]
+        );
+        p.configmgr.deployments[0].create = Some(adtwrap_types::CmNewCollection {
+            ad_groups: vec!["CORP\\App-Pilot".into()],
+            folder: Some("Apps\\Pilot".into()),
+            ..Default::default()
+        });
         assert!(
             run(&p, &["7z.msi"])
                 .iter()

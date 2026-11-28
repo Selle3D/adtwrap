@@ -403,8 +403,15 @@ struct SiteCollection {
 #[derive(Clone, Copy)]
 struct SiteCollections {
     all: RwSignal<Vec<SiteCollection>>,
-    note: RwSignal<Option<Result<String, String>>>,
-    reading: RwSignal<bool>,
+    /// The console folders under Device Collections and User Collections.
+    device_folders: RwSignal<Vec<String>>,
+    user_folders: RwSignal<Vec<String>>,
+    /// The AD groups the site has discovered, as `DOMAIN\Group`.
+    groups: RwSignal<Vec<String>>,
+    /// What each reading came to, in the order they finished.
+    notes: RwSignal<Vec<Result<String, String>>>,
+    /// Readings not finished yet.
+    pending: RwSignal<u8>,
 }
 
 fn site_collections() -> SiteCollections {
@@ -419,8 +426,11 @@ fn site_collections() -> SiteCollections {
             let owner = Owner::new_root(None);
             let all = owner.with(|| SiteCollections {
                 all: RwSignal::new(Vec::new()),
-                note: RwSignal::new(None),
-                reading: RwSignal::new(false),
+                device_folders: RwSignal::new(Vec::new()),
+                user_folders: RwSignal::new(Vec::new()),
+                groups: RwSignal::new(Vec::new()),
+                notes: RwSignal::new(Vec::new()),
+                pending: RwSignal::new(0),
             });
             if let Some(current) = current {
                 current.set();
@@ -431,35 +441,95 @@ fn site_collections() -> SiteCollections {
     })
 }
 
-/// "Read collections": asks the site for its collections.
+/// How many of `what` were read: `3 collections`.
+fn counted(n: usize, one: &str, many: &str) -> String {
+    match n {
+        1 => format!("1 {one}"),
+        n => format!("{n} {many}"),
+    }
+}
+
+/// "Read from the site": the collections, the collection folders and the AD groups, read
+/// side by side as each takes a while.
 fn read_collections_button(c: crate::state::Ctx) -> impl IntoView {
     let s = site_collections();
     let read = move |_| {
         let Some(dir) = c.project_dir() else { return };
-        s.reading.set(true);
-        s.note.set(None);
+        s.pending.set(4);
+        s.notes.set(Vec::new());
+        let done = move |r: Result<String, String>| {
+            s.notes.update(|n| n.push(r));
+            s.pending.update(|p| *p = p.saturating_sub(1));
+        };
+        let d = dir.clone();
         leptos::task::spawn_local(async move {
-            let r: Result<Vec<SiteCollection>, String> = crate::api::call(
-                "sccm_collections",
-                serde_json::json!({ "project_dir": dir }),
-            )
-            .await;
-            s.reading.set(false);
-            s.note.set(Some(r.map(|list| {
-                let text = match list.len() {
-                    0 => "The site has no collections.".to_string(),
-                    1 => "1 collection read from the site.".to_string(),
-                    n => format!("{n} collections read from the site."),
-                };
+            let r: Result<Vec<SiteCollection>, String> =
+                crate::api::call("sccm_collections", serde_json::json!({ "project_dir": d })).await;
+            done(r.map(|list| {
+                let text = counted(list.len(), "collection", "collections");
                 s.all.set(list);
                 text
-            })));
+            }));
+        });
+        for (kind, list, one, many) in [
+            (
+                "device-collections",
+                s.device_folders,
+                "device collection folder",
+                "device collection folders",
+            ),
+            (
+                "user-collections",
+                s.user_folders,
+                "user collection folder",
+                "user collection folders",
+            ),
+        ] {
+            let d = dir.clone();
+            leptos::task::spawn_local(async move {
+                let r: Result<Vec<String>, String> = crate::api::call(
+                    "sccm_folders",
+                    serde_json::json!({ "project_dir": d, "kind": kind }),
+                )
+                .await;
+                done(r.map(|l| {
+                    let text = counted(l.len(), one, many);
+                    list.set(l);
+                    text
+                }));
+            });
+        }
+        leptos::task::spawn_local(async move {
+            let r: Result<Vec<String>, String> =
+                crate::api::call("sccm_ad_groups", serde_json::json!({ "project_dir": dir })).await;
+            done(r.map(|l| {
+                let text = counted(l.len(), "AD group", "AD groups");
+                s.groups.set(l);
+                text
+            }));
         });
     };
     view! {
-        <button class="btn small" type="button" title="Reads the device and user collections of the Configuration Manager site"
-            prop:disabled=move || s.reading.get() on:click=read>
-            {move || if s.reading.get() { "Reading…" } else { "Read collections" }}</button>
+        <button class="btn small" type="button" title="Reads the site's device and user collections, their folders and the AD groups it has discovered"
+            prop:disabled=move || s.pending.get() != 0 on:click=read>
+            {move || if s.pending.get() > 0 { "Reading…" } else { "Read from the site" }}</button>
+    }
+}
+
+/// What the last reading from the site came to.
+fn site_collections_note() -> impl IntoView {
+    let s = site_collections();
+    move || {
+        let notes = s.notes.get();
+        let ok: Vec<String> = notes
+            .iter()
+            .filter_map(|r| r.as_ref().ok().cloned())
+            .collect();
+        let errors: Vec<String> = notes.into_iter().filter_map(Result::err).collect();
+        view! {
+            {(!ok.is_empty()).then(|| view! { <p class="hint">{format!("Read from the site: {}.", ok.join(", "))}</p> })}
+            {errors.into_iter().map(|e| view! { <p class="field-error" role="alert">{e}</p> }).collect_view()}
+        }
     }
 }
 
@@ -700,9 +770,14 @@ const CM_NOTIFICATION: &[(&str, &str)] = &[
     ("hide-all", "Hide in Software Center and all notifications"),
 ];
 
+/// What a new collection holds.
+const CM_KIND: &[(&str, &str)] = &[("device", "Devices"), ("user", "Users")];
+
 /// The collections the open package is deployed to by Publish-SCCM.ps1.
 pub fn configmgr_deployments() -> impl IntoView {
-    use adtwrap_types::{CmDeployment, CmNotification, CmPurpose};
+    use adtwrap_types::{
+        CmCollectionKind, CmDeployment, CmNewCollection, CmNotification, CmPurpose,
+    };
     let c = ctx();
     let s = site_collections();
     let count = move || {
@@ -734,6 +809,123 @@ pub fn configmgr_deployments() -> impl IntoView {
             })
         };
         let required = move || get(i).purpose == CmPurpose::Required;
+        // The collection to make when the site has none of that name.
+        let new_on = move || get(i).create.is_some();
+        let new_get = move || get(i).create.unwrap_or_default();
+        let new_set = move |f: fn(&mut CmNewCollection, String), v: String| {
+            c.edit_at(format!("configmgr.deployments[{i}].create"), move |p| {
+                if let Some(n) = p
+                    .configmgr
+                    .deployments
+                    .get_mut(i)
+                    .and_then(|d| d.create.as_mut())
+                {
+                    f(n, v)
+                }
+            })
+        };
+        let kind_key = move || crate::widgets::tag(&new_get().kind);
+        let limit_picker = move || {
+            let kind = kind_key();
+            let list: Vec<SiteCollection> = s
+                .all
+                .with(|l| l.iter().filter(|x| x.kind == kind).cloned().collect());
+            (!list.is_empty()).then(|| view! {
+                <select aria-label=format!("Deployment {} limiting collection from the site", i + 1) prop:disabled=move || c.read_only()
+                    prop:value=move || {
+                        let n = new_get().limiting().to_string();
+                        if s.all.with(|l| l.iter().any(|x| x.name == n)) { n } else { String::new() }
+                    }
+                    on:change=move |ev| {
+                        let v = event_target_value(&ev);
+                        if !v.is_empty() { new_set(|n, v| n.limiting = Some(v), v) }
+                    }>
+                    <option value="" disabled=true>"Pick a collection…"</option>
+                    {list.into_iter().map(|x| view! { <option value=x.name.clone()>{x.name.clone()}</option> }).collect_view()}
+                </select>
+            })
+        };
+        let folders = move || {
+            if new_get().kind == CmCollectionKind::User {
+                s.user_folders.get()
+            } else {
+                s.device_folders.get()
+            }
+        };
+        let folder_picker = move || {
+            let list = folders();
+            (!list.is_empty()).then(|| view! {
+                <select aria-label=format!("Deployment {} collection folder from the site", i + 1) prop:disabled=move || c.read_only()
+                    prop:value=move || {
+                        let f = new_get().folder.unwrap_or_default();
+                        if f.trim().is_empty() { "\u{0}root".to_string() }
+                        else if folders().contains(&f) { f }
+                        else { String::new() }
+                    }
+                    on:change=move |ev| {
+                        let v = event_target_value(&ev);
+                        if v.is_empty() { return; }
+                        new_set(|n, v| n.folder = (v != "\u{0}root").then_some(v), v)
+                    }>
+                    <option value="" disabled=true>"Pick a folder…"</option>
+                    <option value="\u{0}root">"(Root)"</option>
+                    {list.into_iter().map(|f| view! { <option value=f.clone()>{f.clone()}</option> }).collect_view()}
+                </select>
+            })
+        };
+        let groups = move || new_get().ad_groups.len();
+        let group_row = move |j: usize| {
+            let at = format!("configmgr.deployments[{i}].create.ad_groups[{j}]");
+            let group = move || new_get().ad_groups.get(j).cloned().unwrap_or_default();
+            let set_group = move |v: String| {
+                c.edit_at(
+                    format!("configmgr.deployments[{i}].create.ad_groups[{j}]"),
+                    move |p| {
+                        if let Some(g) = p
+                            .configmgr
+                            .deployments
+                            .get_mut(i)
+                            .and_then(|d| d.create.as_mut())
+                            .and_then(|n| n.ad_groups.get_mut(j))
+                        {
+                            *g = v
+                        }
+                    },
+                )
+            };
+            let pick = move || {
+                (!s.groups.with(Vec::is_empty)).then(|| view! {
+                    <select aria-label=format!("Deployment {} AD group {} from the site", i + 1, j + 1) prop:disabled=move || c.read_only()
+                        prop:value=move || {
+                            let g = group();
+                            if s.groups.with(|l| l.contains(&g)) { g } else { String::new() }
+                        }
+                        on:change=move |ev| {
+                            let v = event_target_value(&ev);
+                            if !v.is_empty() { set_group(v) }
+                        }>
+                        <option value="" disabled=true>"Pick an AD group…"</option>
+                        {s.groups.get().into_iter().map(|g| view! { <option value=g.clone()>{g.clone()}</option> }).collect_view()}
+                    </select>
+                })
+            };
+            view! {
+                <div class="row-actions" data-key=at>
+                    <input type="text" class="mono" placeholder="DOMAIN\\Group" aria-label=format!("Deployment {} AD group {}", i + 1, j + 1)
+                        prop:value=group prop:readOnly=move || c.read_only()
+                        on:input=move |ev| set_group(event_target_value(&ev)) />
+                    {pick}
+                    <button class="btn small" type="button" prop:disabled=move || c.read_only()
+                        on:click=move |_| c.edit_at(format!("configmgr.deployments[{i}].create.ad_groups"), move |p| {
+                            if let Some(n) = p.configmgr.deployments.get_mut(i).and_then(|d| d.create.as_mut())
+                                && j < n.ad_groups.len()
+                            {
+                                n.ad_groups.remove(j);
+                            }
+                        })>"Remove"</button>
+                </div>
+            }
+        };
         let picker = move || {
             (!s.all.with(Vec::is_empty)).then(|| {
                 let group = |kind: &'static str, label: &'static str| {
@@ -826,23 +1018,78 @@ pub fn configmgr_deployments() -> impl IntoView {
                         </label>
                     </Show>
                 </div>
+                <div class="toggles mt-10">
+                    <label class="toggle">
+                        <input type="checkbox" prop:checked=new_on prop:disabled=move || c.read_only()
+                            on:change=move |ev| {
+                                let on = event_target_checked(&ev);
+                                c.edit_at(format!("configmgr.deployments[{i}].create"), move |p| {
+                                    if let Some(d) = p.configmgr.deployments.get_mut(i) {
+                                        d.create = on.then(CmNewCollection::default);
+                                    }
+                                })
+                            } />
+                        <span>"Make the collection when the site has none of that name"<small>"Publish-SCCM.ps1 makes it before it deploys; a collection that is there is used as it is."</small></span>
+                    </label>
+                </div>
+                <Show when=new_on>
+                    <div class="grid" data-key=format!("configmgr.deployments[{i}].create")>
+                        <div class="field">
+                            <label>"Collection of"</label>
+                            <select aria-label=format!("Deployment {} new collection of", i + 1) prop:disabled=move || c.read_only()
+                                prop:value=kind_key
+                                on:change=move |ev| new_set(|n, v| n.kind = crate::widgets::untag::<CmCollectionKind>(&v).unwrap_or_default(), event_target_value(&ev))>
+                                {CM_KIND.iter().map(|(v, t)| view! { <option value=*v>{*t}</option> }).collect_view()}
+                            </select>
+                        </div>
+                        <div class="field wide">
+                            <label>"Limited to"</label>
+                            <div class="row-actions">
+                                <input type="text" aria-label=format!("Deployment {} limiting collection", i + 1)
+                                    placeholder=move || if new_get().kind == CmCollectionKind::User { "All Users" } else { "All Systems" }
+                                    prop:value=move || new_get().limiting.unwrap_or_default() prop:readOnly=move || c.read_only()
+                                    on:input=move |ev| new_set(|n, v| n.limiting = (!v.trim().is_empty()).then_some(v), event_target_value(&ev)) />
+                                {limit_picker}
+                            </div>
+                        </div>
+                        <div class="field wide" data-key=format!("configmgr.deployments[{i}].create.folder")>
+                            <label>"Folder"</label>
+                            <div class="row-actions">
+                                <input type="text" aria-label=format!("Deployment {} collection folder", i + 1)
+                                    placeholder=move || if new_get().kind == CmCollectionKind::User { "User Collections root" } else { "Device Collections root" }
+                                    prop:value=move || new_get().folder.unwrap_or_default() prop:readOnly=move || c.read_only()
+                                    on:input=move |ev| new_set(|n, v| n.folder = (!v.trim().is_empty()).then_some(v), event_target_value(&ev)) />
+                                {folder_picker}
+                            </div>
+                            <span class="inherit">"Under Assets and Compliance › Device Collections or User Collections; missing folders are made. {vendor} and {name} are the package's."</span>
+                        </div>
+                    </div>
+                    <h4 class="delivery-sub">"AD groups"</h4>
+                    <p class="note gap-below">{move || if new_get().kind == CmCollectionKind::User {
+                        "Each group's users join through a query rule on SMS_R_User.SecurityGroupName."
+                    } else {
+                        "Each group's computers join through a query rule on SMS_R_System.SystemGroupName."
+                    }}" Configuration Manager must have discovered the group's members."</p>
+                    <For each=move || 0..groups() key=|j| *j children=group_row />
+                    <div class="row-actions">
+                        <button class="btn small" type="button" prop:disabled=move || c.read_only()
+                            on:click=move |_| new_set(|n, _| n.ad_groups.push(String::new()), String::new())>"+ AD group"</button>
+                    </div>
+                </Show>
             </div>
         }
     };
     view! {
         <section class="group">
             <h3>"Deployments"</h3>
-            <p class="note gap-below">"Made by Publish-SCCM.ps1 once the application is distributed, each available from the publish. Every collection must be in the site: the publish stops before it copies anything if one is not."</p>
+            <p class="note gap-below">"Made by Publish-SCCM.ps1 once the application is distributed, each available from the publish. A collection the site does not have is made when its row says so; otherwise the publish stops before it copies anything."</p>
             <For each=move || 0..count() key=|i| *i children=row />
             <div class="row-actions">
                 <button class="btn small" type="button" prop:disabled=move || c.read_only()
                     on:click=move |_| c.edit_at("configmgr.deployments", |p| p.configmgr.deployments.push(CmDeployment::default()))>"+ Deployment"</button>
                 {read_collections_button(c)}
             </div>
-            {move || s.note.get().map(|r| match r {
-                Ok(t) => view! { <p class="hint">{t}</p> }.into_any(),
-                Err(e) => view! { <p class="field-error" role="alert">{e}</p> }.into_any(),
-            })}
+            {site_collections_note()}
         </section>
     }
 }

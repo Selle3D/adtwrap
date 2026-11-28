@@ -1170,6 +1170,62 @@ pub struct CmDeployment {
     /// For a required deployment: restart outside the maintenance windows.
     #[serde(default, skip_serializing_if = "is_false")]
     pub reboot_outside_service_window: bool,
+    /// The collection to make when the site has none of that name; none: it must be there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub create: Option<CmNewCollection>,
+}
+
+/// A collection Publish-SCCM.ps1 makes for a deployment when it is missing. One that is
+/// there already is used as it is.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CmNewCollection {
+    #[serde(default)]
+    pub kind: CmCollectionKind,
+    /// The console folder under Device Collections or User Collections, such as
+    /// `Applications\{vendor}`; missing folders are made. None: the root.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+    /// The collection it is limited to; All Systems or All Users when not set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limiting: Option<String>,
+    /// Active Directory groups, as `DOMAIN\Group`, whose members join it through a query
+    /// rule each: users by `SecurityGroupName`, devices by `SystemGroupName`. Configuration
+    /// Manager must have discovered the groups' members.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ad_groups: Vec<String>,
+}
+
+impl CmNewCollection {
+    /// The collection it is limited to, or the kind's whole: All Systems, All Users.
+    pub fn limiting(&self) -> &str {
+        match self.limiting.as_deref().map(str::trim) {
+            Some(l) if !l.is_empty() => l,
+            _ => match self.kind {
+                CmCollectionKind::Device => "All Systems",
+                CmCollectionKind::User => "All Users",
+            },
+        }
+    }
+}
+
+/// Devices or users.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CmCollectionKind {
+    #[default]
+    Device,
+    User,
+}
+
+impl CmCollectionKind {
+    /// As the cmdlets and the site drive name it: `Device`, `User`.
+    pub fn cmdlet(self) -> &'static str {
+        match self {
+            Self::Device => "Device",
+            Self::User => "User",
+        }
+    }
 }
 
 /// Whether the user installs it or it is installed (`-DeployPurpose`).

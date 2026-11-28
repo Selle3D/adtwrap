@@ -547,6 +547,39 @@ fn configmgr_lines(p: &Project) -> Vec<String> {
                 }
                 adtwrap_types::CmNotification::HideAll => ", hidden in Software Center",
             };
+            let made = d
+                .create
+                .as_ref()
+                .map(|n| {
+                    let groups: Vec<String> = n
+                        .ad_groups
+                        .iter()
+                        .map(|g| g.trim())
+                        .filter(|g| !g.is_empty())
+                        .map(|g| format!("`{g}`"))
+                        .collect();
+                    format!(
+                        " (made when missing: a {} collection limited to `{}`{}{})",
+                        match n.kind {
+                            adtwrap_types::CmCollectionKind::Device => "device",
+                            adtwrap_types::CmCollectionKind::User => "user",
+                        },
+                        n.limiting(),
+                        n.folder
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|f| !f.is_empty())
+                            .map(|f| format!(", in the folder `{f}`"))
+                            .unwrap_or_default(),
+                        if groups.is_empty() {
+                            String::new()
+                        } else {
+                            format!(", members of {}", groups.join(", "))
+                        }
+                    )
+                })
+                .unwrap_or_default();
+            let notify = format!("{made}{notify}");
             match d.purpose {
                 adtwrap_types::CmPurpose::Available => {
                     format!("Available to `{}`{notify}", d.collection.trim())

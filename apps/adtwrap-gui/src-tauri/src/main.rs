@@ -137,6 +137,7 @@ fn main() {
             commands::sccm_applications,
             commands::sccm_dp_groups,
             commands::sccm_collections,
+            commands::sccm_ad_groups,
             commands::sccm_status,
             commands::winget_search,
             commands::winget_versions,
