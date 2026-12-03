@@ -68,6 +68,10 @@ CHAPTERS = [
         "intro": [
             "With a package open, the window has a title bar, the step rail, the step panel, the live "
             "preview and a status bar. The numbers in the picture match the table below it.",
+            "On Build, Test and Publish the pane on the right has tabs of its own: what the next build "
+            "changes and the build's log, a test run's details and log, and what each deployment tool "
+            "gets and the publish log. Its <b>Script</b> tab is the live preview. A dot on a tab means "
+            "something it follows is running now.",
         ],
         "sections": [
             {
@@ -104,7 +108,9 @@ CHAPTERS = [
                 "heading": "Messages and undo",
                 "text": [
                     "Short messages appear at the bottom right after an action, e.g. which toolkit a build used. "
-                    "A message after a change may offer to undo it. Problems are listed at the top of the step "
+                    "A message after a change may offer to undo it, also after removing something that is saved "
+                    "at once, such as an ignore pattern, a template step, a branding image, a requirement script "
+                    "or a dependency. Buttons that delete or discard are red. Problems are listed at the top of the step "
                     "they belong to under <b>Problems</b>, each with the field it concerns."
                 ],
             },
@@ -162,6 +168,7 @@ CHAPTERS = [
                                           "or start empty and import an installer later under Source. adtwrap reads vendor, "
                                           "name, version and architecture; for an MSI also the product code, for an MSIX "
                                           "the package family name, for an EXE the installer framework and its silent switches."),
+                    ("From WinGet…", "Searches the winget source instead (see below)."),
                     ("Vendor, Application, Version", "Where the package goes: <i>Vendor\\Application\\Version</i>."),
                     ("Architecture, Language", "Part of the package name, e.g. x64 and EN."),
                     ("Template", "The company template the package starts with; the company default is preselected."),
@@ -170,6 +177,25 @@ CHAPTERS = [
                     ("Folder preview", "The folders that will be created."),
                     ("Create package", "Creates it with install and uninstall steps, processes to close and a detection rule from the installer."),
                 ],
+            },
+            {
+                "heading": "New package from WinGet",
+                "shot": "r05b_dialog_winget",
+                "caption": "From WinGet in New package, before a search.",
+                "fields": [
+                    ("Search", "Searches the winget source by name or WinGet ID (Enter searches). The hits are listed with "
+                               "name, ID and latest version; click a row, or Tab to it and press Enter, to pick it."),
+                    ("Version and installer type", "The version to package and, optionally, the installer type. Without a "
+                                                   "type an MSI is asked for first, then whatever winget picks; a machine-wide "
+                                                   "installer comes first."),
+                    ("Download", "<b>winget download</b> fetches the installer and checks its SHA-256 against the manifest. "
+                                 "The package is then made as from a chosen installer, with the manifest's publisher, name, "
+                                 "version and architecture. An EXE's silent switches become the install step's arguments and "
+                                 "its product code the proposed detection rule. NOTES.md records the source: ID, URL, "
+                                 "SHA-256, type, switches and licence."),
+                ],
+                "note": "Needs winget (App Installer) on this computer. On the command line: <b>adtwrap winget search</b>, "
+                        "<b>adtwrap winget versions</b> and <b>adtwrap new --winget ID</b>.",
             },
             {
                 "heading": "New version",
@@ -524,13 +550,35 @@ CHAPTERS = [
             },
             {
                 "shot": "r19_build_done",
-                "caption": "After a build: the log and the release.",
+                "caption": "After a build: the release.",
                 "fields": [
-                    ("Build log", "Which toolkit was used and its signature, and every file written: script, config.psd1, "
-                                  "detection script and manifest, SCCM script, .intunewin, Workspace ONE zip and the documents."),
                     ("UP TO DATE / Changed since the last build", "Whether the release matches the package as it is now."),
+                    ("See the log of the build", "Shows the Log tab of the pane beside the step."),
                     ("Release built", "Package name, folder, PSADT version, template and warnings. <b>Show in Explorer</b> and <b>Run test</b>."),
-                    ("The build failed", "<i>Appears when a build fails:</i> the reason and the log."),
+                    ("The build failed", "<i>Appears when a build fails:</i> the reason, with each problem linked to its field."),
+                ],
+            },
+            {
+                "heading": "Log",
+                "shot": "r19b_build_log",
+                "caption": "The pane's Log tab after the build.",
+                "text": ["Building switches the pane to <b>Log</b>. It follows the build as it runs, with how long it "
+                         "has taken: which toolkit was used and its signature, and every file written (script, "
+                         "config.psd1, detection script and manifest, SCCM script, .intunewin, Workspace ONE zip and "
+                         "the documents). The last line says how the build ended. A log scrolled up stays where it is."],
+            },
+            {
+                "heading": "Changes",
+                "shot": "r19c_build_changes",
+                "caption": "Changes after a custom message was typed on the Behaviour step.",
+                "text": [
+                    "<b>Changes</b> shows what the next build changes in the release. Each file the Script tab shows "
+                    "is compared, line by line, with the one the last build wrote: the lines removed (−) and added "
+                    "(+), with three lines around each change and the changed words marked. <b>Show</b> opens the "
+                    "file in the Script tab. Files that stay the same are listed on one line below.",
+                    "When nothing differs it says <i>no changes</i> and when the release was built. Before the "
+                    "first build there is nothing to compare with. A signed build's signature block is not "
+                    "counted as a change.",
                 ],
             },
         ],
@@ -566,11 +614,11 @@ CHAPTERS = [
                                                          "each step the result says whether the earlier one is still detected; the "
                                                          "final uninstall is judged against the machine before the earlier version, "
                                                          "so what the earlier version left counts as left behind."),
-                    ("Run test", "Starts the run; its log follows below. A package that installs for the signed-in user runs "
-                                 "as that user in the sandbox, without administrator rights, as Intune runs it."),
-                    ("Runs", "<i>Appears after a test.</i> Every run with its steps, results and what each step changed. An "
-                             "exit code with a known meaning (the toolkit's, Windows Installer's, Inno Setup's, NSIS's, Windows "
-                             "errors) is a button: click it for what it means. Each sandbox run's logs (the toolkit's and Windows "
+                    ("Run test", "Starts the run; the pane beside the step follows it under <b>Log</b>. A package that "
+                                 "installs for the signed-in user runs as that user in the sandbox, without administrator "
+                                 "rights, as Intune runs it."),
+                    ("Runs", "<i>Appears after a test.</i> Every run with its steps and results. Click a run to see it "
+                             "under <b>Run details</b> in the pane. Each sandbox run's logs (the toolkit's and Windows "
                              "Installer's logs, the transcript and the step results) are zipped to Documentation\\test-logs; "
                              "<b>Open the logs folder</b> shows them."),
                     ("Ignored by this package", "<i>Appears after a test.</i> Footprint entries this package does not count as leftovers."),
@@ -578,6 +626,22 @@ CHAPTERS = [
                                                          "left behind that belongs to the package."),
                 ],
                 "warn": "\"This machine\" installs and uninstalls the package on your own computer.",
+            },
+            {
+                "heading": "The pane beside the step",
+                "text": ["The pane has three tabs. It is not pictured here: its parts appear once a test has run."],
+                "fields": [
+                    ("Run details", "The run picked in Runs, the newest when none is: each step's exit code (a button "
+                                    "when the code has a known meaning, the toolkit's, Windows Installer's, Inno Setup's, "
+                                    "NSIS's or a Windows error), detection, what the step changed with <b>Ignore this</b>, "
+                                    "the check, the logs and the screenshot at full width. <b>Newer</b> and <b>Older</b> "
+                                    "step through the runs."),
+                    ("Log", "Follows a test, a session step or Build and test as it runs: what is going on and for how "
+                            "long, the run's steps as a timeline (done, running, failed, with exit code, detection and "
+                            "changes), then the toolkit's log. When the run is recorded the pane shows its details; a "
+                            "failed run stays on the log."),
+                    ("Script", "The live preview, as on the other steps."),
+                ],
             },
         ],
     },
@@ -611,8 +675,8 @@ CHAPTERS = [
         "intro": ["Hand the built package to the deployment tools. Build first; publishing uses what is in Release\\."],
         "sections": [
             {
-                "shot": "r22b_publish_values",
-                "caption": "Publish with every deployment tool on, and Intune's values for the admin center open.",
+                "shot": "r22_publish",
+                "caption": "Publish with every deployment tool on, on the Configuration Manager tab.",
                 "fields": [
                     ("Ready to publish", "A checklist: no errors or warnings, a detection rule, a current build, a sandbox "
                                          "test that installed and uninstalled cleanly, detection confirmed by a test, and notes "
@@ -627,24 +691,71 @@ CHAPTERS = [
                                                       "processors and CPU speed (Intune only), and <b>+ Dependency</b> for apps "
                                                       "that must be there first: another package of the company, an Intune app id "
                                                       "or a Configuration Manager application."),
-                    ("Configuration Manager", "<b>Dry run (WhatIf)</b> shows what Publish-SCCM.ps1 would do; <b>Publish</b> copies the "
-                                              "content, creates the application and distributes it. Needs the ConfigMgr console "
-                                              "on this computer; otherwise run the script where it is."),
-                    ("Configuration Manager delivery", "Max and estimated run time, installation program visibility, device restart, "
-                                                       "whether users may interact with the installation, and <b>+ Superseded "
-                                                       "application</b>. Publish-SCCM.ps1 checks that every named application is in the "
-                                                       "site before it copies anything."),
-                    ("Intune delivery", "Max run time, device restart, <b>+ Requirement script</b> (the device may have the app "
-                                        "when the script writes True) and <b>Use Intune's own detection rules when possible</b>, "
-                                        "which sends MSI, file and registry rules readable in the admin center."),
-                    ("Intune", "<b>Publish to Intune</b> checks the release against the build's manifest, packs that copy and "
+                    ("Tool tabs", "One tab for each deployment tool in use, with that tool's sections. The tab chosen "
+                                  "stays when you leave the step, and the pane beside it follows it."),
+                    ("Deployment type", "<i>Configuration Manager.</i> Max and estimated run time, installation program "
+                                        "visibility, device restart, whether users may interact with the installation, and the "
+                                        "content options: what a client on a slow network does, the fallback source location "
+                                        "and BranchCache."),
+                    ("Supersedence", "<i>Configuration Manager.</i> <b>+ Superseded application</b>, picked from the site's "
+                                     "applications after <b>Read applications</b>, or typed. Publish-SCCM.ps1 checks that every "
+                                     "named application is in the site before it copies anything."),
+                    ("Deployments", "<i>Configuration Manager.</i> The collections to deploy to: Available or Required with a "
+                                    "deadline in days after the publish, what the user is shown, and for a required one the "
+                                    "maintenance window settings. <b>Read from the site</b> lists the site's collections, their "
+                                    "folders and the AD groups it has discovered. A collection the site does not have can be "
+                                    "made: of devices or users, limited to a collection, in a console folder, with AD groups "
+                                    "(DOMAIN\\Group) as members."),
+                    ("Publish", "<i>Configuration Manager.</i> <b>Console folder</b>: where under Software Library › "
+                                "Applications the application goes, the company's default or one picked after <b>Read "
+                                "folders</b>; missing folders are made. <b>Distribution point groups</b>: the company's are "
+                                "ticked, <b>Read DP groups</b> adds the site's others. <b>Create the deployments</b> off makes "
+                                "the application without them. <b>Dry run (WhatIf)</b> shows what Publish-SCCM.ps1 would do; "
+                                "<b>Publish to Configuration Manager</b> copies the content, creates the application with the "
+                                "package's icon, distributes it, moves it to the folder and deploys it. Both need the "
+                                "ConfigMgr console on this computer; otherwise run the script where it is. Each run is "
+                                "logged to Documentation\\PublishLogs."),
+                    ("Status", "<i>Configuration Manager, after a publish.</i> Whether the application is in the site, its "
+                               "content on the distribution points and each deployment as the site last summarized it. "
+                               "<b>Refresh status</b> reads it again."),
+                    ("Intune", "<i>On the Intune tab.</i> Max run time, device restart, <b>+ Requirement script</b> (the "
+                               "device may have the app when the script writes True) and <b>Use Intune's own detection rules "
+                               "when possible</b>, which sends MSI, file and registry rules readable in the admin center. "
+                               "<b>Publish to Intune</b> checks the release against the build's manifest, packs that copy and "
                                "uploads it through Microsoft Graph, superseding the previous version published from adtwrap. It "
                                "needs the tenant and app registration in Settings → Publishing (<b>Open Settings</b>). The app is "
-                               "still assigned in the admin center. <b>Values for the admin center</b> lists every field with "
-                               "<b>Copy</b> buttons, to add it by hand instead."),
-                    ("Workspace ONE", "The zip and detection script to upload in the UEM console, with the values for each field."),
+                               "still assigned in the admin center."),
+                    ("Workspace ONE", "<i>On the Workspace ONE tab.</i> The zip and detection script to upload in the UEM console."),
                 ],
-                "note": "A deployment tool that is switched off in Settings → Publishing is hidden here and skipped at build.",
+                "note": "A deployment tool that is switched off in Settings → Publishing has no tab here and is skipped at build.",
+            },
+            {
+                "heading": "Preview",
+                "shot": "r22b_publish_preview",
+                "caption": "The pane's Preview for Configuration Manager.",
+                "text": [
+                    "The pane beside the step shows the app as the tool on the left gets it, page by page as its "
+                    "console asks for it, each value with <b>Copy</b> and the whole with <b>Copy all</b>. For "
+                    "Configuration Manager: the application, deployment type, user experience, content, "
+                    "requirements, the return codes to add by hand, dependencies, supersedence and deployments, from "
+                    "the same settings Publish-SCCM.ps1 is made from.",
+                ],
+            },
+            {
+                "heading": "Intune",
+                "shot": "r22c_publish_intune",
+                "caption": "The Intune tab.",
+            },
+            {
+                "shot": "r22d_publish_intune_values",
+                "caption": "The pane's Preview for Intune: the admin center values, to add the app by hand.",
+            },
+            {
+                "heading": "Log",
+                "text": [
+                    "The pane's <b>Log</b> tab follows a publish or dry run as it runs: how long it has taken, "
+                    "the Intune upload's progress, the log and how it ended. The step links to it while it runs.",
+                ],
             },
         ],
     },
@@ -714,7 +825,9 @@ CHAPTERS = [
                                          "<b>For the company</b> decides it for every packager. With all three off the Publish step is hidden."),
                     ("Intune", "Tenant ID, app registration (client ID) and <b>Remember the Intune sign-in</b> (kept in Windows "
                                "Credential Manager for each packager; off keeps it in memory only). <b>Sign-in</b> shows who is signed in."),
-                    ("Configuration Manager", "Site server, site code, content source share and distribution point groups."),
+                    ("Configuration Manager", "Site server, site code, content source share, distribution point groups and "
+                                              "the <b>Console folder</b> new applications go to, such as Vendors\\{vendor}; "
+                                              "{vendor} and {name} are the package's."),
                     ("Review", "<b>Require an approval before publishing</b>: publishing to Intune and Configuration Manager waits "
                                "until someone other than the packager who built the package approves the build in the Publish step."),
                     ("Code signing", "Signs the generated scripts: <b>Not signed</b>, <b>Certificate thumbprint</b>, <b>PFX file</b> "
@@ -738,8 +851,8 @@ CHAPTERS = [
                     ("Company functions", "A PSAppDeployToolkit.Extensions module every package of the company gets: each "
                                           "build lays it over the toolkit's, and each function can be used as a step. "
                                           "<b>Start from the toolkit's example…</b> creates it."),
-                    ("+ Empty", "A new template with nothing set."),
-                    ("+ Copy", "A copy of the selected template."),
+                    ("+ New empty", "A new template with nothing set."),
+                    ("+ Copy of this one", "A copy of the selected template."),
                     ("+ From the open package", "A template with the open package's settings."),
                 ],
             },
@@ -800,6 +913,8 @@ CHAPTERS = [
                     ("Release\\SCCM", "Publish-SCCM.ps1 (while Configuration Manager is on)."),
                     ("Release\\WorkspaceONE", "The zip and its detection script (while Workspace ONE is on)."),
                     ("published.json", "In Documentation\\: which versions were published, shown in the Packages view."),
+                    ("PublishLogs\\", "In Documentation\\: one log for each Configuration Manager publish or dry run from "
+                                     "the window, with who ran it and how it ended."),
                     ("approval.json", "In Documentation\\: who approved which build, with the SHA-256 of its manifest and the note."),
                     ("test-runs.json, test-logs\\", "In Documentation\\: every recorded test run, and each sandbox run's logs as one zip."),
                 ],
@@ -873,6 +988,8 @@ CHAPTERS = [
                 "commands": [
                     ("company add / list / use / remove", "Register, list, activate or forget a company. remove leaves the folder alone."),
                     ("new [--from file] [--vendor --name --app-version --arch --lang --template]", "Create a package from an installer and/or typed values."),
+                    ("new --winget &lt;id&gt; [--app-version] [--installer-type]", "Create a package from WinGet: winget downloads the installer, checking its SHA-256, and the manifest gives the rest."),
+                    ("winget search &lt;query&gt; / winget versions &lt;id&gt;", "Find a package in WinGet and its versions."),
                     ("import &lt;installer&gt; [project] [--variant]", "Read an installer into an existing project; --variant adds it as a variant of its own."),
                     ("prerequisite add &lt;installer&gt; [project] [--variant]", "Copy an offline installer into Files\\Prereqs and add it as a prerequisite."),
                     ("inspect &lt;installer&gt;", "Show what adtwrap reads from an installer."),

@@ -15,6 +15,7 @@ from manual_agent import HERE, Window
 SCREENS = HERE / "reference_screens"
 
 PANEL = ".view.editor > .panel"
+SIDE = "aside.side"
 SETTINGS = ".view.settings"
 
 STEPS = [("General", "r10_general"), ("Source", "r11_source"), ("Actions", "r12_actions"),
@@ -156,6 +157,9 @@ class Tour:
         def new_package():
             w.click("New package…")
             self.dialog("r05_dialog_new_package")
+            # From WinGet opens its search inside the dialog; nothing is searched.
+            self.safe("WinGet search", lambda: (w.click("From WinGet…", "[role=dialog] button"),
+                                                self.dialog("r05b_dialog_winget")))
             self.close_dialog()
 
         def new_version():
@@ -259,12 +263,42 @@ class Tour:
         w.wait_for("![...document.querySelectorAll('button')].some(b => b.innerText.includes('Building'))", 240)
         w.settle(2)
         self.full("r19_build_done", PANEL)
+        # The pane beside the step went to the build's log.
+        self.full("r19b_build_log", SIDE)
+        self.safe("build changes", self.build_changes)
+
+    def build_changes(self) -> None:
+        """A change after the build, as the Changes tab shows it; then cleared again, so
+        the rest of the tour sees the package as built. Undo is not used: it could take
+        back more than this one edit."""
+        w = self.w
+        field = "[aria-label='Custom message in the dialog']"
+        w.step("Behaviour")
+        w.type_into(field, "Please save your work first.")
+        w.settle(1.5)
+        w.step("Build")
+        w.click("Changes", f"{SIDE} [role=tab]")
+        w.wait_for(f"document.querySelector('{SIDE} .chg-file')", 15)
+        w.settle(1)
+        self.full("r19c_build_changes", SIDE)
+        w.step("Behaviour")
+        w.js(f"document.querySelector({json.dumps(field)}).focus(); document.querySelector({json.dumps(field)}).select()")
+        w.key("Backspace", "Backspace", 8)
+        w.settle(1.5)
+        if w.js(f"document.querySelector({json.dumps(field)}).value"):
+            raise RuntimeError("the custom message could not be cleared")
+        w.step("Build")
+        w.click("Changes", f"{SIDE} [role=tab]")
+        w.wait_for(f"!document.querySelector('{SIDE} .chg-file')", 15)
 
     def step_publish(self) -> None:
         w = self.w
-        w.click("Values for the admin center", f"{PANEL} summary", exact=False)
-        w.settle(0.6)
-        self.full("r22b_publish_values", PANEL)
+        # r22_publish shows the first tool's tab; its values are in the pane's Preview.
+        self.full("r22b_publish_preview", SIDE)
+        w.click("Intune", "[role=tab][id^=publish-tab]", exact=False)
+        w.settle(0.8)
+        self.full("r22c_publish_intune", PANEL)
+        self.full("r22d_publish_intune_values", SIDE)
 
     def documents(self) -> None:
         w = self.w
@@ -289,7 +323,7 @@ class Tour:
     def template_editor(self) -> None:
         w = self.w
         w.type_into("input[placeholder='New template name']", "contoso-standard")
-        w.click("+ Empty")
+        w.click("+ New empty")
         self.full("r33_template_editor", SETTINGS)
 
 
