@@ -2315,15 +2315,7 @@ pub async fn publish_info(state: tauri::State<'_, State>, project_dir: String) -
         None
     };
     let manifest = p.release_detection().join(index::MANIFEST);
-    let built_at = std::fs::read_to_string(&manifest)
-        .ok()
-        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-        .and_then(|m| {
-            m.get("built_at")
-                .and_then(Value::as_str)
-                .map(str::to_string)
-        })
-        .map(|t| t.get(..16).unwrap_or(&t).replace('T', " "));
+    let built_at = built_at(&p);
     let modified = |f: &Path| std::fs::metadata(f).and_then(|m| m.modified()).ok();
     let release_current = modified(&manifest).map(|built| {
         modified(&p.project().join(adtwrap_types::PROJECT_FILE))
@@ -2360,6 +2352,105 @@ pub async fn publish_info(state: tauri::State<'_, State>, project_dir: String) -
         sccm_values,
         sccm_folder,
         sccm_dp_groups: company.config.sccm.dp_groups.clone(),
+    })
+}
+
+/// When the release was built, from its manifest: `2026-12-03 14:02`.
+fn built_at(p: &PackagePath) -> Option<String> {
+    std::fs::read_to_string(p.release_detection().join(index::MANIFEST))
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .and_then(|m| {
+            m.get("built_at")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
+        .map(|t| t.get(..16).unwrap_or(&t).replace('T', " "))
+}
+
+/// A file of the preview, by its role and name, to look up in the release.
+#[derive(Debug, Deserialize)]
+pub struct WantedFile {
+    role: String,
+    name: String,
+}
+
+/// A file as the last build wrote it; `text` is `None` when the release has no such file.
+#[derive(Debug, Serialize)]
+pub struct BuiltFile {
+    role: String,
+    name: String,
+    text: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct BuiltFiles {
+    built_at: Option<String>,
+    files: Vec<BuiltFile>,
+}
+
+/// The files of the preview as the last build wrote them, without the byte order mark
+/// and signature, so the Build step can show what the next build changes. `script` is
+/// the toolkit script; the other roles are those of the preview's files.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn built_files(
+    state: tauri::State<'_, State>,
+    project_dir: String,
+    files: Vec<WantedFile>,
+) -> R<BuiltFiles> {
+    let (company, dir) = state.guard(&project_dir)?;
+    let p = PackagePath::from_project_dir(&company.root, &dir)
+        .ok_or("This is not a Project folder of a package")?;
+    let psadt = p.release_psadt();
+    // The only PowerShell script in `dir` whose name ends with `suffix`: the detection
+    // script of a build made before the app was renamed.
+    let only = |dir: &Path, suffix: &str| -> Option<PathBuf> {
+        let mut found = std::fs::read_dir(dir)
+            .ok()?
+            .flatten()
+            .map(|e| e.path())
+            .filter(|f| {
+                f.is_file()
+                    && f.file_name()
+                        .is_some_and(|n| n.to_string_lossy().to_ascii_lowercase().ends_with(suffix))
+            });
+        let first = found.next()?;
+        found.next().is_none().then_some(first)
+    };
+    let out = files
+        .into_iter()
+        .map(|f| {
+            // A plain file name only: nothing outside the release is read.
+            let plain = !f.name.is_empty()
+                && Path::new(&f.name)
+                    .file_name()
+                    .is_some_and(|n| n == f.name.as_str());
+            let path = match f.role.as_str() {
+                "script" => Some(psadt.join("Invoke-AppDeployToolkit.ps1")),
+                "config" => Some(psadt.join("Config").join("config.psd1")),
+                "strings" => Some(psadt.join("Strings").join("strings.psd1")),
+                "readme" => Some(p.documentation().join("README-DEPLOY.md")),
+                "per-user" if plain => Some(psadt.join("Files").join(&f.name)),
+                "detect" => Some(p.release_detection())
+                    .map(|d| d.join(&f.name))
+                    .filter(|path| plain && path.is_file())
+                    .or_else(|| only(&p.release_detection(), ".ps1")),
+                "detect-ws1" => Some(p.release_workspaceone())
+                    .map(|d| d.join(&f.name))
+                    .filter(|path| plain && path.is_file())
+                    .or_else(|| only(&p.release_workspaceone(), "-ws1.ps1")),
+                _ => None,
+            };
+            BuiltFile {
+                text: path.and_then(|path| adtwrap_app::built_text(&path)),
+                role: f.role,
+                name: f.name,
+            }
+        })
+        .collect();
+    Ok(BuiltFiles {
+        built_at: built_at(&p),
+        files: out,
     })
 }
 

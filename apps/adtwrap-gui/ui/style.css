@@ -451,6 +451,30 @@ table.runs tr.picked .run-pick { color: var(--accent); font-weight: 600; }
 .side-body.live .upload { display: grid; gap: 4px; flex: none; }
 .side-body.live .upload progress { width: 100%; }
 /* Publish preview: the app as the tool gets it, page by page, each value with Copy. */
+/* Build: what the next build changes, file by file. */
+.side-body.live .build-end { margin: 0; flex: none; }
+.build-end.ok { color: var(--ok); font-weight: 600; }
+.chg-head { margin: 0 0 4px; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.chg-file { margin-top: 14px; }
+.side-body .chg-file h4 { display: flex; align-items: center; gap: 8px; margin: 0 0 6px; text-transform: none; letter-spacing: 0; font-size: 13px; color: var(--fg); }
+.chg-file h4 .linkbtn { margin-left: auto; font-weight: 500; }
+.chg-count { font: 600 12px var(--font-mono); }
+.chg-count .add { color: var(--ok); }
+.chg-count .del { color: var(--danger); }
+.chg-diff { border: 1px solid var(--line); border-radius: var(--r); background: var(--surface); font-size: 12px; line-height: 1.5; overflow: hidden; }
+.chg-line { display: grid; grid-template-columns: 4ch 4ch 2ch 1fr; }
+.chg-line .ln { color: var(--faint); text-align: right; padding-right: 6px; user-select: none; }
+.chg-line .sg { text-align: center; user-select: none; }
+.chg-line .tx { white-space: pre-wrap; overflow-wrap: anywhere; padding-right: 10px; min-width: 0; }
+.chg-line mark { color: inherit; border-radius: 2px; padding: 0 1px; }
+.chg-line.add mark { background: color-mix(in srgb, var(--ok) 38%, transparent); }
+.chg-line.del mark { background: color-mix(in srgb, var(--danger) 34%, transparent); }
+.side-body .chg-diff.mono { overflow-wrap: normal; }
+.chg-line.add { background: color-mix(in srgb, var(--ok) 14%, transparent); }
+.chg-line.add .sg { color: var(--ok); }
+.chg-line.del { background: color-mix(in srgb, var(--danger) 13%, transparent); }
+.chg-line.del .sg { color: var(--danger); }
+.chg-gap { color: var(--faint); text-align: center; border-block: 1px dashed var(--line); background: var(--surface-2); line-height: 1.4; }
 .pv-page { margin-top: 14px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); padding: 4px 14px 8px; }
 .pv-page h4 { margin: 8px 0 4px; }
 .pv-values { display: grid; grid-template-columns: minmax(120px, 34%) minmax(0, 1fr); margin: 0; font-size: 13px; }

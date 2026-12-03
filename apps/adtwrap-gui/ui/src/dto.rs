@@ -618,6 +618,22 @@ pub struct RegImport {
     pub per_user: Vec<adtwrap_types::PerUserValue>,
 }
 
+/// `built_files`: the files of the preview as the last build wrote them.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct BuiltFiles {
+    /// When the release was built, `2026-12-03 14:02`; `None` when it never was.
+    pub built_at: Option<String>,
+    pub files: Vec<BuiltFile>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct BuiltFile {
+    pub role: String,
+    pub name: String,
+    /// `None` when the release has no such file.
+    pub text: Option<String>,
+}
+
 /// `publish_info`: what the last build wrote for the deployment tools, and whether it is
 /// still the project as it is.
 #[derive(Debug, Clone, PartialEq, Deserialize)]

@@ -132,6 +132,7 @@ fn main() {
             commands::session_end,
             commands::pfx_password,
             commands::publish_info,
+            commands::built_files,
             commands::publish_sccm,
             commands::sccm_folders,
             commands::sccm_applications,

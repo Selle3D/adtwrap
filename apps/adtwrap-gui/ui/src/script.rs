@@ -245,10 +245,11 @@ pub fn SidePane() -> impl IntoView {
     let c = ctx();
     // Rebuilt only when a step with a pane of its own comes or goes, not on every step.
     let own = Memo::new(move |_| match c.step.get() {
-        s @ (Step::Test | Step::Publish) => Some(s),
+        s @ (Step::Build | Step::Test | Step::Publish) => Some(s),
         _ => None,
     });
     move || match own.get() {
+        Some(Step::Build) => crate::steps::build_side_pane().into_any(),
         Some(Step::Test) => crate::steps::test_side_pane().into_any(),
         Some(_) => crate::steps::publish_side_pane().into_any(),
         None => view! { <ScriptPane /> }.into_any(),

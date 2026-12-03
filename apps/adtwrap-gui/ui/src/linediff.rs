@@ -31,9 +31,21 @@ impl Hunk {
 /// worth building. Past it the change is far too big to mark anyway.
 const MAX_CELLS: usize = 2_000_000;
 
-/// The runs of `new` that differ from `old`, in order. `None` when the changed middle is
+/// One line of a comparison, as indexes (0-based) into the old and new lines.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Op {
+    /// The same in both.
+    Same(usize, usize),
+    /// An old line that is gone.
+    Del(usize),
+    /// A new line.
+    Add(usize),
+}
+
+/// How `old` becomes `new`, line by line ([`str::lines`]): every line of both, in order,
+/// removals before the additions that replace them. `None` when the changed middle is
 /// too large to compare line by line.
-pub fn diff(old: &str, new: &str) -> Option<Vec<Hunk>> {
+pub fn ops(old: &str, new: &str) -> Option<Vec<Op>> {
     let a: Vec<&str> = old.lines().collect();
     let b: Vec<&str> = new.lines().collect();
     let prefix = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
@@ -43,15 +55,14 @@ pub fn diff(old: &str, new: &str) -> Option<Vec<Hunk>> {
         .zip(b[prefix..].iter().rev())
         .take_while(|(x, y)| x == y)
         .count();
-    let a = &a[prefix..a.len() - suffix];
-    let b = &b[prefix..b.len() - suffix];
-    let (n, m) = (a.len(), b.len());
-    if n == 0 && m == 0 {
-        return Some(Vec::new());
-    }
+    let mid_a = &a[prefix..a.len() - suffix];
+    let mid_b = &b[prefix..b.len() - suffix];
+    let (n, m) = (mid_a.len(), mid_b.len());
     if n.saturating_mul(m) > MAX_CELLS {
         return None;
     }
+    let mut out: Vec<Op> = (0..prefix).map(|k| Op::Same(k, k)).collect();
+    out.reserve(n + m + suffix);
 
     // lcs[i][j]: length of the longest common subsequence of a[i..] and b[j..]. The cap
     // keeps min(n, m) under 2000, so u16 is enough.
@@ -59,52 +70,99 @@ pub fn diff(old: &str, new: &str) -> Option<Vec<Hunk>> {
     let mut lcs = vec![0u16; (n + 1) * w];
     for i in (0..n).rev() {
         for j in (0..m).rev() {
-            lcs[i * w + j] = if a[i] == b[j] {
+            lcs[i * w + j] = if mid_a[i] == mid_b[j] {
                 lcs[(i + 1) * w + j + 1] + 1
             } else {
                 lcs[(i + 1) * w + j].max(lcs[i * w + j + 1])
             };
         }
     }
+    let (mut i, mut j) = (0, 0);
+    while i < n || j < m {
+        if i < n && j < m && mid_a[i] == mid_b[j] {
+            out.push(Op::Same(prefix + i, prefix + j));
+            i += 1;
+            j += 1;
+        } else if j == m || (i < n && lcs[(i + 1) * w + j] >= lcs[i * w + j + 1]) {
+            out.push(Op::Del(prefix + i));
+            i += 1;
+        } else {
+            out.push(Op::Add(prefix + j));
+            j += 1;
+        }
+    }
+    out.extend((0..suffix).map(|k| Op::Same(prefix + n + k, prefix + m + k)));
+    Some(out)
+}
 
+/// The runs of `new` that differ from `old`, in order. `None` when the changed middle is
+/// too large to compare line by line.
+pub fn diff(old: &str, new: &str) -> Option<Vec<Hunk>> {
     let mut hunks = Vec::new();
     // The run being built: first new index, and whether any new line is in it.
     let mut open: Option<(usize, bool)> = None;
-    let (mut i, mut j) = (0, 0);
+    // New lines passed so far.
+    let mut j = 0;
     let close = |open: &mut Option<(usize, bool)>, j: usize, hunks: &mut Vec<Hunk>| {
         if let Some((start, inserted)) = open.take() {
             hunks.push(if inserted {
                 Hunk {
-                    new_start: prefix + start + 1,
-                    new_end: prefix + j,
+                    new_start: start + 1,
+                    new_end: j,
                     deleted_only: false,
                 }
             } else {
                 Hunk {
-                    new_start: prefix + j + 1,
-                    new_end: prefix + j + 1,
+                    new_start: j + 1,
+                    new_end: j + 1,
                     deleted_only: true,
                 }
             });
         }
     };
-    while i < n || j < m {
-        if i < n && j < m && a[i] == b[j] {
-            close(&mut open, j, &mut hunks);
-            i += 1;
-            j += 1;
-        } else if j == m || (i < n && lcs[(i + 1) * w + j] >= lcs[i * w + j + 1]) {
-            // a[i] was removed.
-            open.get_or_insert((j, false));
-            i += 1;
-        } else {
-            // b[j] was added.
-            open.get_or_insert((j, false)).1 = true;
-            j += 1;
+    for op in ops(old, new)? {
+        match op {
+            Op::Same(..) => {
+                close(&mut open, j, &mut hunks);
+                j += 1;
+            }
+            Op::Del(_) => {
+                open.get_or_insert((j, false));
+            }
+            Op::Add(_) => {
+                open.get_or_insert((j, false)).1 = true;
+                j += 1;
+            }
         }
     }
     close(&mut open, j, &mut hunks);
     Some(hunks)
+}
+
+/// The changes of `ops` with `context` unchanged lines around each, as runs to show one
+/// after the other; changes closer than twice the context share a run. Empty when
+/// nothing changed.
+pub fn unified(ops: &[Op], context: usize) -> Vec<&[Op]> {
+    let mut out: Vec<&[Op]> = Vec::new();
+    let mut run: Option<(usize, usize)> = None;
+    for (k, op) in ops.iter().enumerate() {
+        if matches!(op, Op::Same(..)) {
+            continue;
+        }
+        let (from, to) = (k.saturating_sub(context), (k + context + 1).min(ops.len()));
+        run = match run {
+            Some((s, e)) if from <= e => Some((s, to)),
+            Some((s, e)) => {
+                out.push(&ops[s..e]);
+                Some((from, to))
+            }
+            None => Some((from, to)),
+        };
+    }
+    if let Some((s, e)) = run {
+        out.push(&ops[s..e]);
+    }
+    out
 }
 
 /// Whether a field span keyed `span` belongs to the edited field `edited`: the same key,
@@ -295,6 +353,45 @@ mod tests {
         let old: String = (0..3000).map(|n| format!("old {n}\n")).collect();
         let new: String = (0..3000).map(|n| format!("new {n}\n")).collect();
         assert_eq!(diff(&old, &new), None);
+    }
+
+    #[test]
+    fn ops_list_every_line() {
+        let old = text(&["a", "b", "c", "d"]);
+        let new = text(&["a", "B", "c", "d", "e"]);
+        assert_eq!(
+            ops(&old, &new),
+            Some(vec![
+                Op::Same(0, 0),
+                Op::Del(1),
+                Op::Add(1),
+                Op::Same(2, 2),
+                Op::Same(3, 3),
+                Op::Add(4),
+            ])
+        );
+        assert_eq!(ops("", ""), Some(vec![]));
+        assert_eq!(ops("", "x"), Some(vec![Op::Add(0)]));
+        assert_eq!(ops("x", ""), Some(vec![Op::Del(0)]));
+    }
+
+    #[test]
+    fn unified_runs_keep_their_context() {
+        let old: Vec<String> = (0..20).map(|n| format!("line {n}")).collect();
+        let mut new = old.clone();
+        new[2] = "two".into();
+        new[4] = "four".into();
+        new[15] = "fifteen".into();
+        let ops = ops(&old.join("\n"), &new.join("\n")).unwrap();
+        let runs = unified(&ops, 2);
+        // Lines 2 and 4 are close and share a run, 15 has its own.
+        assert_eq!(runs.len(), 2);
+        assert_eq!(runs[0].first(), Some(&Op::Same(0, 0)));
+        assert_eq!(runs[0].last(), Some(&Op::Same(6, 6)));
+        assert_eq!(runs[1].first(), Some(&Op::Same(13, 13)));
+        assert_eq!(runs[1].last(), Some(&Op::Same(17, 17)));
+        let same: Vec<Op> = (0..3).map(|k| Op::Same(k, k)).collect();
+        assert!(unified(&same, 3).is_empty());
     }
 
     #[test]

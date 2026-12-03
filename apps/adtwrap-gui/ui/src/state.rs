@@ -302,6 +302,19 @@ pub enum PublishPane {
     Script,
 }
 
+/// The files (role and name) asked of the release, and what it answered.
+pub type BuiltRead = (Vec<(String, String)>, Result<BuiltFiles, String>);
+
+/// What the pane beside the Build step shows.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum BuildPane {
+    /// The build going on, or the last one: its log and how it ended.
+    Log,
+    /// What the next build changes in the release, file by file.
+    Changes,
+    Script,
+}
+
 /// The choices of the Test step. They live in Ctx, so leaving the step does not reset them,
 /// and the title bar's Build and test runs with them.
 #[derive(Clone, Copy)]
@@ -467,6 +480,10 @@ pub struct Ctx {
     pub test_pane: RwSignal<TestPane>,
     pub test_pick: RwSignal<Option<usize>>,
     pub publish_pane: RwSignal<PublishPane>,
+    pub build_pane: RwSignal<BuildPane>,
+    /// The files of the release as the last build wrote them, with the files (role and
+    /// name) they were asked for; `None` until the Changes tab needs them.
+    pub built_files: RwSignal<Option<BuiltRead>>,
     pub test_choices: TestChoices,
     /// The project as it was built last in this session; the rail compares it with the
     /// project to say whether the build is up to date.
@@ -598,6 +615,8 @@ impl Ctx {
             test_pane: RwSignal::new(TestPane::Details),
             test_pick: RwSignal::new(None),
             publish_pane: RwSignal::new(PublishPane::Preview),
+            build_pane: RwSignal::new(BuildPane::Changes),
+            built_files: RwSignal::new(None),
             test_choices: TestChoices::new(TestSettings::default()),
             built: RwSignal::new(None),
             target: RwSignal::new(None),
@@ -1831,6 +1850,8 @@ impl Ctx {
                     self.test_pick.set(None);
                     self.test_pane.set(TestPane::Details);
                     self.publish_pane.set(PublishPane::Preview);
+                    self.build_pane.set(BuildPane::Changes);
+                    self.built_files.set(None);
                     self.publish_result.set(None);
                     self.publish_log.set(Vec::new());
                     self.built.set(None);
@@ -2025,6 +2046,28 @@ impl Ctx {
 
     /// Reads what the last build left in Release. `opening`: the package was just opened,
     /// and a release built from the project as it is on disk counts as up to date.
+    /// Reads the files `wanted` (role and name) as the last build wrote them, for the
+    /// Changes tab of the Build step.
+    pub fn load_built_files(self, wanted: Vec<(String, String)>) {
+        let Some(dir) = self.project_dir() else {
+            return;
+        };
+        let files: Vec<_> = wanted
+            .iter()
+            .map(|(role, name)| json!({ "role": role, "name": name }))
+            .collect();
+        spawn_local(async move {
+            let r = api::call::<BuiltFiles>(
+                "built_files",
+                json!({ "project_dir": dir.clone(), "files": files }),
+            )
+            .await;
+            if self.project_dir().as_deref() == Some(dir.as_str()) {
+                self.built_files.set(Some((wanted, r)));
+            }
+        });
+    }
+
     pub fn load_release(self, opening: bool) {
         let Some(dir) = self.project_dir() else {
             return;
@@ -2080,6 +2123,7 @@ impl Ctx {
         }
         // The step first, so a package that cannot be built still shows why.
         self.step.set(Step::Build);
+        self.build_pane.set(BuildPane::Log);
         spawn_local(async move {
             if self.ask_sign_in(false).await {
                 return;
@@ -2203,6 +2247,7 @@ impl Ctx {
         self.build_result.set(Some(r));
         // Release changed, or the failed build left it as it was.
         self.load_release(false);
+        self.built_files.set(None);
         if built {
             self.built.set(snapshot);
             // The line is in the changelog now; the next build gets its own.

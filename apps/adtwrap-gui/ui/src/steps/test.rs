@@ -1088,18 +1088,28 @@ fn live_view(c: Ctx) -> impl IntoView {
     // The build of Build and test comes first, with a log of its own.
     let building = move || c.building.get() && c.test_after_build.get();
     let running = move || c.test_running.get() || c.session_busy.get();
-    let status = move || {
+    // What goes on, as a Memo: the body is made again only when that changes, not on
+    // every line or tick of the clock, so a log scrolled up stays put.
+    let status = Memo::new(move |_| {
         if building() {
-            Some(("Building; the test follows", c.running_for(c.build_timer)))
+            Some("Building; the test follows")
         } else if c.test_running.get() {
-            Some(("Testing", c.running_for(c.test_timer)))
+            Some("Testing")
         } else if c.session_busy.get() {
-            Some((
-                "Working in the sandbox session",
-                c.running_for(c.session_timer),
-            ))
+            Some("Working in the sandbox session")
         } else if c.test_log.with(|l| !l.is_empty()) {
-            Some(("The last run in this window", None))
+            Some("The last run in this window")
+        } else {
+            None
+        }
+    });
+    let time = move || {
+        if building() {
+            c.running_for(c.build_timer)
+        } else if c.test_running.get() {
+            c.running_for(c.test_timer)
+        } else if c.session_busy.get() {
+            c.running_for(c.session_timer)
         } else {
             None
         }
@@ -1126,14 +1136,14 @@ fn live_view(c: Ctx) -> impl IntoView {
             .collect_view()
     };
     move || {
-        match status() {
+        match status.get() {
         None => view! {
             <div class="side-body"><p class="note">"No run yet in this window. Run a test, or a step of a sandbox session: its steps and the toolkit's log follow here as it runs."</p></div>
         }
         .into_any(),
-        Some((what, time)) => view! {
+        Some(what) => view! {
             <div class="side-body live">
-                <p class="live-head"><strong>{what}</strong>{time.map(|t| view! { " "<span class="hint elapsed">{t}</span> })}</p>
+                <p class="live-head"><strong>{what}</strong>{move || time().map(|t| view! { " "<span class="hint elapsed">{t}</span> })}</p>
                 <Show when=move || !building()>
                     <ol class="stages" aria-label="Steps of the run">{timeline}</ol>
                 </Show>

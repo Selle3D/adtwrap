@@ -668,28 +668,27 @@ fn preview(c: Ctx) -> impl IntoView {
 /// The publish going on, or the last one of this window: how far it is, its log and how
 /// it ended.
 fn publish_log_view(c: Ctx) -> impl IntoView {
-    let status = move || {
+    // A Memo, so the body is made again only when this changes, not on every line or
+    // tick of the clock: a log scrolled up stays put.
+    let status = Memo::new(move |_| {
         let tool = tool_title(c.publish_target.get());
         if c.publishing.get() {
-            Some((
-                format!("Publishing to {tool}"),
-                c.running_for(c.publish_timer),
-            ))
+            Some(format!("Publishing to {tool}"))
         } else if c.publish_log.with(|l| !l.is_empty()) {
-            Some((format!("The last publish to {tool} in this window"), None))
+            Some(format!("The last publish to {tool} in this window"))
         } else {
             None
         }
-    };
+    });
     move || {
-        match status() {
+        match status.get() {
         None => view! {
             <div class="side-body"><p class="note">"No publish yet in this window. Publish, or run the dry run: its steps follow here as it runs, then how it ended."</p></div>
         }
         .into_any(),
-        Some((what, time)) => view! {
+        Some(what) => view! {
             <div class="side-body live">
-                <p class="live-head"><strong>{what}</strong>{time.map(|t| view! { " "<span class="hint elapsed">{t}</span> })}</p>
+                <p class="live-head"><strong>{what}</strong>{move || c.running_for(c.publish_timer).map(|t| view! { " "<span class="hint elapsed">{t}</span> })}</p>
                 {move || (c.publishing.get() && c.publish_target.get() == "intune").then(|| c.intune_upload.get()).flatten().map(|(done, total)| view! {
                     <div class="upload">
                         <progress max=total.to_string() value=done.to_string()></progress>
