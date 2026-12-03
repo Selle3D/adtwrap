@@ -10,7 +10,7 @@ use super::{diag_list, head};
 use crate::api;
 use crate::dto::{IntuneOutcome, IntuneStatus, IntuneValue};
 use crate::menu;
-use crate::state::{Ctx, Published, Step, View, ctx};
+use crate::state::{Ctx, PublishPane, Published, Step, View, ctx};
 use crate::widgets::log_view;
 
 /// Where a checklist row stands.
@@ -509,62 +509,202 @@ fn approval() -> impl IntoView {
     }
 }
 
-/// The Intune values, page by page, each with its own Copy and one for them all.
-fn intune_values(values: Vec<IntuneValue>) -> impl IntoView {
+/// Under the publish button: a link to the log in the pane, while the publish from this
+/// card runs or after it.
+fn see_log(target: &'static str) -> impl IntoView {
     let c = ctx();
-    let all = {
-        let mut text = String::new();
-        let mut page = "";
-        for v in &values {
-            if v.page != page {
-                if !text.is_empty() {
-                    text.push('\n');
-                }
-                text.push_str(&format!("{}\n", v.page));
-                page = &v.page;
+    move || {
+        let ours = c.publish_target.get() == target;
+        let any = c.publishing.get() || c.publish_log.with(|l| !l.is_empty());
+        (ours && any && c.publish_pane.get() != PublishPane::Log).then(|| {
+            view! {
+                <p class="note"><button type="button" class="linkbtn" on:click=move |_| c.publish_pane.set(PublishPane::Log)>
+                    {move || if c.publishing.get() { "Follow the publish under Log" } else { "See the log of the publish" }}</button></p>
             }
-            if v.value.contains('\n') {
-                text.push_str(&format!("{}:\n{}\n", v.label, v.value));
-            } else {
-                text.push_str(&format!("{}: {}\n", v.label, v.value));
-            }
-        }
-        text
-    };
-    let mut rows = Vec::new();
-    let mut page = String::new();
+        })
+    }
+}
+
+/// The tool the Publish step shows: the tab chosen, or the first tool in use when that one
+/// is not.
+fn shown_tool(c: Ctx) -> &'static str {
+    let tools = c.tools();
+    let chosen = c.publish_tab.get();
+    if tools.contains(&chosen) {
+        chosen
+    } else {
+        tools.first().copied().unwrap_or("sccm")
+    }
+}
+
+/// The pane beside the Publish step: the app as the chosen tool gets it, the publish and
+/// its log, or the live preview of the files.
+pub fn side_pane() -> impl IntoView {
+    let c = ctx();
+    let busy = Signal::derive(move || c.publishing.get());
+    crate::script::pane_frame(
+        "Publish",
+        c.publish_pane,
+        vec![
+            (PublishPane::Preview, "Preview", None),
+            (PublishPane::Log, "Log", Some(busy)),
+            (PublishPane::Script, "Script", None),
+        ],
+        move |p| match p {
+            PublishPane::Preview => preview(c).into_any(),
+            PublishPane::Log => publish_log_view(c).into_any(),
+            PublishPane::Script => view! { <crate::script::ScriptPane /> }.into_any(),
+        },
+    )
+}
+
+/// The values as text, page by page, for Copy all.
+fn values_text(values: &[IntuneValue]) -> String {
+    let mut text = String::new();
+    let mut page = "";
     for v in values {
         if v.page != page {
-            page = v.page.clone();
-            rows.push(
-                view! { <tr class="page"><th colspan="3">{page.clone()}</th></tr> }.into_any(),
-            );
-        }
-        let IntuneValue { label, value, .. } = v;
-        let copied = format!("Copied {label}");
-        let aria = format!("Copy {label}");
-        let text = value.clone();
-        rows.push(
-            view! {
-                <tr>
-                    <td class="label">{label}</td>
-                    <td class="value mono">{value}</td>
-                    <td><button type="button" class="btn small" aria-label=aria
-                        on:click=move |_| { menu::copy(text.clone()); c.say(copied.clone()) }>"Copy"</button></td>
-                </tr>
+            if !text.is_empty() {
+                text.push('\n');
             }
-            .into_any(),
-        );
+            text.push_str(&format!("{}\n", v.page));
+            page = &v.page;
+        }
+        if v.value.contains('\n') {
+            text.push_str(&format!("{}:\n{}\n", v.label, v.value));
+        } else {
+            text.push_str(&format!("{}: {}\n", v.label, v.value));
+        }
     }
-    view! {
-        <details class="intune-values" open>
-            <summary>"Values for the admin center"</summary>
-            <p class="note">"Add the app in Intune under Apps › Windows › Add › Windows app (Win32) and copy each value into its field. Paths are relative to the package folder."</p>
-            <div class="row-actions" style="margin:6px 0 8px">
-                <button type="button" class="btn small" on:click=move |_| { menu::copy(all.clone()); c.say("Copied all Intune values") }>"Copy all"</button>
+    text
+}
+
+/// The app as the tool chosen on the left gets it: every value, page by page as its
+/// console asks for them, each with Copy.
+fn preview(c: Ctx) -> impl IntoView {
+    move || {
+        let tool = shown_tool(c);
+        let values = c.release.with(|i| {
+            i.as_ref().map(|i| match tool {
+                "intune" => i.intune_values.clone(),
+                "sccm" => i.sccm_values.clone(),
+                _ => Vec::new(),
+            })
+        });
+        let Some(values) = values else {
+            return view! { <div class="side-body"><p class="note">"Reading the package…"</p></div> }.into_any();
+        };
+        if values.is_empty() {
+            let text = match tool {
+                "workspaceone" => {
+                    "Workspace ONE takes the zip and the detection script; the Workspace ONE section of README-DEPLOY.md lists the commands and settings to enter in the UEM console."
+                }
+                _ => {
+                    "No deployment tool is in use for the company. Settings › Company turns them on."
+                }
+            };
+            return view! { <div class="side-body"><p class="note">{text}</p></div> }.into_any();
+        }
+        let (title, lede) = match tool {
+            "intune" => (
+                "In Intune",
+                "The Win32 app as Publish to Intune makes it; to add it by hand, Apps › Windows › Add › Windows app (Win32), and copy each value into its field.",
+            ),
+            _ => (
+                "In Configuration Manager",
+                "The application as Publish-SCCM.ps1 makes it, page by page as the console shows it. Paths are relative to the package folder.",
+            ),
+        };
+        let all = values_text(&values);
+        let copied_all = format!("Copied all {} values", tool_title(tool));
+        let mut pages: Vec<(String, Vec<IntuneValue>)> = Vec::new();
+        for v in values {
+            match pages.last_mut() {
+                Some((p, list)) if *p == v.page => list.push(v),
+                _ => pages.push((v.page.clone(), vec![v])),
+            }
+        }
+        let pages = pages
+            .into_iter()
+            .map(|(page, list)| {
+                let rows = list
+                    .into_iter()
+                    .map(|v| {
+                        let IntuneValue { label, value, .. } = v;
+                        let copied = format!("Copied {label}");
+                        let aria = format!("Copy {label}");
+                        let text = value.clone();
+                        view! {
+                            <dt>{label}</dt>
+                            <dd>
+                                <span class="pv-value">{value}</span>
+                                <button type="button" class="btn small pv-copy" aria-label=aria title="Copy"
+                                    on:click=move |_| { menu::copy(text.clone()); c.say(copied.clone()) }>"Copy"</button>
+                            </dd>
+                        }
+                    })
+                    .collect_view();
+                view! {
+                    <section class="pv-page">
+                        <h4>{page}</h4>
+                        <dl class="pv-values">{rows}</dl>
+                    </section>
+                }
+            })
+            .collect_view();
+        view! {
+            <div class="side-body">
+                <div class="run-head">
+                    <div><h3>{title}</h3><p class="hint">{lede}</p></div>
+                    <button type="button" class="btn small" on:click=move |_| { menu::copy(all.clone()); c.say(copied_all.clone()) }>"Copy all"</button>
+                </div>
+                {pages}
             </div>
-            <div class="tablewrap"><table class="list values"><colgroup><col class="label" /><col /><col class="copy" /></colgroup><tbody>{rows}</tbody></table></div>
-        </details>
+        }
+        .into_any()
+    }
+}
+
+/// The publish going on, or the last one of this window: how far it is, its log and how
+/// it ended.
+fn publish_log_view(c: Ctx) -> impl IntoView {
+    let status = move || {
+        let tool = tool_title(c.publish_target.get());
+        if c.publishing.get() {
+            Some((
+                format!("Publishing to {tool}"),
+                c.running_for(c.publish_timer),
+            ))
+        } else if c.publish_log.with(|l| !l.is_empty()) {
+            Some((format!("The last publish to {tool} in this window"), None))
+        } else {
+            None
+        }
+    };
+    move || {
+        match status() {
+        None => view! {
+            <div class="side-body"><p class="note">"No publish yet in this window. Publish, or run the dry run: its steps follow here as it runs, then how it ended."</p></div>
+        }
+        .into_any(),
+        Some((what, time)) => view! {
+            <div class="side-body live">
+                <p class="live-head"><strong>{what}</strong>{time.map(|t| view! { " "<span class="hint elapsed">{t}</span> })}</p>
+                {move || (c.publishing.get() && c.publish_target.get() == "intune").then(|| c.intune_upload.get()).flatten().map(|(done, total)| view! {
+                    <div class="upload">
+                        <progress max=total.to_string() value=done.to_string()></progress>
+                        <span class="hint">{format!("Uploaded {} of {}", megabytes(done), megabytes(total))}</span>
+                    </div>
+                })}
+                {log_view(c.publish_log, publish_line)}
+                {move || {
+                    let target = c.publish_target.get();
+                    (!c.publishing.get()).then(|| result(target))
+                }}
+            </div>
+        }
+        .into_any(),
+    }
     }
 }
 
@@ -719,6 +859,7 @@ fn intune_card() -> impl IntoView {
         c.publish_target.set("intune");
         c.publish_result.set(None);
         c.intune_upload.set(None);
+        c.publish_pane.set(PublishPane::Log);
         let name = c.package_name();
         let how = supersede.get_untracked();
         spawn_local(async move {
@@ -859,15 +1000,9 @@ fn intune_card() -> impl IntoView {
             })}
             <span class="hint elapsed">{move || (c.publish_target.get() == "intune").then(|| c.running_for(c.publish_timer).map(|t| format!("Publishing for {t}"))).flatten()}</span>
         </div>
-        {move || (running.get() && c.publish_target.get() == "intune").then(|| c.intune_upload.get()).flatten().map(|(done, total)| view! {
-            <div class="field narrow" style="margin-top:8px">
-                <progress max=total.to_string() value=done.to_string() style="width:100%"></progress>
-                <span class="inherit">{format!("Uploaded {} of {}", megabytes(done), megabytes(total))}</span>
-            </div>
-        })}
-        <Show when=move || c.publish_target.get() == "intune">{log_view(log, publish_line)}</Show>
+        {see_log("intune")}
         {result("intune")}
-        <p class="note">"adtwrap checks the release against the build's manifest, packs that checked copy and uploads it, so Intune gets exactly what was built. You can also add the app by hand with the file and values below."</p>
+        <p class="note">"adtwrap checks the release against the build's manifest, packs that checked copy and uploads it, so Intune gets exactly what was built. You can also add the app by hand with the file and the values under Preview."</p>
     }
 }
 
@@ -1132,6 +1267,7 @@ fn sccm_tab() -> impl IntoView {
         log.set(Vec::new());
         c.publish_target.set("sccm");
         c.publish_result.set(None);
+        c.publish_pane.set(PublishPane::Log);
         let name = c.package_name();
         let folder = folder.get_untracked().trim().to_string();
         let dp_groups = untrack(chosen);
@@ -1298,7 +1434,7 @@ fn sccm_tab() -> impl IntoView {
         <section class="group">
             <h3>"Publish"</h3>
             {publish}
-            <Show when=move || c.publish_target.get() == "sccm">{log_view(log, publish_line)}</Show>
+            {see_log("sccm")}
             {result("sccm")}
         </section>
         {sccm_status(published)}
@@ -1312,14 +1448,6 @@ fn intune_tab() -> impl IntoView {
     let info = c.release;
     // None while the release is not read yet; Some(None) when it has no .intunewin.
     let intunewin = Memo::new(move |_| info.with(|i| i.as_ref().map(|i| i.intunewin.clone())));
-    // Rebuilt when the values change, not with every reading of the release.
-    let values = Memo::new(move |_| {
-        info.with(|i| {
-            i.as_ref()
-                .map(|i| i.intune_values.clone())
-                .unwrap_or_default()
-        })
-    });
     view! {
         {crate::delivery::package_section()}
         <section class="group">
@@ -1334,10 +1462,7 @@ fn intune_tab() -> impl IntoView {
                     <div class="row-actions"><button class="btn" type="button" on:click=show_in_explorer(c, f)>"Show in Explorer"</button></div>
                 }.into_any(),
             })}
-            {move || {
-                let v = values.get();
-                (!v.is_empty()).then(|| intune_values(v))
-            }}
+            <p class="note">"Preview, beside the step, shows every value Intune gets, page by page, to copy into the admin center when adding the app by hand."</p>
         </section>
     }
 }

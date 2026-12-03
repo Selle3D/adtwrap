@@ -292,6 +292,16 @@ pub enum TestPane {
     Script,
 }
 
+/// What the pane beside the Publish step shows.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PublishPane {
+    /// The app as the chosen tool gets it, page by page.
+    Preview,
+    /// The publish going on, or the last one: its progress, log and result.
+    Log,
+    Script,
+}
+
 /// The choices of the Test step. They live in Ctx, so leaving the step does not reset them,
 /// and the title bar's Build and test runs with them.
 #[derive(Clone, Copy)]
@@ -456,6 +466,7 @@ pub struct Ctx {
     /// runs; none is the newest).
     pub test_pane: RwSignal<TestPane>,
     pub test_pick: RwSignal<Option<usize>>,
+    pub publish_pane: RwSignal<PublishPane>,
     pub test_choices: TestChoices,
     /// The project as it was built last in this session; the rail compares it with the
     /// project to say whether the build is up to date.
@@ -586,6 +597,7 @@ impl Ctx {
             session_busy: RwSignal::new(false),
             test_pane: RwSignal::new(TestPane::Details),
             test_pick: RwSignal::new(None),
+            publish_pane: RwSignal::new(PublishPane::Preview),
             test_choices: TestChoices::new(TestSettings::default()),
             built: RwSignal::new(None),
             target: RwSignal::new(None),
@@ -1818,6 +1830,7 @@ impl Ctx {
                     self.test_log.set(Vec::new());
                     self.test_pick.set(None);
                     self.test_pane.set(TestPane::Details);
+                    self.publish_pane.set(PublishPane::Preview);
                     self.publish_result.set(None);
                     self.publish_log.set(Vec::new());
                     self.built.set(None);

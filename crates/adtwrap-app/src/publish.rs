@@ -91,6 +91,34 @@ pub fn sccm_script(settings: &Settings, company: &Company, project: &Project, en
     )
 }
 
+/// What Publish-SCCM.ps1 gives `project`'s application in Configuration Manager, field by
+/// field; see [`adtwrap_gen::sccm::values`].
+pub fn sccm_values(
+    settings: &Settings,
+    company: &Company,
+    project: &Project,
+) -> Vec<adtwrap_gen::docs::IntuneValue> {
+    let package_name = adtwrap_gen::package_name(&settings.package_pattern, &project.app);
+    let detect_name = crate::build::detect_script_name(project);
+    let s = &company.config.sccm;
+    let mut resolved = project.clone();
+    resolved.configmgr =
+        project.configmgr_delivery(&|pkg| configmgr_application(settings, company, pkg));
+    adtwrap_gen::sccm::values(
+        &resolved,
+        &adtwrap_gen::sccm::SccmInfo {
+            package_name: &package_name,
+            site_server: s.site_server.as_deref(),
+            site_code: s.site_code.as_deref(),
+            content_share: s.content_share.as_deref(),
+            dp_groups: &s.dp_groups,
+            detect_script: &detect_name,
+            generator: "",
+            folder: None,
+        },
+    )
+}
+
 /// The console folder the company's `sccm.app_folder` names for `project`, or why it
 /// cannot be used; `Ok(None)` when there is none.
 pub fn sccm_folder(

@@ -80,14 +80,6 @@ details.more > summary .inherit { font-weight: 400; }
 .ready li.problem .mark { color: var(--warn); }
 .ready .linkbtn { font-size: 12.5px; white-space: nowrap; }
 .ready-warnings { grid-column: 2 / -1; margin: 2px 0 4px; }
-.intune-values { margin-top: 12px; }
-.intune-values > summary { cursor: pointer; font-weight: 600; font-size: 13px; }
-table.values { table-layout: fixed; }
-table.values col.label { width: 34%; } table.values col.copy { width: 72px; }
-table.values td.label { color: var(--muted); }
-table.values td.value { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12.5px; }
-table.values td:last-child { text-align: right; }
-table.values tr.page th { text-transform: none; letter-spacing: 0; font-size: 12px; font-weight: 600; color: var(--fg); padding-top: 12px; }
 
 /* Templates: the list beside the editor in Settings, and the box in General. */
 .tpl-layout { display: grid; grid-template-columns: minmax(200px, 240px) minmax(0, 1fr); gap: 16px; align-items: start; }

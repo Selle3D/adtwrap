@@ -448,6 +448,19 @@ table.runs tr.picked .run-pick { color: var(--accent); font-weight: 600; }
 .stage-notes { grid-column: 2; display: flex; flex-wrap: wrap; gap: 2px 12px; font-size: 12px; color: var(--muted); }
 .stage-notes .warn { color: var(--warn); font-weight: 600; }
 .side-body.live .log { flex: 1 1 auto; min-height: 140px; max-height: none; margin: 0; }
+.side-body.live .upload { display: grid; gap: 4px; flex: none; }
+.side-body.live .upload progress { width: 100%; }
+/* Publish preview: the app as the tool gets it, page by page, each value with Copy. */
+.pv-page { margin-top: 14px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); padding: 4px 14px 8px; }
+.pv-page h4 { margin: 8px 0 4px; }
+.pv-values { display: grid; grid-template-columns: minmax(120px, 34%) minmax(0, 1fr); margin: 0; font-size: 13px; }
+.pv-values dt, .pv-values dd { padding: 7px 0; border-top: 1px solid var(--line); }
+.pv-values dt:first-of-type, .pv-values dt:first-of-type + dd { border-top: 0; }
+.pv-values dt { color: var(--muted); padding-right: 12px; }
+.pv-values dd { margin: 0; display: flex; gap: 10px; align-items: flex-start; }
+.pv-value { flex: 1; min-width: 0; font-family: var(--font-mono); font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.pv-copy { flex: none; opacity: .55; }
+.pv-values dd:hover .pv-copy, .pv-copy:focus-visible { opacity: 1; }
 .fp-sign { width: 12px; font-weight: 700; color: var(--muted); }
 .checks { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 4px 16px; }
 figure.shot { margin: 6px 0 10px; }

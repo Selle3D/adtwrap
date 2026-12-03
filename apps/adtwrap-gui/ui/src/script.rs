@@ -237,19 +237,54 @@ fn apply_flash(c: Ctx, pre: NodeRef<html::Pre>, want_span: StoredValue<Option<St
     }
 }
 
-/// The pane beside the step: the live preview, or on the Test step the runs and the log
-/// with the preview as a tab of its own.
+/// The pane beside the step: the live preview, or on a step with a pane of its own (Test,
+/// Publish) that pane, with the preview as one of its tabs.
 #[component]
 pub fn SidePane() -> impl IntoView {
+    use crate::state::Step;
     let c = ctx();
-    // Rebuilt only when the Test step comes or goes, not on every step.
-    let test = Memo::new(move |_| c.step.get() == crate::state::Step::Test);
-    move || {
-        if test.get() {
-            crate::steps::test_side_pane().into_any()
-        } else {
-            view! { <ScriptPane /> }.into_any()
+    // Rebuilt only when a step with a pane of its own comes or goes, not on every step.
+    let own = Memo::new(move |_| match c.step.get() {
+        s @ (Step::Test | Step::Publish) => Some(s),
+        _ => None,
+    });
+    move || match own.get() {
+        Some(Step::Test) => crate::steps::test_side_pane().into_any(),
+        Some(_) => crate::steps::publish_side_pane().into_any(),
+        None => view! { <ScriptPane /> }.into_any(),
+    }
+}
+
+/// A tab over a step's own pane: what it shows, its name, and whether something it
+/// follows is running now (a dot on the tab).
+pub type PaneTab<T> = (T, &'static str, Option<Signal<bool>>);
+
+/// A step's own pane: tabs over `body`, which renders the tab chosen in `pane`.
+pub fn pane_frame<T>(
+    label: &'static str,
+    pane: RwSignal<T>,
+    tabs: Vec<PaneTab<T>>,
+    body: impl Fn(T) -> AnyView + Send + Sync + 'static,
+) -> impl IntoView
+where
+    T: Copy + PartialEq + Send + Sync + 'static,
+{
+    let tab = move |(which, name, live): PaneTab<T>| {
+        view! {
+            <button type="button" role="tab" aria-selected=move || (pane.get() == which).to_string()
+                on:click=move |_| pane.set(which)>
+                {name}
+                {live.map(|on| view! { <span class="live-dot" hidden=move || !on.get() title="Running now"></span> })}
+            </button>
         }
+    };
+    view! {
+        <aside class="side" aria-label=label>
+            <header class="side-tabs" role="tablist" aria-label=label>
+                {tabs.into_iter().map(tab).collect_view()}
+            </header>
+            {move || body(pane.get())}
+        </aside>
     }
 }
 

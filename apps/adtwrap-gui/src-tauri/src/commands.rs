@@ -2276,6 +2276,9 @@ pub struct PublishInfo {
     /// What to enter in the Intune admin center, field by field; empty while Intune is
     /// off.
     intune_values: Vec<adtwrap_gen::docs::IntuneValue>,
+    /// What Publish-SCCM.ps1 gives the application in Configuration Manager, field by
+    /// field; empty while Configuration Manager is off.
+    sccm_values: Vec<adtwrap_gen::docs::IntuneValue>,
     /// The console folder the company's settings name for the package, under
     /// Applications; none when it has none or it cannot be used.
     sccm_folder: Option<String>,
@@ -2334,6 +2337,13 @@ pub async fn publish_info(state: tauri::State<'_, State>, project_dir: String) -
     } else {
         Vec::new()
     };
+    let sccm_values = if settings.features.sccm {
+        ProjectDir::open(&dir)
+            .map(|pd| adtwrap_app::publish::sccm_values(&settings, &company, &pd.project))
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
     let sccm_folder = ProjectDir::open(&dir).ok().and_then(|pd| {
         adtwrap_app::publish::sccm_folder(&company, &pd.project)
             .ok()
@@ -2347,6 +2357,7 @@ pub async fn publish_info(state: tauri::State<'_, State>, project_dir: String) -
         built_at,
         release_current,
         intune_values,
+        sccm_values,
         sccm_folder,
         sccm_dp_groups: company.config.sccm.dp_groups.clone(),
     })

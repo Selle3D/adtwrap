@@ -23,6 +23,7 @@ pub(crate) use behaviour::{
     SECTIONS as CONFIG_SECTIONS, shown as config_shown, typed as config_typed,
 };
 pub use per_user::{apply_every_user, file_name};
+pub use publish::side_pane as publish_side_pane;
 pub(crate) use test::{CHECKS as TEST_CHECKS, SEQUENCES as TEST_SEQUENCES};
 pub use test::{
     Outcome, cycle, outcome, side_pane as test_side_pane, summary as test_summary, test_options,

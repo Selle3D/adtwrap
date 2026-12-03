@@ -633,6 +633,9 @@ pub struct PublishInfo {
     pub release_current: Option<bool>,
     #[serde(default)]
     pub intune_values: Vec<IntuneValue>,
+    /// The same for Configuration Manager, as Publish-SCCM.ps1 makes the application.
+    #[serde(default)]
+    pub sccm_values: Vec<IntuneValue>,
     #[serde(default)]
     pub sccm_folder: Option<String>,
     #[serde(default)]

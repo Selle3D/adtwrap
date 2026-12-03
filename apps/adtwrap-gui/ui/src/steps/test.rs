@@ -983,37 +983,25 @@ fn pick_run(c: Ctx, n: usize) {
 /// steps and log), or the live preview of the files.
 pub fn side_pane() -> impl IntoView {
     let c = ctx();
-    let pane = c.test_pane;
-    let busy = move || {
+    let busy = Signal::derive(move || {
         c.test_running.get()
             || c.session_busy.get()
             || (c.building.get() && c.test_after_build.get())
-    };
-    let tab = move |which: TestPane, label: &'static str| {
-        view! {
-            <button type="button" role="tab" aria-selected=move || (pane.get() == which).to_string()
-                on:click=move |_| pane.set(which)>
-                {label}
-                {(which == TestPane::Log).then(|| view! {
-                    <span class="live-dot" hidden=move || !busy() title="Running now"></span>
-                })}
-            </button>
-        }
-    };
-    view! {
-        <aside class="side" aria-label="Test runs">
-            <header class="side-tabs" role="tablist" aria-label="Beside the Test step">
-                {tab(TestPane::Details, "Run details")}
-                {tab(TestPane::Log, "Log")}
-                {tab(TestPane::Script, "Script")}
-            </header>
-            {move || match pane.get() {
-                TestPane::Details => run_details(c).into_any(),
-                TestPane::Log => live_view(c).into_any(),
-                TestPane::Script => view! { <crate::script::ScriptPane /> }.into_any(),
-            }}
-        </aside>
-    }
+    });
+    crate::script::pane_frame(
+        "Test runs",
+        c.test_pane,
+        vec![
+            (TestPane::Details, "Run details", None),
+            (TestPane::Log, "Log", Some(busy)),
+            (TestPane::Script, "Script", None),
+        ],
+        move |p| match p {
+            TestPane::Details => run_details(c).into_any(),
+            TestPane::Log => live_view(c).into_any(),
+            TestPane::Script => view! { <crate::script::ScriptPane /> }.into_any(),
+        },
+    )
 }
 
 /// Everything recorded of the run picked in the table, the newest when none is.
