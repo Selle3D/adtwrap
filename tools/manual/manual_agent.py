@@ -463,11 +463,22 @@ def tour(w: Window) -> dict[str, str]:
         w.settle(1.5)
     for step, name in STEPS:
         w.step(step)
+        if step == "Publish":
+            # The scenario publishes to Intune: its tab, and its values in the pane.
+            w.click("Intune", "[role=tab][id^=publish-tab]", exact=False)
+            # The click scrolled the step to the tab; the shot starts at the checklist.
+            w.js("document.querySelector('.view.editor > .panel').scrollTop = 0")
+            w.settle(0.5)
         take(name)
         if step == "Build":
             w.click("Build", "button.btn.primary", exact=False)
             w.wait_for("![...document.querySelectorAll('button')].some(b => b.innerText.includes('Building'))", 240)
             w.settle(2)
+            # The message about the build would cover the end of its log.
+            try:
+                w.wait_for("!document.querySelector('.toast')", 12)
+            except RuntimeError:
+                pass
             take("12_build_done")
 
     w.click("Settings")
@@ -479,7 +490,7 @@ def tour(w: Window) -> dict[str, str]:
             # The scenario's company standard, to show the template editor.
             w.click("Templates", "[role=tab], button", exact=True)
             w.type_into("input[placeholder='New template name']", "contoso-standard")
-            w.click("+ Empty")
+            w.click("+ New empty")
             take("18_template_editor")
     return texts
 

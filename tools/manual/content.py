@@ -94,6 +94,8 @@ CHAPTERS = [
                 ],
                 "shot": "02_new_package",
                 "caption": "The New package dialog before an installer is chosen.",
+                "tip": "<b>From WinGet…</b> in the same dialog finds the app in the winget source instead and "
+                       "downloads its installer, checking its SHA-256 against the manifest.",
             },
             {
                 "heading": "Find and open the package",
@@ -305,12 +307,21 @@ CHAPTERS = [
                 "steps": [
                     "Optionally type a <b>Changelog line</b>, e.g. <i>First Contoso release</i>.",
                     "Click <b>Build</b> (or <b>Build</b> in the title bar, Ctrl+B).",
-                    "Read the log: toolkit source and signature, script and config written, "
-                    "detection script and manifest, SCCM script, the .intunewin and the documents.",
+                    "Read the log in the pane on the right, which shows it as the build runs: toolkit source "
+                    "and signature, script and config written, detection script and manifest, SCCM script, "
+                    "the .intunewin and the documents.",
                 ],
                 "shot": "12_build_done",
-                "caption": "A finished build: the toolkit was verified and every output written in one second.",
+                "caption": "A finished build: the release on the left, the build's log in the pane beside it.",
                 "tip": "<b>Build and test</b> (Ctrl+Shift+B) builds and then starts a test with the choices on the Test step.",
+            },
+            {
+                "heading": "What the next build changes",
+                "text": [
+                    "Change something after a build and the pane's <b>Changes</b> tab shows what the next build "
+                    "would change in the release, file by file and line by line with the changed words marked, "
+                    "so you see exactly what a fix does before you build it.",
+                ],
             },
         ],
     },
@@ -330,9 +341,10 @@ CHAPTERS = [
                     "entries, services or tasks behind fails.",
                     "Add scenarios under <b>Also check</b> if needed: uninstall when nothing is installed, "
                     "install twice, repair, start the app, install while the app runs.",
-                    "Click <b>Run test</b> and follow the toolkit's log while it runs.",
-                    "Afterwards, a failed step's exit code is a button: click it for what the code means. "
-                    "The run's logs are zipped to Documentation\\test-logs.",
+                    "Click <b>Run test</b>. The pane on the right follows it under <b>Log</b>: the run's steps "
+                    "as a timeline, then the toolkit's log.",
+                    "Afterwards the pane shows the run under <b>Run details</b>. A failed step's exit code is a "
+                    "button: click it for what the code means. The run's logs are zipped to Documentation\\test-logs.",
                 ],
                 "warn": "\"On this machine\" really installs the package on your computer. Use Windows Sandbox unless you mean to.",
             },
@@ -374,18 +386,20 @@ CHAPTERS = [
                     "Have a colleague review the build: under <b>Review and approval</b> they note what they "
                     "checked and click <b>Approve as …</b>. The approval is for this build only, and the "
                     "packaging report records it.",
-                    "Under <b>Intune</b>, click <b>Publish to Intune</b> once the tenant and app registration are "
-                    "set in Settings → Publishing: adtwrap uploads exactly what was built and supersedes the "
+                    "On the <b>Intune</b> tab, click <b>Publish to Intune</b> once the tenant and app registration "
+                    "are set in Settings → Publishing: adtwrap uploads exactly what was built and supersedes the "
                     "previous version it published.",
                     "Or add it by hand: <b>Show in Explorer</b> finds "
-                    "<font face='Courier'>Igor_Pavlov_7-Zip_24.09_x64_EN_01.intunewin</font>, and <b>Values for "
-                    "the admin center</b> has every field to copy into the Win32 app.",
+                    "<font face='Courier'>Igor_Pavlov_7-Zip_24.09_x64_EN_01.intunewin</font>, and the pane's "
+                    "<b>Preview</b> has every field to copy into the Win32 app, each with <b>Copy</b>.",
                     "Assign the app to the pilot group in the Intune admin center and you are done.",
                 ],
                 "note": "Requirements, dependencies and each tool's delivery settings (run time, restart, "
-                        "supersedence) are set on the same step. Configuration Manager has a Dry run (WhatIf) "
-                        "and Publish that need the ConfigMgr console on the same computer. Workspace ONE gets "
-                        "a zip and a detection script to upload in the UEM console.",
+                        "supersedence) are set on the same step. Each tool in use has a tab of its own. "
+                        "Configuration Manager's has the console folder, the distribution point groups, the "
+                        "deployments to collections, a Dry run (WhatIf) and Publish, which need the ConfigMgr "
+                        "console on the same computer. Workspace ONE gets a zip and a detection script to upload "
+                        "in the UEM console.",
             },
         ],
     },
