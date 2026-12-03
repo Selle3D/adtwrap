@@ -56,6 +56,7 @@ pub fn config_table(
         let (s1, k1) = (section.clone(), key.clone());
         let (s2, k2) = (section.clone(), key.clone());
         let (s3, k3) = (section.clone(), key.clone());
+        let remove_label = format!("Remove {key}");
         let about = info(&section, &key);
         let title = about
             .as_ref()
@@ -71,7 +72,7 @@ pub fn config_table(
                     prop:value=move || entries.with(|c| c.get(&s1).and_then(|m| m.get(&k1)).map(config_shown).unwrap_or_default())
                     prop:readOnly=move || read_only.get()
                     on:change=move |ev| set(s2.clone(), k2.clone(), Some(config_typed(&event_target_value(&ev)))) /></td>
-                <td style="width:1%"><button class="x" type="button" aria-label="Remove" prop:disabled=move || read_only.get()
+                <td style="width:1%"><button class="x" type="button" aria-label=remove_label.clone() title=remove_label prop:disabled=move || read_only.get()
                     on:click=move |_| set(s3.clone(), k3.clone(), None)>"✕"</button></td>
             </tr>
         }

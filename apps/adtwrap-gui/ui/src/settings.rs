@@ -472,7 +472,7 @@ fn companies() -> impl IntoView {
                 )
             })
             .unwrap_or_default();
-        c.confirm_final(
+        c.confirm_danger(
             format!("Remove {name}"),
             format!("adtwrap forgets the company. Its folder {root} and the packages in it are left as they are; Find companies in a folder brings it back.{running}"),
             "Remove",
@@ -495,7 +495,7 @@ fn companies() -> impl IntoView {
                                 on:click=move |_| c.use_company(n1.clone(), false)>"Use"</button>
                             " "
                         })}
-                        <button class="btn small ghost" type="button" title="Forget the company; the folder is left alone"
+                        <button class="btn small danger" type="button" title="Forget the company; the folder is left alone"
                             on:click=move |_| remove(n2.clone(), root.clone())>"Remove"</button>
                     </td>
                 </tr>
@@ -585,7 +585,7 @@ fn pending_line() -> impl IntoView {
                     <p class="note gap-below inline-row">
                         <span>{text}</span>
                         <button class="btn small" type="button"
-                            on:click=move |_| c.modal.set(Modal::FindCompanies { folder: Some(root.clone()) })>"Show"</button>
+                            on:click=move |_| c.modal.set(Modal::FindCompanies { folder: Some(root.clone()) })>"Show companies…"</button>
                     </p>
                 }
             })
@@ -765,14 +765,27 @@ fn ignore_list(co: Co) -> impl IntoView {
     };
     let row = move |pattern: String| {
         let p = pattern.clone();
+        let remove_label = format!("Stop ignoring {pattern}");
         view! {
             <tr>
                 <td class="mono">{pattern}</td>
-                <td style="width:1%"><button class="x" type="button" aria-label="Remove"
+                <td style="width:1%"><button class="x" type="button" aria-label=remove_label.clone() title=remove_label
                     on:click=move |_| {
-                        let mut list = co.ignore.get_untracked();
+                        // Saved for every packager at once; the toast's Undo saves it back.
+                        let was = co.ignore.get_untracked();
+                        let mut list = was.clone();
                         list.retain(|x| *x != p);
                         co.save_ignore(list);
+                        let p2 = p.clone();
+                        co.c.say_undo_with(format!("{p} is no longer ignored"), move || {
+                            let mut now = co.ignore.get_untracked();
+                            if let Some(at) = was.iter().position(|x| *x == p2)
+                                && !now.contains(&p2)
+                            {
+                                now.insert(at.min(now.len()), p2.clone());
+                                co.save_ignore(now);
+                            }
+                        });
                     }>"✕"</button></td>
             </tr>
         }
@@ -1443,7 +1456,7 @@ fn intune_sign_in(co: Co) -> impl IntoView {
                         <span>"Not signed in. "
                             <button class="btn small" type="button" prop:disabled=busy on:click=sign_in>
                                 {move || if busy.get() { "Waiting for the browser…" } else { "Sign in" }}</button>
-                            {move || busy.get().then(|| view! { " " <button class="btn small ghost" type="button" on:click=cancel>"Cancel"</button> })}</span>
+                            {move || busy.get().then(|| view! { " " <button class="btn small" type="button" on:click=cancel>"Cancel"</button> })}</span>
                     }.into_any(),
                 },
             }}
@@ -1505,8 +1518,14 @@ fn pfx_password(company: String, co: Co) -> impl IntoView {
                     prop:value=pw on:input=move |ev| pw.set(event_target_value(&ev)) />
                 <button class="btn small" type="button" prop:disabled=move || pw.get().is_empty()
                     on:click=move |_| store(Some(pw.get_untracked()))>"Store"</button>
-                <button class="btn small ghost" type="button" prop:disabled=move || !set()
-                    on:click=move |_| store(None)>"Remove"</button>
+                <button class="btn small danger" type="button" prop:disabled=move || !set()
+                    title=move || if set() { "Delete the stored password from Credential Manager" } else { "No password is stored" }
+                    on:click=move |_| c.confirm_danger(
+                        "Remove the PFX password",
+                        "The password is deleted from Windows Credential Manager on this computer. Builds that sign with the PFX stop until it is stored again.",
+                        "Remove password",
+                        move || store(None),
+                    )>"Remove password"</button>
             </div>
             {move || pw_error.get().map(|e| view! { <span class="field-error" role="alert">{e}</span> })}
         </section>

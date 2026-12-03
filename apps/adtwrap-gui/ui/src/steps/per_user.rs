@@ -541,7 +541,7 @@ fn registry_row(c: Ctx, i: usize) -> impl IntoView {
     view! {
         <div class="pu-row" data-key=format!("per_user.registry[{i}]") on:click=move |_| c.span.set(Some("per_user".into()))>
             <div class="pu-head"><b>{format!("Value {}", i + 1)}</b><span class="spacer"></span>
-                <button class="btn small" type="button" prop:disabled=move || c.read_only()
+                <button aria-label=format!("Remove value {}", i + 1) class="btn small" type="button" prop:disabled=move || c.read_only()
                     on:click=move |_| c.remove(format!("Value {} removed", i + 1), |p| { if i < p.per_user.registry.len() { p.per_user.registry.remove(i); } })>"Remove"</button>
             </div>
             <div class="grid">
@@ -601,7 +601,7 @@ fn file_row(c: Ctx, i: usize) -> impl IntoView {
     view! {
         <div class="pu-row" data-key=format!("per_user.files[{i}]") on:click=move |_| c.span.set(Some("per_user".into()))>
             <div class="pu-head"><b>{format!("File {}", i + 1)}</b><span class="spacer"></span>
-                <button class="btn small" type="button" prop:disabled=move || c.read_only()
+                <button aria-label=format!("Remove file {}", i + 1) class="btn small" type="button" prop:disabled=move || c.read_only()
                     on:click=move |_| c.remove(format!("File {} removed", i + 1), |p| { if i < p.per_user.files.len() { p.per_user.files.remove(i); } })>"Remove"</button>
             </div>
             <div class="grid">

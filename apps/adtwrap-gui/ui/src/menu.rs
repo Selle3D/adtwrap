@@ -282,7 +282,15 @@ fn MenuList(menu: Menu) -> impl IntoView {
     let left = menu.x.min(w - 250.0).max(4.0);
     let top = menu.y.min(h - rows * 30.0 - 12.0).max(4.0);
     let flip = left > w - 500.0;
-    list.on_load(|ul| {
+    list.on_load(move |ul| {
+        // The guess above does not know the menu's real size (long labels, separators):
+        // measured now, it is moved back inside the window if it still sticks out.
+        let r = ul.get_bounding_client_rect();
+        if r.right() > w - 4.0 || r.bottom() > h - 4.0 {
+            let x = r.left().min(w - r.width() - 4.0).max(4.0);
+            let y = r.top().min(h - r.height() - 4.0).max(4.0);
+            let _ = ul.set_attribute("style", &format!("left:{x}px;top:{y}px"));
+        }
         if let Some(first) = ul.query_selector("button:not([disabled])").ok().flatten() {
             let _ = first.unchecked_into::<HtmlElement>().focus();
         }

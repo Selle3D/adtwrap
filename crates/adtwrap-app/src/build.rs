@@ -493,6 +493,14 @@ fn parse_problems(path: &Path, script: &adtwrap_gen::script::Script) -> Vec<Stri
         .collect()
 }
 
+/// A file a build wrote, as the preview shows it: without the byte order mark and the
+/// signature block a signed build appends. `None` when it is not there or not text.
+pub fn built_text(path: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let text = text.strip_prefix(adtwrap_gen::ps::BOM).unwrap_or(&text);
+    Some(crate::publish::without_signature(text).to_string())
+}
+
 pub(crate) fn write_text(path: &Path, text: &str) -> Result<()> {
     adtwrap_core::write_atomic(path, text.as_bytes()).map_err(io(path))
 }

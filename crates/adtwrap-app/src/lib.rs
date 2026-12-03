@@ -29,7 +29,7 @@ pub mod winget;
 
 pub use adtwrap_gen::docs::{CheckResult, TestRun};
 pub use adtwrap_runner::Step;
-pub use build::{BuildOptions, BuildReport, UNSIGNED_SCCM_DETECTION, build};
+pub use build::{BuildOptions, BuildReport, UNSIGNED_SCCM_DETECTION, build, built_text};
 pub use env::Env;
 pub use new::{NewPackage, NewRequest, import_installer, import_variant, new_package, new_version};
 pub use project::{Preview, PreviewFile, preview, save_project, save_project_since};

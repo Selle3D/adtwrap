@@ -174,27 +174,14 @@ fn opt(v: Option<&str>) -> String {
         .unwrap_or_else(|| "''".into())
 }
 
-pub fn render(p: &Project, info: &SccmInfo<'_>) -> String {
-    let a = &p.app;
-    let groups = if info.dp_groups.is_empty() {
-        "@()".to_string()
-    } else {
-        format!(
-            "@({})",
-            info.dp_groups
-                .iter()
-                .map(|g| quote(g))
-                .collect::<Vec<_>>()
-                .join(", ")
-        )
-    };
-    let description = a.description.as_deref().unwrap_or_default();
-    let d = &p.deployment;
+/// The return codes of the package that Configuration Manager does not know by itself, as
+/// `3011 (soft reboot)`: the cmdlets cannot add them, so they are entered in the console.
+fn extra_return_codes(p: &Project) -> Vec<String> {
     // Configuration Manager knows 0 and 1707 as success, 3010 as a soft and 1641 as a hard
     // restart and 1618 as a fast retry; the cmdlets cannot add others, so the script names
     // them for the console.
     use adtwrap_types::ReturnCodeKind as K;
-    let extra: Vec<String> = d
+    p.deployment
         .return_codes()
         .into_iter()
         .filter(|(code, kind)| {
@@ -217,7 +204,26 @@ pub fn render(p: &Project, info: &SccmInfo<'_>) -> String {
             };
             format!("{code} ({what})")
         })
-        .collect();
+        .collect()
+}
+
+pub fn render(p: &Project, info: &SccmInfo<'_>) -> String {
+    let a = &p.app;
+    let groups = if info.dp_groups.is_empty() {
+        "@()".to_string()
+    } else {
+        format!(
+            "@({})",
+            info.dp_groups
+                .iter()
+                .map(|g| quote(g))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    };
+    let description = a.description.as_deref().unwrap_or_default();
+    let d = &p.deployment;
+    let extra = extra_return_codes(p);
     let return_codes = if extra.is_empty() {
         String::new()
     } else {
@@ -565,6 +571,211 @@ finally {{
         },
     );
     format!("{BOM}{}", script.replace('\n', "\r\n"))
+}
+
+/// What Publish-SCCM.ps1 gives the application in Configuration Manager, field by field as
+/// the console names them, in the order of its pages: the same facts as the script, for
+/// reading before a publish or entering by hand. `p` has its shared delivery resolved, as
+/// for [`render`].
+pub fn values(p: &Project, info: &SccmInfo<'_>) -> Vec<crate::docs::IntuneValue> {
+    let a = &p.app;
+    let d = &p.deployment;
+    let cm = &p.configmgr;
+    let mut out = Vec::new();
+    let mut add = |page: &str, label: &str, value: String| {
+        out.push(crate::docs::IntuneValue {
+            page: page.into(),
+            label: label.into(),
+            value,
+        })
+    };
+    let app = "Application";
+    add(app, "Name", info.package_name.to_string());
+    add(
+        app,
+        "Localized application name",
+        format!("{} {}", a.name, a.version),
+    );
+    add(app, "Publisher", a.vendor.clone());
+    add(app, "Software version", a.version.clone());
+    if let Some(text) = a.description.as_deref().filter(|t| !t.trim().is_empty()) {
+        add(app, "Description", text.to_string());
+    }
+    if let Some(icon) = &a.icon {
+        add(app, "Icon", format!("Project\\{}", icon.replace('/', "\\")));
+    }
+    let dt = "Deployment type";
+    add(dt, "Name", format!("{} (PSADT)", info.package_name));
+    add(dt, "Technology", "Script Installer".into());
+    add(
+        dt,
+        "Content location",
+        format!(
+            "{}\\{}\\{}\\{}",
+            info.content_share
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or("(the company's content share)"),
+            a.vendor,
+            a.name,
+            info.package_name
+        ),
+    );
+    for (label, kind) in [
+        ("Installation program", DeploymentKind::Install),
+        ("Uninstall program", DeploymentKind::Uninstall),
+        ("Repair program", DeploymentKind::Repair),
+    ] {
+        add(dt, label, crate::commands::line(kind, d.deploy_mode));
+    }
+    add(
+        dt,
+        "Detection method",
+        format!(
+            "PowerShell script: Release\\Detection\\{}",
+            info.detect_script
+        ),
+    );
+    let ux = "User experience";
+    let system = d.install_as.is_system();
+    add(
+        ux,
+        "Installation behavior",
+        if system {
+            "Install for system"
+        } else {
+            "Install for user"
+        }
+        .into(),
+    );
+    add(
+        ux,
+        "Logon requirement",
+        if system {
+            "Whether or not a user is logged on"
+        } else {
+            "Only when a user is logged on"
+        }
+        .into(),
+    );
+    add(
+        ux,
+        "Installation program visibility",
+        cm.visibility.unwrap_or_default().cmdlet().into(),
+    );
+    add(
+        ux,
+        "Allow users to view and interact",
+        if cm.user_interaction { "Yes" } else { "No" }.into(),
+    );
+    add(
+        ux,
+        "Maximum allowed run time (minutes)",
+        cm.max_run_minutes.unwrap_or(60).to_string(),
+    );
+    add(
+        ux,
+        "Estimated installation time (minutes)",
+        cm.estimated_run_minutes.unwrap_or(15).to_string(),
+    );
+    add(
+        ux,
+        "Restart behavior",
+        match cm.restart.unwrap_or_default() {
+            adtwrap_types::CmRestart::BasedOnExitCode => "Determine behavior based on return codes",
+            adtwrap_types::CmRestart::NoAction => "No specific action",
+            adtwrap_types::CmRestart::ProgramReboot => {
+                "The software install program might force a device restart"
+            }
+            adtwrap_types::CmRestart::ForceReboot => {
+                "Configuration Manager client will force a mandatory device restart"
+            }
+        }
+        .into(),
+    );
+    let content = "Content";
+    if cm.slow_network == Some(adtwrap_types::CmSlowNetwork::Download) {
+        add(
+            content,
+            "Slow network",
+            "Download content from the distribution point and run locally".into(),
+        );
+    }
+    if cm.content_fallback {
+        add(content, "Fallback source location", "Allowed".into());
+    }
+    if cm.branch_cache {
+        add(
+            content,
+            "Share content on the same subnet",
+            "Allowed".into(),
+        );
+    }
+    let req = "Requirements";
+    if let Some(v) = cm.min_free_disk_mb {
+        add(req, "Disk space (system drive)", format!("At least {v} MB"));
+    }
+    if let Some(v) = cm.min_memory_mb {
+        add(req, "Total physical memory", format!("At least {v} MB"));
+    }
+    if let Some(v) = cm.min_processors {
+        add(req, "Number of processors", format!("At least {v}"));
+    }
+    let extra = extra_return_codes(p);
+    if !extra.is_empty() {
+        add("Return codes", "To add in the console", extra.join("\n"));
+    }
+    for dep in cm
+        .dependencies
+        .iter()
+        .filter(|x| !x.application.trim().is_empty())
+    {
+        add(
+            "Dependencies",
+            "Application",
+            format!(
+                "{}; install automatically: {}",
+                dep.application.trim(),
+                if dep.auto_install { "Yes" } else { "No" }
+            ),
+        );
+    }
+    for sup in cm
+        .supersedes
+        .iter()
+        .filter(|x| !x.application.trim().is_empty())
+    {
+        add(
+            "Supersedence",
+            "Supersedes",
+            format!(
+                "Every deployment type of {}; uninstall it first: {}",
+                sup.application.trim(),
+                if sup.uninstall { "Yes" } else { "No" }
+            ),
+        );
+    }
+    for dep in cm
+        .deployments
+        .iter()
+        .filter(|x| !x.collection.trim().is_empty())
+    {
+        let value = match dep.purpose {
+            adtwrap_types::CmPurpose::Available => {
+                format!("Available to {}", dep.collection.trim())
+            }
+            adtwrap_types::CmPurpose::Required => format!(
+                "Required to {}, deadline {}",
+                dep.collection.trim(),
+                match dep.deadline_days.unwrap_or(0) {
+                    0 => "as soon as possible".to_string(),
+                    1 => "1 day after the publish".to_string(),
+                    n => format!("{n} days after the publish"),
+                }
+            ),
+        };
+        add("Deployments", "Deployment", value);
+    }
+    out
 }
 
 #[cfg(test)]
@@ -996,5 +1207,27 @@ mod tests {
         if let Some(parsed) = crate::ps::parsed::parse(&s) {
             assert_eq!(parsed.errors, Vec::<String>::new());
         }
+    }
+
+    #[test]
+    fn values_follow_the_script() {
+        let mut p = Project::new(App::new("Contoso", "Widget", "1.2.3"));
+        p.configmgr.min_memory_mb = Some(4096);
+        let groups = Vec::new();
+        let v = values(&p, &info(&groups));
+        let get = |page: &str, label: &str| {
+            v.iter()
+                .find(|x| x.page == page && x.label == label)
+                .map(|x| x.value.clone())
+        };
+        let script = render(&p, &info(&groups));
+        assert_eq!(get("Application", "Publisher").as_deref(), Some("Contoso"));
+        let install = get("Deployment type", "Installation program").unwrap();
+        assert!(script.contains(&install), "{install}");
+        assert_eq!(
+            get("Requirements", "Total physical memory").as_deref(),
+            Some("At least 4096 MB")
+        );
+        assert!(get("Deployments", "Deployment").is_none());
     }
 }

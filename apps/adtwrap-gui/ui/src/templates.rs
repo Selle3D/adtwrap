@@ -5,7 +5,7 @@
 //! stands on its own; the branding and the files in the template folder are read at
 //! build from the template the package names.
 
-use adtwrap_types::{Action, DeploymentKind, Phase, Project, TemplateSettings};
+use adtwrap_types::{Action, DeploymentKind, ParamValue, Phase, Project, TemplateSettings};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use serde_json::{Value, json};
@@ -527,7 +527,7 @@ pub fn tab(
         c.confirm_final(
             "Move the company's defaults into a template",
             "The package defaults, config.psd1 defaults, CompanyName, branding and Active Setup prefix in company.toml move into the company's default template (or a new template named standard, which becomes the default). Values the template already sets stay. Existing packages are not changed; they pick up the branding from the template when they name it.",
-            "Move them",
+            "Move into the template",
             move || tp.company_call("template_move_defaults", json!({}), None),
         );
     };
@@ -561,10 +561,10 @@ pub fn tab(
                             prop:value=new_name on:input=move |ev| new_name.set(event_target_value(&ev))
                             on:keydown=move |ev| if ev.key() == "Enter" { create(None, None) } />
                         <div class="row-actions" style="margin-top:6px">
-                            <button class="btn small" type="button" on:click=move |_| create(None, None)>"+ Empty"</button>
+                            <button class="btn small" type="button" title="A template with nothing set yet" on:click=move |_| create(None, None)>"+ New empty"</button>
                             <button class="btn small" type="button" title="A copy of the template shown, files and all"
                                 prop:disabled=move || tp.open.with(Option::is_none)
-                                on:click=move |_| create(tp.open.with_untracked(|o| o.as_ref().map(|o| o.name.clone())), None)>"+ Copy"</button>
+                                on:click=move |_| create(tp.open.with_untracked(|o| o.as_ref().map(|o| o.name.clone())), None)>"+ Copy of this one"</button>
                             <button class="btn small" type="button" title="The settings, config.psd1 values and Pre and Post steps of the package that is open"
                                 prop:disabled=move || c.project.with(Option::is_none)
                                 on:click=from_package>"+ From the open package"</button>
@@ -674,7 +674,7 @@ fn editor(tp: Tp, name: String) -> impl IntoView {
     };
     let delete = move |_| {
         let n = name_of(tp);
-        c.confirm_final(
+        c.confirm_danger(
             format!("Delete template {n}"),
             format!("The folder .adtwrap\\templates\\{n} is deleted with everything in it: its settings, branding images and files. Packages that took its settings keep them, but a build of a package that names it stops until another template is chosen."),
             "Delete",
@@ -705,11 +705,27 @@ fn editor(tp: Tp, name: String) -> impl IntoView {
                 .unwrap_or_default()
         })
     });
-    let set_config = move |s: String, k: String, v| {
+    let save_config = move |s: String, k: String, v| {
         tp.change(move |t| {
             with_key(&mut t.config, s, k, v);
             Ok(())
         })
+    };
+    // A removed key is saved to the template at once: the toast's Undo puts it back.
+    let set_config = move |s: String, k: String, v: Option<ParamValue>| {
+        let old = v
+            .is_none()
+            .then(|| config.with_untracked(|c| c.get(&s).and_then(|m| m.get(&k)).cloned()))
+            .flatten();
+        save_config(s.clone(), k.clone(), v);
+        if let Some(old) = old {
+            let from = name_of(tp);
+            tp.c.say_undo_with(format!("{k} removed from the template"), move || {
+                if name_of(tp) == from {
+                    save_config(s.clone(), k.clone(), Some(old.clone()));
+                }
+            });
+        }
     };
     let files = move || {
         tp.open
@@ -736,7 +752,7 @@ fn editor(tp: Tp, name: String) -> impl IntoView {
                     on:input=move |ev| rename_to.set(event_target_value(&ev)) />
                 <button class="btn small" type="button" on:click=rename>"Rename"</button>
                 <button class="btn small" type="button" on:click=show_folder>"Show folder"</button>
-                <button class="btn small ghost" type="button" on:click=delete>"Delete…"</button>
+                <button class="btn small danger" type="button" title="Delete the template's folder (asks first)" on:click=delete>"Delete…"</button>
             </div>
             {move || {
                 let list = problems();
@@ -944,6 +960,35 @@ fn steps(tp: Tp) -> impl IntoView {
             l.sort_by_key(|a| a.phase != Phase::Pre);
         }));
     };
+    // The template is saved at once and the package's Undo does not hold it: the toast's
+    // Undo puts the step back where it was, in the template it was taken from.
+    let remove_step = move |i: usize, removed: Action| {
+        let k = kind.get_untracked();
+        let from = tp
+            .open
+            .with_untracked(|o| o.as_ref().map(|o| o.name.clone()));
+        edit(Box::new(move |l| {
+            if i < l.len() {
+                l.remove(i);
+            }
+        }));
+        c.say_undo_with("Step removed from the template", move || {
+            if tp
+                .open
+                .with_untracked(|o| o.as_ref().map(|o| o.name.clone()))
+                != from
+            {
+                c.say("Another template is open; the step was not put back");
+                return;
+            }
+            let back = removed.clone();
+            tp.change(move |s| {
+                let l = s.actions_mut(k);
+                l.insert(i.min(l.len()), back);
+                Ok(())
+            });
+        });
+    };
     let row = move |(i, a): (usize, Action)| {
         let what = a
             .description
@@ -969,9 +1014,12 @@ fn steps(tp: Tp) -> impl IntoView {
                 <td style="white-space:nowrap">
                     <label class="toggle inline"><input type="checkbox" prop:checked=enabled
                         on:change=move |ev| { let on = event_target_checked(&ev); edit(Box::new(move |l| if let Some(a) = l.get_mut(i) { a.enabled = on })) } /><span>"On"</span></label>
-                    <button class="btn small ghost" type="button" title="Earlier" on:click=move |_| edit(Box::new(move |l| if i > 0 && l[i - 1].phase == l[i].phase { l.swap(i - 1, i) }))>"↑"</button>
-                    <button class="btn small ghost" type="button" title="Later" on:click=move |_| edit(Box::new(move |l| if i + 1 < l.len() && l[i + 1].phase == l[i].phase { l.swap(i, i + 1) }))>"↓"</button>
-                    <button class="x" type="button" aria-label="Remove" on:click=move |_| edit(Box::new(move |l| { if i < l.len() { l.remove(i); } }))>"✕"</button>
+                    <button class="btn small ghost" type="button" title="Move earlier" aria-label="Move earlier" on:click=move |_| edit(Box::new(move |l| if i > 0 && l[i - 1].phase == l[i].phase { l.swap(i - 1, i) }))>"↑"</button>
+                    <button class="btn small ghost" type="button" title="Move later" aria-label="Move later" on:click=move |_| edit(Box::new(move |l| if i + 1 < l.len() && l[i + 1].phase == l[i].phase { l.swap(i, i + 1) }))>"↓"</button>
+                    <button class="x" type="button" aria-label="Remove this step" title="Remove this step" on:click={
+                        let removed = a.clone();
+                        move |_| remove_step(i, removed.clone())
+                    }>"✕"</button>
                 </td>
             </tr>
         }
@@ -1106,7 +1154,17 @@ fn branding(tp: Tp, company_name: impl IntoView) -> impl IntoView {
                     }}
                     <button class="btn small" type="button" on:click=pick>"Choose…"</button>
                     <Show when=move || path().is_some()>
-                        <button class="x" type="button" aria-label="Remove" on:click=move |_| set(None)>"✕"</button>
+                        <button class="x" type="button" aria-label=format!("Remove the {}", label.to_lowercase()) title=format!("Remove the {}", label.to_lowercase()) on:click=move |_| {
+                            let (was, from) = (path(), name_of(tp));
+                            set(None);
+                            c.say_undo_with(format!("{label} removed from the template"), move || {
+                                if name_of(tp) != from {
+                                    c.say("Another template is open; the image was not put back");
+                                    return;
+                                }
+                                set(was.clone());
+                            });
+                        }>"✕"</button>
                     </Show>
                 </div>
                 <span class="inherit">{move || path().unwrap_or_else(|| hint.to_string())}</span>
@@ -1150,7 +1208,7 @@ fn script(tp: Tp) -> impl IntoView {
         note: "adtwrap writes each package's steps into the three deployment functions and the $adtSession block of this script. Everything else in it, such as a company header or extra functions, is kept as written.",
         create: "Customise the script…",
         edit: "Edit the script",
-        remove: "Use the toolkit's…",
+        remove: "Delete; use the toolkit's…",
         remove_title: "Use the toolkit's script",
         remove_text: "The template's own Invoke-AppDeployToolkit.ps1 is deleted; packages of the template get the toolkit's again at their next build.",
         remove_ok: "Delete the script",
@@ -1444,7 +1502,7 @@ pub fn template_box() -> impl IntoView {
                 <button class="btn small" type="button" prop:disabled=move || c.read_only() || !writable.get()
                     title=move || (!writable.get()).then_some("The company's templates are read-only for you: its folder does not let you write in .adtwrap")
                     on:click=move |_| save_as.set(Some(String::new()))>"Save as template…"</button>
-                <button class="btn small ghost" type="button" on:click=move |_| {
+                <button class="btn small" type="button" title="Settings, Templates" on:click=move |_| {
                     c.view.set(View::Settings);
                     c.settings_tab.set(crate::settings::Tab::Templates);
                 }>"Edit templates"</button>
@@ -1458,7 +1516,7 @@ pub fn template_box() -> impl IntoView {
                         prop:value=move || save_as.get().unwrap_or_default()
                         on:input=move |ev| save_as.set(Some(event_target_value(&ev)))
                         on:keydown={let s = save_template2.clone(); move |ev| if ev.key() == "Enter" { s() }} />
-                    <button class="btn small primary" type="button" on:click={let s = save_template.clone(); move |_| s()}>"Save"</button>
+                    <button class="btn small primary" type="button" on:click={let s = save_template.clone(); move |_| s()}>"Save template"</button>
                     <button class="btn small" type="button" on:click=move |_| save_as.set(None)>"Cancel"</button>
                     <span class="inherit">"Deployment, behaviour, Company Portal, config.psd1 and the Pre and Post steps; not the application, files, detection or tests."</span>
                 </div>
@@ -1531,7 +1589,7 @@ pub fn choose_template(c: Ctx, company: String, name: String) {
         c.confirm(
             "Take the template's settings",
             format!("{n} change(s) to the package:\n\n{text}"),
-            "Apply",
+            format!("Apply {n} change(s)"),
             move || {
                 if let Some(f) = apply.lock().ok().and_then(|mut a| a.take()) {
                     c.edit_keys(keys.clone(), f);

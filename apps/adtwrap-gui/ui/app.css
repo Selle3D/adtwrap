@@ -10,10 +10,14 @@ body { margin: 0; overflow: hidden; }
 .appimg.sm { width: 18px; height: 18px; border-radius: 4px; }
 .appimg.md { width: 28px; height: 28px; border-radius: 6px; }
 .script .placeholder { padding: 18px; color: var(--ps-dim); font: 13px/1.5 var(--font-ui); white-space: normal; display: grid; gap: 10px; justify-items: start; }
-.row-actions { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 10px; }
+.row-actions { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin-top: 10px; }
+/* A hint beside buttons takes the rest of the row, or a row of its own when that is too narrow. */
+.row-actions .hint { flex: 1 1 240px; }
 .code-area { width: 100%; min-height: 140px; font: 12.5px/1.6 var(--font-mono); background: var(--ps-bg); color: var(--ps-fg); border: 1px solid var(--line); border-radius: var(--r); padding: 8px 10px; resize: vertical; }
 .save-state { font-size: 12px; color: var(--faint); }
 .save-state.err { color: var(--danger); }
+/* It stays in sight while the step scrolls: it is why so much is off. */
+.panel > .readonly-banner { position: sticky; top: -18px; z-index: 3; box-shadow: 0 4px 10px -6px rgba(0,0,0,.25); }
 .readonly-banner { margin: 0 0 14px; border: 1px solid var(--warn-mark); border-radius: var(--r); padding: 8px 12px; background: var(--surface); display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
 .empty-state { display: grid; place-items: center; height: 100%; padding: 24px; text-align: center; color: var(--muted); }
 .empty-state > div { max-width: 52ch; display: grid; gap: 12px; justify-items: center; }
@@ -21,9 +25,9 @@ body { margin: 0; overflow: hidden; }
 .drop.over { outline: 2px solid var(--accent); }
 .code-host { width: 100%; border: 1px solid var(--line); border-radius: var(--r); overflow: hidden; margin-top: 4px; resize: vertical; min-height: 160px; }
 .code-frame { position: relative; }
-.code-frame .code-expand { position: absolute; top: -30px; right: 0; }
-.code-frame.expanded { position: fixed; inset: 56px 16px 16px; z-index: 60; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); padding: 40px 10px 10px; box-shadow: 0 8px 32px rgba(0,0,0,.35); }
-.code-frame.expanded .code-expand { top: 8px; right: 10px; }
+.code-tools { display: flex; justify-content: flex-end; gap: 6px; margin-bottom: 4px; }
+.code-frame.expanded { position: fixed; inset: 56px 16px 16px; z-index: var(--z-expanded); background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); padding: 40px 10px 10px; box-shadow: 0 8px 32px rgba(0,0,0,.35); }
+.code-frame.expanded .code-tools { position: absolute; top: 8px; right: 10px; margin: 0; }
 .code-frame.expanded .code-host { height: 100% !important; resize: none; margin-top: 0; }
 /* Per user: one row per registry value or file, under a line. */
 .pu-row { border-top: 1px solid var(--line); padding: 10px 0 4px; }
@@ -46,8 +50,8 @@ body { margin: 0; overflow: hidden; }
 .titlebar .undo .btn { padding-inline: 8px; font-size: 15px; line-height: 1; }
 .status .bell { position: relative; display: inline-flex; align-items: center; gap: 4px; border: 0; background: none; color: var(--muted); cursor: pointer; padding: 2px 4px; border-radius: var(--r); }
 .status .bell:hover, .status .bell[aria-expanded="true"] { color: var(--fg); background: var(--surface-2); }
-.status .bell .count { min-width: 16px; padding: 0 4px; border-radius: 999px; background: var(--accent); color: #fff; font-size: 10.5px; font-weight: 600; line-height: 16px; text-align: center; }
-.activity { position: fixed; right: max(12px, env(safe-area-inset-right, 0px)); bottom: calc(36px + env(safe-area-inset-bottom, 0px)); width: min(440px, calc(100vw - 24px)); max-height: min(60vh, 520px); display: grid; grid-template-rows: auto 1fr; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 14px 40px rgba(0,0,0,.25); z-index: 31; }
+.status .bell .count { min-width: 16px; padding: 0 4px; border-radius: 999px; background: var(--accent); color: var(--accent-fg); font-size: 10.5px; font-weight: 600; line-height: 16px; text-align: center; }
+.activity { position: fixed; right: max(12px, env(safe-area-inset-right, 0px)); bottom: calc(36px + env(safe-area-inset-bottom, 0px)); width: min(440px, calc(100vw - 24px)); max-height: min(60vh, 520px); display: grid; grid-template-rows: auto 1fr; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 14px 40px rgba(0,0,0,.25); z-index: calc(var(--z-menu) + 1); }
 .activity header { display: flex; gap: 8px; align-items: center; padding: 8px 10px 8px 14px; border-bottom: 1px solid var(--line); }
 .activity ul { list-style: none; margin: 0; padding: 6px 0; overflow-y: auto; font-size: 12.5px; }
 .activity li { display: grid; grid-template-columns: 42px 1fr; gap: 8px; padding: 5px 14px; }
@@ -76,14 +80,6 @@ details.more > summary .inherit { font-weight: 400; }
 .ready li.problem .mark { color: var(--warn); }
 .ready .linkbtn { font-size: 12.5px; white-space: nowrap; }
 .ready-warnings { grid-column: 2 / -1; margin: 2px 0 4px; }
-.intune-values { margin-top: 12px; }
-.intune-values > summary { cursor: pointer; font-weight: 600; font-size: 13px; }
-table.values { table-layout: fixed; }
-table.values col.label { width: 34%; } table.values col.copy { width: 72px; }
-table.values td.label { color: var(--muted); }
-table.values td.value { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12.5px; }
-table.values td:last-child { text-align: right; }
-table.values tr.page th { text-transform: none; letter-spacing: 0; font-size: 12px; font-weight: 600; color: var(--fg); padding-top: 12px; }
 
 /* Templates: the list beside the editor in Settings, and the box in General. */
 .tpl-layout { display: grid; grid-template-columns: minmax(200px, 240px) minmax(0, 1fr); gap: 16px; align-items: start; }
@@ -105,8 +101,10 @@ table.list tr.off td { opacity: .55; }
 .toggle.inline { display: inline-flex; margin-right: 6px; }
 @media (max-width: 760px) { .tpl-layout { grid-template-columns: 1fr; } }
 /* Toasts: messages stack at the bottom right; an error stays until it is closed. */
-.toasts { position: fixed; right: max(16px, env(safe-area-inset-right, 0px)); bottom: calc(44px + env(safe-area-inset-bottom, 0px)); z-index: 20; display: flex; flex-direction: column; align-items: flex-end; gap: 8px; max-width: min(560px, calc(100vw - 32px)); pointer-events: none; }
+.toasts { position: fixed; right: max(16px, env(safe-area-inset-right, 0px)); bottom: calc(44px + env(safe-area-inset-bottom, 0px)); z-index: var(--z-toast); display: flex; flex-direction: column; align-items: flex-end; gap: 8px; max-width: min(560px, calc(100vw - 32px)); pointer-events: none; }
 .toasts .toast { position: static; pointer-events: auto; }
+/* With Activity open the messages stand to its left rather than over its last lines. */
+.toasts.beside { right: calc(min(440px, 100vw - 24px) + 24px); max-width: max(240px, calc(100vw - min(440px, 100vw - 24px) - 56px)); }
 .toast.err { background: var(--surface); color: var(--fg); border: 1px solid var(--danger); border-left-width: 4px; box-shadow: 0 8px 24px rgba(0,0,0,.2); white-space: pre-wrap; overflow-wrap: anywhere; align-items: flex-start; }
 .toast.err .linkbtn { color: var(--muted); text-decoration: none; font-weight: 400; }
 /* Fields: what was not taken is said under the field. */
@@ -183,3 +181,17 @@ fieldset.lock { display: contents; border: 0; margin: 0; padding: 0; min-width: 
 .delivery-item .item-head { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; }
 .delivery-item textarea { width: 100%; min-height: 110px; }
 table.list tr.left td { color: var(--muted); }
+/* WinGet search: the hits as a table that scrolls under its own header. */
+.wg-search { flex: 1 1 260px; }
+.wg-count { margin: 10px 0 4px; }
+.wg-hits { max-height: 240px; overflow: auto; border: 1px solid var(--line); border-radius: var(--r); background: var(--surface); }
+.wg-hits table.list th { position: sticky; top: 0; background: var(--surface-2); z-index: 1; }
+.wg-hits table.list td { vertical-align: middle; padding: 5px 8px; }
+.wg-hits table.list td.mono { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+.wg-hits tbody tr { cursor: pointer; }
+.wg-hits tbody tr:hover td { background: var(--surface-2); }
+.wg-hits tbody tr:last-child td { border-bottom: 0; }
+.wg-hits tr.selected td { background: var(--accent-soft); }
+.wg-hits tr.selected td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
+.wg-name { border: 0; background: none; padding: 0; font: inherit; font-weight: 500; color: var(--fg); text-align: left; cursor: pointer; }
+.wg-hits tr.selected .wg-name { color: var(--accent); }

@@ -7,7 +7,7 @@ use crate::api;
 use crate::dto::LockLost;
 use crate::menu::ContextMenu;
 use crate::modals::Modals;
-use crate::script::ScriptPane;
+use crate::script::SidePane;
 use crate::settings::SettingsView;
 use crate::start::StartView;
 use crate::state::{Ctx, Modal, Save, Step, View, ctx};
@@ -156,14 +156,14 @@ pub fn App() -> impl IntoView {
         <Modals />
         <ContextMenu />
         <ActivityList />
-        <div class="toasts">
+        <div class="toasts" class:beside=move || c.activity_open.get()>
             // An error stays until it is closed; messages come and go above it.
             {move || c.toast.get().map(|t| view! {
                 <div class="toast" role="status" aria-live="polite">
                     <span>{t.text}</span>
                     {t.undo.then(|| view! {
-                        <button class="linkbtn" type="button" title="Undo (Ctrl+Z)"
-                            on:click=move |_| { c.toast.set(None); c.undo() }>"Undo"</button>
+                        <button class="linkbtn" type="button" title="Take the change back"
+                            on:click=move |_| c.toast_undone()>"Undo"</button>
                     })}
                 </div>
             })}
@@ -255,9 +255,9 @@ fn ActivityList() -> impl IntoView {
                 <div class="menu-shade" on:mousedown=move |_| close()></div>
                 <section class="activity" role="dialog" aria-label="Activity">
                     <header><b>"Activity"</b><span class="hint">"this session"</span><span class="spacer"></span>
-                        <button class="btn ghost small" type="button" prop:disabled=move || c.activity.with(Vec::is_empty)
+                        <button class="btn small" type="button" title="Empty the list" prop:disabled=move || c.activity.with(Vec::is_empty)
                             on:click=move |_| c.activity.set(Vec::new())>"Clear"</button>
-                        <button class="btn ghost small" type="button" aria-label="Close" on:click=move |_| close()>"✕"</button>
+                        <button class="btn ghost small" type="button" aria-label="Close" title="Close (Esc)" on:click=move |_| close()>"✕"</button>
                     </header>
                     <ul>{items}</ul>
                 </section>
@@ -347,16 +347,41 @@ fn TitleBar() -> impl IntoView {
             <button class="btn" type="button" title="New package (Ctrl+N)" on:click=move |_| c.new_package()>"New package…"</button>
             <Show when=has_project>
                 <button class="btn" type="button" on:click=move |_| c.validate()>"Validate"</button>
-                <button class="btn primary" type="button" title="Build (Ctrl+B)" prop:disabled=move || c.building.get() || c.read_only()
+                // Not a primary: the step on screen has its own button that goes ahead.
+                <button class="btn" type="button" title=move || build_title(c) prop:disabled=move || c.building.get() || c.read_only()
                     on:click=move |_| { c.view.set(View::Editor); c.build() }>
                     {move || match c.running_for(c.build_timer) { Some(t) => format!("Building… {t}"), None => "Build".into() }}</button>
                 <button class="btn" type="button" prop:disabled=move || c.building.get() || c.test_running.get() || c.read_only()
-                    title="Builds, then runs the test in Windows Sandbox with the choices on the Test step (Ctrl+Shift+B)"
+                    title=move || build_test_title(c)
                     on:click=move |_| { c.view.set(View::Editor); c.build_and_test() }>
                     {move || match c.running_for(c.test_timer) { Some(t) => format!("Testing… {t}"), None => "Build and test".into() }}</button>
             </Show>
             <button class="btn ghost" type="button" aria-label="Settings" title="Settings" on:click=move |_| c.view.set(View::Settings)>"⚙"<span class="tb-label">" Settings"</span></button>
         </header>
+    }
+}
+
+/// The tooltip of Build: what it does, or why it is off.
+pub fn build_title(c: Ctx) -> &'static str {
+    if c.read_only() {
+        "The package is open read-only, so it cannot be built here"
+    } else if c.building.get() {
+        "A build is running"
+    } else {
+        "Build (Ctrl+B)"
+    }
+}
+
+/// The tooltip of Build and test: what it does, or why it is off.
+pub fn build_test_title(c: Ctx) -> &'static str {
+    if c.read_only() {
+        "The package is open read-only, so it cannot be built here"
+    } else if c.building.get() {
+        "A build is running"
+    } else if c.test_running.get() {
+        "A test is running"
+    } else {
+        "Builds, then runs the test in Windows Sandbox with the choices on the Test step (Ctrl+Shift+B)"
     }
 }
 
@@ -395,7 +420,7 @@ fn EditorView() -> impl IntoView {
                         let holder = o.held_by.clone();
                         view! {
                             <div class="readonly-banner">
-                                <span class="badge warn">"Read-only"</span>
+                                <span class="badge warn" title="Fields and buttons that change the package are off until the lock is yours">"Read-only"</span>
                                 <span class="hint">{who}</span>
                                 <button class="btn small" type="button" on:click=move |_| take_over(c, dir.clone(), holder.clone())>"Take over lock"</button>
                             </div>
@@ -403,7 +428,7 @@ fn EditorView() -> impl IntoView {
                     }))}
                     <StepPanel />
                 </div>
-                <ScriptPane />
+                <SidePane />
             </div>
         </Show>
     }
@@ -500,7 +525,8 @@ fn StatusBar() -> impl IntoView {
     view! {
         <footer class="status">
             // Cut short to fit; a click copies the whole path, as does the right-click menu.
-            <button class="path" type="button" title=move || format!("{} (click to copy)", path())
+            // With no package or company there is no path, and no button to stop on with Tab.
+            <button class="path" type="button" hidden=move || path().is_empty() title=move || format!("{} (click to copy)", path())
                 on:click=move |_| copy_path(c, path())
                 on:contextmenu=move |ev| {
                     let p = path();

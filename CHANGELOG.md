@@ -5,8 +5,53 @@ All notable changes to adtwrap are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-03
+
+Before a company uses `require_approval`, SignServer signing or a Configuration Manager
+console folder (`app_folder`) in its `company.toml`, update every packager: an older adtwrap
+refuses a company settings file with fields it does not know. Likewise, a package that uses
+something new in this version, such as variants, prerequisites or deployments, cannot be
+opened by an older adtwrap.
+
 ### Added
 
+- New package from WinGet: search the winget source, pick a package, version and installer
+  type, and `winget download` fetches the installer and checks its SHA-256 against the
+  manifest. An MSI is preferred, and a machine-wide installer. The package gets the
+  manifest's publisher, name, version and architecture; an EXE's silent switches become the
+  install step's arguments and its product code the proposed detection rule; NOTES.md
+  records the source. On the command line: `adtwrap winget search|versions` and
+  `new --winget ID`.
+- Publishing to Configuration Manager:
+  - The console folder: the application is moved to a folder under Software Library ›
+    Applications, the company's default (`app_folder`, such as `Vendors\{vendor}`) or one
+    read from the site, and missing folders are made.
+  - The distribution point groups ticked for each publish, and the deployment type's
+    content options: what a client on a slow network does, the fallback source location
+    and BranchCache.
+  - Deployments: a package can list collections to deploy to, Available or Required with a
+    deadline in days and the maintenance window settings. A collection the site does not
+    have can be made, of devices or users, in a console folder, with AD groups as members.
+  - The application's status in the site after a publish: whether it is there, its content
+    on the distribution points and each deployment as the site last summarized it.
+  - Superseded applications and dependencies are picked from the site's applications.
+  - The application gets the package's icon in Software Center.
+  - Each publish and dry run from the window is logged to
+    `Documentation\PublishLogs`, with who ran it and how it ended, and its steps follow in
+    the Publish step as they run.
+  - A build with Configuration Manager on and no signing warns that the client's default
+    AllSigned policy stops the unsigned detection script (0x87d00327).
+- A pane beside the Build, Test and Publish steps, with tabs:
+  - Build: Changes shows what the next build changes in the release, file by file and line
+    by line, with the changed words marked; Log follows the build.
+  - Test: Run details of the run picked in the Runs table (exit code and its meaning,
+    detection, footprint, logs, screenshot), and Log, which follows a run as a timeline of
+    its steps and the toolkit's log.
+  - Publish: Preview of the app as the chosen tool gets it, page by page, each value with
+    Copy; for Configuration Manager as well as Intune. Log follows a publish or dry run.
+  - Script, the live preview, as on the other steps.
+- Removing an ignore pattern, a template step, a branding image, a module setting, a
+  requirement script or a dependency offers Undo in its message.
 - Code signing with Keyfactor SignServer: the company sets the server address and the
   worker; each build asks the packager for their user name and password, which are not
   saved, and posts every script to the server as `curl -F workerName=... -F file=@...
@@ -152,8 +197,30 @@ All notable changes to adtwrap are listed here. The format follows
   days together; before, a number of days replaced the number of deferrals.
 - "Use what the test found" leaves out the uninstall step's arguments when the installer
   registers a quiet uninstall command, which the toolkit then runs as it is.
+- The Publish step has a tab for each deployment tool in use under the shared checks; a
+  tool not in use gets no tab. The Intune admin center values moved to the Preview tab of
+  the pane beside it.
+- A click on a test run in the Runs table shows it in the pane beside the step instead of
+  opening it inline.
+- Buttons that delete or discard are red, also in the question before; labels name their
+  action, icon-only buttons say what they do, and a disabled Build says why. The title
+  bar's Build no longer competes with each step's own.
+- Removing the PFX password asks first.
 
 ### Fixed
+
+- A Configuration Manager dry run could never pass: it skipped making the site drive. It
+  also no longer says it created the application.
+- A Configuration Manager console installed while adtwrap was running counted as missing
+  until the next sign-in.
+- A dialog takes the keyboard focus when it opens, so Tab no longer walks the page behind
+  it; dialogs, menus and messages open in front of the expanded editor; messages stand
+  beside the open Activity panel instead of over it.
+- Narrow and short windows: the rail fits every step at 150 % on a laptop, the runs table
+  drops its less needed columns, the context menu stays inside the window, and the
+  editor's Expand button no longer covers the buttons above it.
+- The Markdown preview leaves out `<!-- comments -->`; long problem lists show the first
+  five, errors first, with "Show all".
 
 - The editor of a template's script skeleton and of the company's files is taller, can be
   dragged taller, and **Expand** fills the window with it (Esc brings it back).
@@ -259,9 +326,31 @@ All notable changes to adtwrap are listed here. The format follows
   section is for.
 - An EXE without a ProductVersion takes the version in its product name ("Meshmixer 3.5")
   rather than the setup stub's FileVersion.
-- A detection script run in 32-bit PowerShell (Intune's "Run script as 32-bit process") read
-  the 32-bit registry and Program Files and missed a 64-bit install; it now runs itself again
-  in 64-bit PowerShell.
+
+### Security
+
+From a security review in November 2026:
+
+- adtwrap.exe and the window load DLLs only from System32, not a planted copy in their own
+  folder.
+- A test on this computer runs a private copy of the release, every file checked against
+  the build's manifest, instead of the files on the share, which anyone who can write it
+  could change after the build.
+- The script editor passes PowerShell Editor Services only the messages an editor needs;
+  those that run PowerShell are refused.
+- The window reads only files the packager chose or dropped, or files in a company folder,
+  so a path such as `\\host\share` cannot make it send the user's NTLM hash.
+- The toolkit template's unsigned files must match the signed copies in its module, so a
+  changed download cannot reach the release.
+- What SignServer returns must be the script that was sent, apart from its signature; an
+  action parameter name with anything but letters, digits and `_` is an error, as it was
+  written into the script unquoted.
+- An installer's file name or an MSIX name with typographic quotes or a line break can no
+  longer add code to the generated scripts.
+- Reading installers and a sandbox's output is capped, so a zip bomb in an MSIX or a huge
+  log or results file from the package under test cannot exhaust memory.
+- cookie, url and form_urlencoded updated for RUSTSEC-2026-0594 and RUSTSEC-2026-0592, and
+  the yanked pin-project-lite 0.2.17 replaced.
 
 ## [0.5.0] - 2026-11-17
 

@@ -215,7 +215,7 @@ pub fn view() -> impl IntoView {
             <div class="lane">
                 <header><b>{title}</b><span class="spacer"></span>
                     <Show when=move || { in_lane() > 1 }>
-                        <button class="btn small ghost" type="button" title="Remove every step in this lane" prop:disabled=move || c.read_only() on:click=clear>"Clear"</button>
+                        <button class="btn small danger" type="button" title="Remove every step in this lane (asks first)" prop:disabled=move || c.read_only() on:click=clear>"Clear"</button>
                     </Show>
                     <button class="btn small" type="button" prop:disabled=move || c.read_only() on:click=add>"+ Step"</button>
                 </header>
@@ -814,7 +814,7 @@ fn params(c: Ctx, k: DeploymentKind, i: usize, command: String) -> impl IntoView
         view! {
             <span class="pn" title=help>{name.clone()}</span>
             {input}
-            <button class="x" type="button" aria-label=format!("Remove {name}") prop:disabled=move || c.read_only()
+            <button class="x" type="button" aria-label=format!("Remove {name}") title=format!("Remove {name}") prop:disabled=move || c.read_only()
                 on:click=move |_| { let name = n.get_value(); set(c, k, i, &format!("params.{name}"), |a| { a.params.shift_remove(&name); }) }>"✕"</button>
         }
     };
@@ -1264,13 +1264,13 @@ fn msi_options(c: Ctx, k: DeploymentKind, i: usize) -> impl IntoView {
                 view! {
                     <li>
                         <span class="mono">{format!("{}. {name}", at + 1)}</span>" "
-                        <button class="btn small" type="button" title="Apply earlier"
+                        <button class="btn small" type="button" title=format!("Apply {name} earlier") aria-label=format!("Apply {name} earlier")
                             prop:disabled=move || c.read_only() || at == 0
                             on:click=move |_| { let mut l = up.clone(); l.swap(at, at - 1); put("Transforms", l) }>"↑"</button>
-                        <button class="btn small" type="button" title="Apply later"
+                        <button class="btn small" type="button" title=format!("Apply {name} later") aria-label=format!("Apply {name} later")
                             prop:disabled=move || c.read_only() || at + 1 == n
                             on:click=move |_| { let mut l = down.clone(); l.swap(at, at + 1); put("Transforms", l) }>"↓"</button>
-                        <button class="btn small" type="button" title="Do not apply"
+                        <button class="btn small" type="button" title=format!("Do not apply {name}") aria-label=format!("Remove {name}")
                             prop:disabled=move || c.read_only()
                             on:click=move |_| { let mut l = out.clone(); l.remove(at); put("Transforms", l) }>"Remove"</button>
                     </li>

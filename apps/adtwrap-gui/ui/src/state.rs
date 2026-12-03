@@ -220,12 +220,14 @@ pub enum Modal {
     },
     Doc(String),
     /// A question before a change of many things; the action waits in `Ctx::confirm_action`.
-    /// `undoable`: Undo takes the change back, and the dialog says so.
+    /// `undoable`: Undo takes the change back, and the dialog says so. `danger`: it deletes
+    /// or discards something, and the button that goes ahead is red.
     Confirm {
         title: String,
         text: String,
         ok: String,
         undoable: bool,
+        danger: bool,
     },
     /// The SignServer user name and password, asked before a build; `test`: build and test.
     SignIn {
@@ -277,6 +279,40 @@ pub enum Save {
     Saved,
     Pending,
     Failed(String),
+}
+
+/// What the pane beside the Test step shows.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TestPane {
+    /// The run picked in the Runs table: its logs, screenshot and footprint.
+    Details,
+    /// The run going on now (or the last one of this window): its steps and the log.
+    Log,
+    /// The live preview of the files, as on the other steps.
+    Script,
+}
+
+/// What the pane beside the Publish step shows.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PublishPane {
+    /// The app as the chosen tool gets it, page by page.
+    Preview,
+    /// The publish going on, or the last one: its progress, log and result.
+    Log,
+    Script,
+}
+
+/// The files (role and name) asked of the release, and what it answered.
+pub type BuiltRead = (Vec<(String, String)>, Result<BuiltFiles, String>);
+
+/// What the pane beside the Build step shows.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum BuildPane {
+    /// The build going on, or the last one: its log and how it ended.
+    Log,
+    /// What the next build changes in the release, file by file.
+    Changes,
+    Script,
 }
 
 /// The choices of the Test step. They live in Ctx, so leaving the step does not reset them,
@@ -439,6 +475,15 @@ pub struct Ctx {
     pub test_info: RwSignal<Option<TestInfo>>,
     pub session: RwSignal<Option<SessionInfo>>,
     pub session_busy: RwSignal<bool>,
+    /// The pane beside the Test step, and the run it shows (an index into the recorded
+    /// runs; none is the newest).
+    pub test_pane: RwSignal<TestPane>,
+    pub test_pick: RwSignal<Option<usize>>,
+    pub publish_pane: RwSignal<PublishPane>,
+    pub build_pane: RwSignal<BuildPane>,
+    /// The files of the release as the last build wrote them, with the files (role and
+    /// name) they were asked for; `None` until the Changes tab needs them.
+    pub built_files: RwSignal<Option<BuiltRead>>,
     pub test_choices: TestChoices,
     /// The project as it was built last in this session; the rail compares it with the
     /// project to say whether the build is up to date.
@@ -503,6 +548,9 @@ pub struct Ctx {
     /// functions of the extension module that package gets.
     catalog_for: StoredValue<(Option<String>, Option<String>)>,
     toast_gen: StoredValue<u64>,
+    /// What the toast's Undo does when the change was not to the package (a company list,
+    /// a template): None, it is the package's own Undo.
+    toast_undo: StoredValue<Option<Action>>,
     /// The step each package was left on, by project folder (lower case), for this
     /// session.
     last_steps: StoredValue<Vec<(String, Step)>>,
@@ -564,6 +612,11 @@ impl Ctx {
             test_info: RwSignal::new(None),
             session: RwSignal::new(None),
             session_busy: RwSignal::new(false),
+            test_pane: RwSignal::new(TestPane::Details),
+            test_pick: RwSignal::new(None),
+            publish_pane: RwSignal::new(PublishPane::Preview),
+            build_pane: RwSignal::new(BuildPane::Changes),
+            built_files: RwSignal::new(None),
             test_choices: TestChoices::new(TestSettings::default()),
             built: RwSignal::new(None),
             target: RwSignal::new(None),
@@ -597,6 +650,7 @@ impl Ctx {
             catalog_gen: StoredValue::new(0),
             catalog_for: StoredValue::new((None, None)),
             toast_gen: StoredValue::new(0),
+            toast_undo: StoredValue::new(None),
             last_steps: StoredValue::new(Vec::new()),
         }
     }
@@ -704,9 +758,29 @@ impl Ctx {
         self.toast_for(text.into(), true, 6000);
     }
 
+    /// Like [`Ctx::say_undo`] for a change outside the package, which the package's Undo
+    /// does not hold: the toast's Undo runs `undo` instead.
+    pub fn say_undo_with(&self, text: impl Into<String>, undo: impl Fn() + Send + Sync + 'static) {
+        self.toast_for(text.into(), true, 8000);
+        self.toast_undo.set_value(Some(std::sync::Arc::new(undo)));
+    }
+
+    /// The toast's Undo: its own action if it has one, else the package's Undo.
+    pub fn toast_undone(&self) {
+        self.toast.set(None);
+        let mut own = None;
+        self.toast_undo.update_value(|a| own = a.take());
+        match own {
+            Some(a) => a(),
+            None => self.undo(),
+        }
+    }
+
     fn toast_for(&self, text: String, undo: bool, ms: u64) {
         let n = self.toast_gen.get_value() + 1;
         self.toast_gen.set_value(n);
+        // A newer message replaces the toast, and its Undo with it.
+        self.toast_undo.set_value(None);
         self.toast.try_set(Some(Toast { text, undo }));
         let me = *self;
         set_timeout(
@@ -766,7 +840,7 @@ impl Ctx {
         ok: impl Into<String>,
         action: impl Fn() + Send + Sync + 'static,
     ) {
-        self.ask(title.into(), text.into(), ok.into(), true, action);
+        self.ask(title.into(), text.into(), ok.into(), true, false, action);
     }
 
     /// Like [`Ctx::confirm`], for what Undo does not take back: a publish, a lock taken
@@ -778,7 +852,18 @@ impl Ctx {
         ok: impl Into<String>,
         action: impl Fn() + Send + Sync + 'static,
     ) {
-        self.ask(title.into(), text.into(), ok.into(), false, action);
+        self.ask(title.into(), text.into(), ok.into(), false, false, action);
+    }
+
+    /// Like [`Ctx::confirm_final`], for a deletion or something lost: the button is red.
+    pub fn confirm_danger(
+        &self,
+        title: impl Into<String>,
+        text: impl Into<String>,
+        ok: impl Into<String>,
+        action: impl Fn() + Send + Sync + 'static,
+    ) {
+        self.ask(title.into(), text.into(), ok.into(), false, true, action);
     }
 
     fn ask(
@@ -787,6 +872,7 @@ impl Ctx {
         text: String,
         ok: String,
         undoable: bool,
+        danger: bool,
         action: impl Fn() + Send + Sync + 'static,
     ) {
         self.confirm_action
@@ -796,6 +882,7 @@ impl Ctx {
             text,
             ok,
             undoable,
+            danger,
         });
     }
 
@@ -1760,6 +1847,11 @@ impl Ctx {
                     self.build_note.set(String::new());
                     self.test_error.set(None);
                     self.test_log.set(Vec::new());
+                    self.test_pick.set(None);
+                    self.test_pane.set(TestPane::Details);
+                    self.publish_pane.set(PublishPane::Preview);
+                    self.build_pane.set(BuildPane::Changes);
+                    self.built_files.set(None);
                     self.publish_result.set(None);
                     self.publish_log.set(Vec::new());
                     self.built.set(None);
@@ -1954,6 +2046,28 @@ impl Ctx {
 
     /// Reads what the last build left in Release. `opening`: the package was just opened,
     /// and a release built from the project as it is on disk counts as up to date.
+    /// Reads the files `wanted` (role and name) as the last build wrote them, for the
+    /// Changes tab of the Build step.
+    pub fn load_built_files(self, wanted: Vec<(String, String)>) {
+        let Some(dir) = self.project_dir() else {
+            return;
+        };
+        let files: Vec<_> = wanted
+            .iter()
+            .map(|(role, name)| json!({ "role": role, "name": name }))
+            .collect();
+        spawn_local(async move {
+            let r = api::call::<BuiltFiles>(
+                "built_files",
+                json!({ "project_dir": dir.clone(), "files": files }),
+            )
+            .await;
+            if self.project_dir().as_deref() == Some(dir.as_str()) {
+                self.built_files.set(Some((wanted, r)));
+            }
+        });
+    }
+
     pub fn load_release(self, opening: bool) {
         let Some(dir) = self.project_dir() else {
             return;
@@ -2009,6 +2123,7 @@ impl Ctx {
         }
         // The step first, so a package that cannot be built still shows why.
         self.step.set(Step::Build);
+        self.build_pane.set(BuildPane::Log);
         spawn_local(async move {
             if self.ask_sign_in(false).await {
                 return;
@@ -2024,6 +2139,7 @@ impl Ctx {
             return;
         }
         self.step.set(Step::Test);
+        self.test_pane.set(TestPane::Log);
         let dir = self.project_dir();
         self.test_after_build.set(true);
         spawn_local(async move {
@@ -2131,6 +2247,7 @@ impl Ctx {
         self.build_result.set(Some(r));
         // Release changed, or the failed build left it as it was.
         self.load_release(false);
+        self.built_files.set(None);
         if built {
             self.built.set(snapshot);
             // The line is in the changelog now; the next build gets its own.
@@ -2179,6 +2296,8 @@ impl Ctx {
         self.test_timer.start();
         self.test_log.set(Vec::new());
         self.test_error.set(None);
+        // The pane beside the Test step follows the run.
+        self.test_pane.set(TestPane::Log);
         spawn_local(async move {
             let r = api::call::<Vec<TestRun>>(
                 "run_test",
@@ -2202,6 +2321,11 @@ impl Ctx {
                     }
                     l.push(format!("adtwrap: finished in {took}"));
                 });
+                // A recorded run is shown; a failure stays with the log that says why.
+                if r.is_ok() {
+                    self.test_pick.set(None);
+                    self.test_pane.set(TestPane::Details);
+                }
                 self.test_error.set(r.err());
             }
             self.load_tests();

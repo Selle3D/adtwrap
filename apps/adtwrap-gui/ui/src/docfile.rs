@@ -303,7 +303,7 @@ pub fn editor(
         );
     };
     let remove = move |_| {
-        c.confirm_final(remove_title, remove_text, remove_ok, move || {
+        c.confirm_danger(remove_title, remove_text, remove_ok, move || {
             // Text still waiting would bring the file back.
             doc.set_pending(None);
             doc.seen_as(seen.get_untracked());
@@ -328,20 +328,24 @@ pub fn editor(
             (true, None) => view! {
                 <button class="btn small" type="button" on:click=move |_| get(false)>{edit}</button>
                 " "
-                <button class="btn small ghost" type="button" prop:disabled=read_only on:click=remove>{remove_label}</button>
+                <button class="btn small danger" type="button" prop:disabled=read_only on:click=remove>{remove_label}</button>
             }.into_any(),
             (true, Some(t)) => view! {
                 // Expanded, it fills the window; Esc or the button brings it back.
                 <div class="code-frame" class:expanded=move || big.get()
                     on:keydown=move |ev| if ev.key() == "Escape" && big.get_untracked() { big.set(false) }>
-                    <button class="btn small code-expand" type="button" on:click=move |_| big.update(|b| *b = !*b)>
-                        {move || if big.get() { "Shrink (Esc)" } else { "Expand" }}</button>
+                    // On a row of its own, so it covers nothing above the editor.
+                    <div class="code-tools">
+                        <button class="btn small" type="button" title=move || if big.get() { "Back to its place (Esc)" } else { "Fill the window with the editor" }
+                            on:click=move |_| big.update(|b| *b = !*b)>
+                            {move || if big.get() { "Shrink (Esc)" } else { "Expand" }}</button>
+                    </div>
                     <CodeEditor value=Signal::stored(t) read_only=read_only on_change=on_change height="calc(100vh - 260px)" />
                 </div>
                 {move || problems.get().into_iter().map(|p| view! { <p class="warn-text">{p}</p> }).collect_view()}
                 <div class="row-actions">
                     <button class="btn small" type="button" on:click=move |_| text.set(None)>"Close the editor"</button>
-                    <button class="btn small ghost" type="button" prop:disabled=read_only on:click=remove>{remove_label}</button>
+                    <button class="btn small danger" type="button" prop:disabled=read_only on:click=remove>{remove_label}</button>
                 </div>
             }.into_any(),
         }}
