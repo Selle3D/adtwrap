@@ -259,6 +259,9 @@ All notable changes to adtwrap are listed here. The format follows
   section is for.
 - An EXE without a ProductVersion takes the version in its product name ("Meshmixer 3.5")
   rather than the setup stub's FileVersion.
+- A detection script run in 32-bit PowerShell (Intune's "Run script as 32-bit process") read
+  the 32-bit registry and Program Files and missed a 64-bit install; it now runs itself again
+  in 64-bit PowerShell.
 
 ## [0.5.0] - 2026-11-17
 
