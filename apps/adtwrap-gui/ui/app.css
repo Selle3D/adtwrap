@@ -189,3 +189,17 @@ fieldset.lock { display: contents; border: 0; margin: 0; padding: 0; min-width: 
 .delivery-item .item-head { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; }
 .delivery-item textarea { width: 100%; min-height: 110px; }
 table.list tr.left td { color: var(--muted); }
+/* WinGet search: the hits as a table that scrolls under its own header. */
+.wg-search { flex: 1 1 260px; }
+.wg-count { margin: 10px 0 4px; }
+.wg-hits { max-height: 240px; overflow: auto; border: 1px solid var(--line); border-radius: var(--r); background: var(--surface); }
+.wg-hits table.list th { position: sticky; top: 0; background: var(--surface-2); z-index: 1; }
+.wg-hits table.list td { vertical-align: middle; padding: 5px 8px; }
+.wg-hits table.list td.mono { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+.wg-hits tbody tr { cursor: pointer; }
+.wg-hits tbody tr:hover td { background: var(--surface-2); }
+.wg-hits tbody tr:last-child td { border-bottom: 0; }
+.wg-hits tr.selected td { background: var(--accent-soft); }
+.wg-hits tr.selected td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
+.wg-name { border: 0; background: none; padding: 0; font: inherit; font-weight: 500; color: var(--fg); text-align: left; cursor: pointer; }
+.wg-hits tr.selected .wg-name { color: var(--accent); }

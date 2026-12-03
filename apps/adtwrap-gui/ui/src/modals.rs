@@ -427,7 +427,7 @@ fn winget_panel(
     view! {
         <div class="delivery-item" style="margin-top:8px">
             <div class="row-actions">
-                <input type="search" aria-label="Search WinGet" placeholder="Search WinGet, such as 7-Zip or Notepad++"
+                <input type="search" class="wg-search" aria-label="Search WinGet" placeholder="Search WinGet, such as 7-Zip or Notepad++"
                     prop:value=move || query.get()
                     on:input=move |ev| query.set(event_target_value(&ev))
                     on:keydown=move |ev| if ev.key() == "Enter" { ev.prevent_default(); ev.stop_propagation(); search() } />
@@ -435,14 +435,35 @@ fn winget_panel(
                     on:click=move |_| search()>"Search"</button>
                 <span class="hint">{move || busy.get()}</span>
             </div>
-            <ul class="hint" style="margin:8px 0 0;list-style:none;padding:0;max-height:180px;overflow:auto">
-                {move || hits.get().into_iter().map(|h| {
-                    let chosen = { let id = h.id.clone(); move || picked.with(|p| p.as_ref().is_some_and(|p| p.id == id)) };
-                    let label = format!("{} — {} {}", h.name, h.id, h.version);
-                    view! { <li><button class="linkbtn" type="button" class:selected=chosen
-                        on:click=move |_| pick(h.clone())>{label}</button></li> }
-                }).collect_view()}
-            </ul>
+            // The hits as a table: a click anywhere on a row picks it; its name is the
+            // button that Tab stops on, and Enter or Space there picks it too.
+            {move || {
+                let list = hits.get();
+                (!list.is_empty()).then(|| {
+                    let count = list.len();
+                    view! {
+                        <p class="hint wg-count">{format!("{count} found: pick one")}</p>
+                        <div class="wg-hits">
+                            <table class="list">
+                                <thead><tr><th>"Name"</th><th>"WinGet ID"</th><th>"Latest"</th></tr></thead>
+                                <tbody>
+                                    {list.into_iter().map(|h| {
+                                        let chosen = { let id = h.id.clone(); move || picked.with(|p| p.as_ref().is_some_and(|p| p.id == id)) };
+                                        let (name, id, ver) = (h.name.clone(), h.id.clone(), h.version.clone());
+                                        view! {
+                                            <tr class:selected=chosen.clone() on:click=move |_| pick(h.clone())>
+                                                <td><button class="wg-name" type="button" aria-pressed={ let chosen = chosen.clone(); move || chosen().to_string() }>{name}</button></td>
+                                                <td class="mono">{id}</td>
+                                                <td class="mono">{ver}</td>
+                                            </tr>
+                                        }
+                                    }).collect_view()}
+                                </tbody>
+                            </table>
+                        </div>
+                    }
+                })
+            }}
             {move || picked.get().map(|h| view! {
                 <div class="row-actions" style="margin-top:8px">
                     <b>{h.name.clone()}</b>
