@@ -61,7 +61,7 @@ pub fn behaviour() -> impl IntoView {
                 <td><input type="text" aria-label="Shown as" style="width:100%"
                     prop:value=move || proc_get(i).1 prop:readOnly=move || c.read_only()
                     on:input=move |ev| proc_set(i, None, Some(event_target_value(&ev))) /></td>
-                <td><button class="x" type="button" aria-label="Remove" prop:disabled=move || c.read_only()
+                <td><button class="x" type="button" aria-label="Remove this process" title="Remove this process" prop:disabled=move || c.read_only()
                     on:click=move |_| c.remove("Process removed", |p| { if i < p.behaviour.processes_to_close.len() { p.behaviour.processes_to_close.remove(i); } })>"✕"</button></td>
             </tr>
         }

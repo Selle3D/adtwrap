@@ -536,11 +536,11 @@ fn test_section() -> impl IntoView {
                     <button class="btn" type="button" prop:disabled=cannot_run on:click=move |_| c.build_and_test()
                         title="Builds first, then runs the test in Windows Sandbox (Ctrl+Shift+B)">"Build and test"</button>
                     <Show when=move || place.get() == "sandbox" && !running.get()>
-                        <button class="btn ghost" type="button" title="Closes a Windows Sandbox that is still open, such as one kept open after a test; Windows runs one at a time"
-                            on:click=move |_| c.confirm_final(
+                        <button class="btn danger" type="button" title="Closes a Windows Sandbox that is still open, such as one kept open after a test; Windows runs one at a time"
+                            on:click=move |_| c.confirm_danger(
                                 "Close the open sandbox",
                                 "Every open Windows Sandbox is closed, also one you started yourself, and what is in it is lost.",
-                                "Close it",
+                                "Close the sandbox",
                                 move || spawn_local(async move {
                                     match api::call::<(usize, bool)>("stop_sandboxes", json!({})).await {
                                         Ok((n, left)) => {
@@ -588,7 +588,7 @@ fn test_section() -> impl IntoView {
                 <p class="note">"Footprint entries that may stay or are not the package's doing. The company's own list is .adtwrap\\footprint-ignore.txt."</p>
                 <ul class="fp-ignored">{move || ignored().into_iter().enumerate().map(|(i, p)| view! {
                     <li><code>{p}</code>
-                        <button type="button" class="btn small" prop:disabled=move || c.read_only()
+                        <button aria-label="Stop ignoring this" type="button" class="btn small" prop:disabled=move || c.read_only()
                             on:click=move |_| c.remove("Removed from the ignore list", |p| { if i < p.test.ignore.len() { p.test.ignore.remove(i); } })>"Remove"</button></li>
                 }).collect_view()}</ul>
             </section>

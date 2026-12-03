@@ -353,7 +353,7 @@ fn variants() -> impl IntoView {
         view! {
             <div data-key=format!("variants[{v}]") style="margin-top:14px;padding-top:12px;border-top:1px solid var(--line)">
                 <h4 style="display:flex;align-items:center;gap:8px;margin:0 0 8px">{move || format!("Variant {}", name.get())}<span class="spacer" style="flex:1"></span>
-                    <button class="btn small" type="button" prop:disabled=move || c.read_only() on:click=remove>"Remove"</button>
+                    <button aria-label="Remove this variant" class="btn small" type="button" prop:disabled=move || c.read_only() on:click=remove>"Remove"</button>
                 </h4>
                 <div class="grid">
                     <div class="field" data-key=format!("variants[{v}].name")>

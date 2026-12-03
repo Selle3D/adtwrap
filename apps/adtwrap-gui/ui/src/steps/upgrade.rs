@@ -179,7 +179,7 @@ fn rule_editor(
     view! {
         <section class="group" data-key=format!("upgrade[{i}]") on:click=move |_| c.span.set(Some(format!("upgrade[{i}]")))>
             <h3><span class="badge kind">{title}</span>{format!("Rule {}", i + 1)}<span class="spacer"></span>
-                <button class="btn small" type="button" prop:disabled=move || c.read_only()
+                <button aria-label=format!("Remove upgrade rule {}", i + 1) class="btn small" type="button" prop:disabled=move || c.read_only()
                     on:click=move |_| c.remove(format!("Upgrade rule {} removed", i + 1), |p| { if i < p.upgrade.len() { p.upgrade.remove(i); } })>"Remove"</button>
             </h3>
             {body}

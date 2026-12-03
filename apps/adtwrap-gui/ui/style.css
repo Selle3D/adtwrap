@@ -35,6 +35,12 @@
   --font-ui: "Instrument Sans", "Segoe UI", system-ui, sans-serif;
   --font-mono: "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
   --r: 6px;
+  /* What lies over what: the expanded editor, then a dialog (it can be opened from that
+     editor), then menus and the activity panel, then the messages. */
+  --z-expanded: 40;
+  --z-modal: 50;
+  --z-menu: 60;
+  --z-toast: 70;
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
@@ -84,7 +90,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .chip { display: flex; gap: 8px; align-items: baseline; padding: 4px 10px; border-radius: 999px; background: var(--accent-soft); min-width: 0; }
 .chip b { white-space: nowrap; }
 .chip-close { margin-left: -4px; width: 24px; height: 24px; border-radius: 999px; border: 0; background: transparent; color: var(--muted); cursor: pointer; font-size: 12px; line-height: 24px; flex: none; }
-.chip-close:hover, .chip-close:focus-visible { background: var(--accent-soft); color: var(--fg, inherit); }
+.chip-close:hover, .chip-close:focus-visible { background: color-mix(in srgb, var(--accent) 22%, transparent); color: var(--fg); }
 .chip span { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 button.chip { border: 1px solid transparent; font: inherit; color: inherit; cursor: pointer; text-align: left; }
 button.chip:hover { border-color: var(--accent); }
@@ -94,6 +100,15 @@ button.chip:hover { border-color: var(--accent); }
 .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); font-weight: 600; }
 .btn.ghost { border-color: transparent; background: transparent; }
 .btn.small { padding: 3px 8px; font-size: 12.5px; }
+/* Feedback under the pointer for every kind, the primary included. */
+.btn.primary:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 86%, var(--fg)); border-color: color-mix(in srgb, var(--accent) 86%, var(--fg)); }
+.btn.ghost:hover:not(:disabled) { background: var(--surface-2); }
+.btn:active:not(:disabled) { transform: translateY(1px); }
+/* What deletes or discards something: red, so it does not pass for an ordinary button. */
+.btn.danger { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 55%, var(--line)); }
+.btn.danger:hover:not(:disabled) { background: color-mix(in srgb, var(--danger) 10%, var(--surface)); border-color: var(--danger); }
+.btn.primary.danger { background: var(--danger); border-color: var(--danger); color: #fff; }
+.btn.primary.danger:hover:not(:disabled) { background: color-mix(in srgb, var(--danger) 86%, #000); }
 .btn:disabled, .linkbtn:disabled { opacity: .5; cursor: default; }
 .btn:disabled:hover { background: var(--surface); }
 .btn.primary:disabled:hover { background: var(--accent); }
@@ -184,7 +199,10 @@ table.list td { padding: 6px 8px; border-bottom: 1px solid var(--line); vertical
 .params { display: grid; grid-template-columns: minmax(110px, max-content) 1fr auto; gap: 6px 10px; align-items: center; margin-top: 10px; font-size: 13px; }
 .params .pn { font-family: var(--font-mono); font-size: 12.5px; color: var(--muted); }
 .params input[type=text], .params select { padding: 4px 8px; border: 1px solid var(--line); border-radius: var(--r); background: var(--surface-2); min-width: 0; width: 100%; }
-.x { border: 0; background: transparent; color: var(--faint); cursor: pointer; }
+/* The small ✕ that removes a row: a hit area of its own, red under the pointer. */
+.x { display: inline-grid; place-items: center; width: 24px; height: 24px; padding: 0; border: 0; border-radius: var(--r); background: transparent; color: var(--muted); cursor: pointer; flex: none; }
+.x:hover:not(:disabled), .x:focus-visible { background: color-mix(in srgb, var(--danger) 12%, transparent); color: var(--danger); }
+.x:disabled { opacity: .4; cursor: default; }
 
 .ps-kw { color: var(--ps-kw); } .ps-str { color: var(--ps-str); } .ps-var { color: var(--ps-var); } .ps-cmt { color: var(--ps-cmt); font-style: italic; }
 
@@ -313,7 +331,7 @@ table.list td { padding: 6px 8px; border-bottom: 1px solid var(--line); vertical
 .status .e { color: var(--danger); } .status .w { color: var(--warn); } .status .ok { color: var(--ok); }
 
 /* modal */
-.modal { position: fixed; inset: 0; background: rgba(10, 16, 28, .5); display: grid; place-items: center; z-index: 10; padding: 16px; }
+.modal { position: fixed; inset: 0; background: rgba(10, 16, 28, .5); display: grid; place-items: center; z-index: var(--z-modal); padding: 16px; }
 .dialog { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; width: min(760px, 100%); max-height: calc(100vh - 32px); display: grid; grid-template-rows: auto 1fr auto; box-shadow: 0 20px 50px rgba(0,0,0,.3); }
 .dialog > header, .dialog > footer { display: flex; align-items: center; gap: 10px; padding: 12px 18px; }
 .dialog > header { border-bottom: 1px solid var(--line); } .dialog > footer { border-top: 1px solid var(--line); }
@@ -325,8 +343,8 @@ table.list td { padding: 6px 8px; border-bottom: 1px solid var(--line); vertical
 .hint { color: var(--muted); font-size: 12.5px; flex: 1; }
 
 /* right-click menu */
-.menu-shade { position: fixed; inset: 0; z-index: 30; }
-.ctxmenu { position: fixed; z-index: 31; list-style: none; margin: 0; padding: 4px; min-width: 210px; max-width: 320px; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 10px 28px rgba(0,0,0,.22); font-size: 13px; }
+.menu-shade { position: fixed; inset: 0; z-index: var(--z-menu); }
+.ctxmenu { position: fixed; z-index: calc(var(--z-menu) + 1); list-style: none; margin: 0; padding: 4px; min-width: 210px; max-width: 320px; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 10px 28px rgba(0,0,0,.22); font-size: 13px; }
 .ctxmenu li { position: relative; }
 .ctxmenu button { all: unset; box-sizing: border-box; display: flex; align-items: center; gap: 8px; width: 100%; padding: 6px 10px; border-radius: 5px; cursor: default; color: var(--fg); white-space: nowrap; }
 .ctxmenu button:hover:not([disabled]), .ctxmenu button:focus-visible { background: var(--accent-soft); outline: none; }
@@ -338,7 +356,7 @@ table.list td { padding: 6px 8px; border-bottom: 1px solid var(--line); vertical
 .ctxmenu .has-sub:hover > .sub, .ctxmenu .has-sub:focus-within > .sub { display: block; }
 
 /* toast */
-.toast { position: fixed; right: max(16px, env(safe-area-inset-right, 0px)); bottom: calc(44px + env(safe-area-inset-bottom, 0px)); background: var(--fg); color: var(--bg); padding: 8px 14px; border-radius: var(--r); font-size: 13px; z-index: 20; }
+.toast { position: fixed; right: max(16px, env(safe-area-inset-right, 0px)); bottom: calc(44px + env(safe-area-inset-bottom, 0px)); background: var(--fg); color: var(--bg); padding: 8px 14px; border-radius: var(--r); font-size: 13px; z-index: var(--z-toast); }
 
 @media (max-width: 1100px) {
   .editor { grid-template-columns: 180px minmax(0, 1fr); }

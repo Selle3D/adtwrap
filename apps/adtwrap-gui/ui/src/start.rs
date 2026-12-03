@@ -385,7 +385,7 @@ fn Tree() -> impl IntoView {
                     {chip(Filter::Mine, "Mine")}
                 </div>
                 <div class="tree-count"><span>{count}</span>
-                    <button type="button" class="btn ghost small" title=RESCAN_TIP
+                    <button type="button" class="btn small" title=RESCAN_TIP
                         prop:disabled=move || c.index_loading.get() && c.index_reading.get() == IndexRead::Full
                         on:click=move |_| c.load_index(true)>"Rescan"</button></div>
                 <div class="tree-index">{index_note}</div>

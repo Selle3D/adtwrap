@@ -102,10 +102,10 @@ pub fn view() -> impl IntoView {
                 </div>
             </div>
             <div class="row-actions">
-                <button class="btn primary" type="button" title="Build (Ctrl+B)" prop:disabled=move || c.building.get() || c.read_only()
+                <button class="btn primary" type="button" title=move || crate::shell::build_title(c) prop:disabled=move || c.building.get() || c.read_only()
                     on:click=move |_| c.build()>{move || if c.building.get() { "Building…" } else { "Build" }}</button>
                 <button class="btn" type="button" prop:disabled=move || c.building.get() || c.test_running.get() || c.read_only()
-                    title="Builds, then runs the test in Windows Sandbox with the choices on the Test step (Ctrl+Shift+B)"
+                    title=move || crate::shell::build_test_title(c)
                     on:click=move |_| c.build_and_test()>"Build and test"</button>
                 {move || c.running_for(c.build_timer).map(|t| view! { <span class="hint elapsed">{format!("Building for {t}")}</span> })}
             </div>

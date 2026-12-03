@@ -216,7 +216,7 @@ pub fn editor(c: Ctx, i: usize, sel: RwSignal<Option<usize>>) -> impl IntoView {
                     <button class="btn small" type="button" title="Install it before the one above"
                         prop:disabled=move || c.read_only() on:click=up>"Move up"</button>
                 </Show>
-                <button class="btn small" type="button" prop:disabled=move || c.read_only() on:click=remove>"Remove"</button>
+                <button aria-label=format!("Remove prerequisite {}", i + 1) class="btn small" type="button" prop:disabled=move || c.read_only() on:click=remove>"Remove"</button>
             </h3>
             <p class="note">"Installed at the start of Pre-Install and Pre-Repair, before earlier versions are removed, wherever its rules do not find it; checked again afterwards. The package never removes it. The installer must be an offline one in Files."</p>
             <div class="grid">

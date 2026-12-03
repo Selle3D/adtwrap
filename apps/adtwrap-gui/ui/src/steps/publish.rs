@@ -1280,7 +1280,7 @@ fn sccm_tab() -> impl IntoView {
                 })}
                 <div class="row-actions">
                     <button class="btn" type="button" prop:disabled=move || running.get() || !i.console on:click=move |_| sccm(true)>"Dry run (WhatIf)"</button>
-                    <button class="btn primary" type="button" prop:disabled=move || running.get() || !i.console || c.read_only() on:click=move |_| sccm_publish()>"Publish"</button>
+                    <button class="btn primary" type="button" prop:disabled=move || running.get() || !i.console || c.read_only() on:click=move |_| sccm_publish()>"Publish to Configuration Manager"</button>
                     <button class="btn" type="button" title="Shows Publish-SCCM.ps1 in Explorer" on:click=show_in_explorer(c, script)>"Show in Explorer"</button>
                     {move || (running.get() && c.publish_target.get() == "sccm").then(|| view! {
                         <button class="btn" type="button" title="Stops Publish-SCCM.ps1; what it did so far stays in Configuration Manager"

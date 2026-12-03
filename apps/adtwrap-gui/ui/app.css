@@ -14,6 +14,8 @@ body { margin: 0; overflow: hidden; }
 .code-area { width: 100%; min-height: 140px; font: 12.5px/1.6 var(--font-mono); background: var(--ps-bg); color: var(--ps-fg); border: 1px solid var(--line); border-radius: var(--r); padding: 8px 10px; resize: vertical; }
 .save-state { font-size: 12px; color: var(--faint); }
 .save-state.err { color: var(--danger); }
+/* It stays in sight while the step scrolls: it is why so much is off. */
+.panel > .readonly-banner { position: sticky; top: -18px; z-index: 3; box-shadow: 0 4px 10px -6px rgba(0,0,0,.25); }
 .readonly-banner { margin: 0 0 14px; border: 1px solid var(--warn-mark); border-radius: var(--r); padding: 8px 12px; background: var(--surface); display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
 .empty-state { display: grid; place-items: center; height: 100%; padding: 24px; text-align: center; color: var(--muted); }
 .empty-state > div { max-width: 52ch; display: grid; gap: 12px; justify-items: center; }
@@ -21,9 +23,9 @@ body { margin: 0; overflow: hidden; }
 .drop.over { outline: 2px solid var(--accent); }
 .code-host { width: 100%; border: 1px solid var(--line); border-radius: var(--r); overflow: hidden; margin-top: 4px; resize: vertical; min-height: 160px; }
 .code-frame { position: relative; }
-.code-frame .code-expand { position: absolute; top: -30px; right: 0; }
-.code-frame.expanded { position: fixed; inset: 56px 16px 16px; z-index: 60; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); padding: 40px 10px 10px; box-shadow: 0 8px 32px rgba(0,0,0,.35); }
-.code-frame.expanded .code-expand { top: 8px; right: 10px; }
+.code-tools { display: flex; justify-content: flex-end; gap: 6px; margin-bottom: 4px; }
+.code-frame.expanded { position: fixed; inset: 56px 16px 16px; z-index: var(--z-expanded); background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); padding: 40px 10px 10px; box-shadow: 0 8px 32px rgba(0,0,0,.35); }
+.code-frame.expanded .code-tools { position: absolute; top: 8px; right: 10px; margin: 0; }
 .code-frame.expanded .code-host { height: 100% !important; resize: none; margin-top: 0; }
 /* Per user: one row per registry value or file, under a line. */
 .pu-row { border-top: 1px solid var(--line); padding: 10px 0 4px; }
@@ -46,8 +48,8 @@ body { margin: 0; overflow: hidden; }
 .titlebar .undo .btn { padding-inline: 8px; font-size: 15px; line-height: 1; }
 .status .bell { position: relative; display: inline-flex; align-items: center; gap: 4px; border: 0; background: none; color: var(--muted); cursor: pointer; padding: 2px 4px; border-radius: var(--r); }
 .status .bell:hover, .status .bell[aria-expanded="true"] { color: var(--fg); background: var(--surface-2); }
-.status .bell .count { min-width: 16px; padding: 0 4px; border-radius: 999px; background: var(--accent); color: #fff; font-size: 10.5px; font-weight: 600; line-height: 16px; text-align: center; }
-.activity { position: fixed; right: max(12px, env(safe-area-inset-right, 0px)); bottom: calc(36px + env(safe-area-inset-bottom, 0px)); width: min(440px, calc(100vw - 24px)); max-height: min(60vh, 520px); display: grid; grid-template-rows: auto 1fr; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 14px 40px rgba(0,0,0,.25); z-index: 31; }
+.status .bell .count { min-width: 16px; padding: 0 4px; border-radius: 999px; background: var(--accent); color: var(--accent-fg); font-size: 10.5px; font-weight: 600; line-height: 16px; text-align: center; }
+.activity { position: fixed; right: max(12px, env(safe-area-inset-right, 0px)); bottom: calc(36px + env(safe-area-inset-bottom, 0px)); width: min(440px, calc(100vw - 24px)); max-height: min(60vh, 520px); display: grid; grid-template-rows: auto 1fr; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 14px 40px rgba(0,0,0,.25); z-index: calc(var(--z-menu) + 1); }
 .activity header { display: flex; gap: 8px; align-items: center; padding: 8px 10px 8px 14px; border-bottom: 1px solid var(--line); }
 .activity ul { list-style: none; margin: 0; padding: 6px 0; overflow-y: auto; font-size: 12.5px; }
 .activity li { display: grid; grid-template-columns: 42px 1fr; gap: 8px; padding: 5px 14px; }
@@ -105,7 +107,7 @@ table.list tr.off td { opacity: .55; }
 .toggle.inline { display: inline-flex; margin-right: 6px; }
 @media (max-width: 760px) { .tpl-layout { grid-template-columns: 1fr; } }
 /* Toasts: messages stack at the bottom right; an error stays until it is closed. */
-.toasts { position: fixed; right: max(16px, env(safe-area-inset-right, 0px)); bottom: calc(44px + env(safe-area-inset-bottom, 0px)); z-index: 20; display: flex; flex-direction: column; align-items: flex-end; gap: 8px; max-width: min(560px, calc(100vw - 32px)); pointer-events: none; }
+.toasts { position: fixed; right: max(16px, env(safe-area-inset-right, 0px)); bottom: calc(44px + env(safe-area-inset-bottom, 0px)); z-index: var(--z-toast); display: flex; flex-direction: column; align-items: flex-end; gap: 8px; max-width: min(560px, calc(100vw - 32px)); pointer-events: none; }
 .toasts .toast { position: static; pointer-events: auto; }
 .toast.err { background: var(--surface); color: var(--fg); border: 1px solid var(--danger); border-left-width: 4px; box-shadow: 0 8px 24px rgba(0,0,0,.2); white-space: pre-wrap; overflow-wrap: anywhere; align-items: flex-start; }
 .toast.err .linkbtn { color: var(--muted); text-decoration: none; font-weight: 400; }

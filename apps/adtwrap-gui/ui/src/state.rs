@@ -220,12 +220,14 @@ pub enum Modal {
     },
     Doc(String),
     /// A question before a change of many things; the action waits in `Ctx::confirm_action`.
-    /// `undoable`: Undo takes the change back, and the dialog says so.
+    /// `undoable`: Undo takes the change back, and the dialog says so. `danger`: it deletes
+    /// or discards something, and the button that goes ahead is red.
     Confirm {
         title: String,
         text: String,
         ok: String,
         undoable: bool,
+        danger: bool,
     },
     /// The SignServer user name and password, asked before a build; `test`: build and test.
     SignIn {
@@ -766,7 +768,7 @@ impl Ctx {
         ok: impl Into<String>,
         action: impl Fn() + Send + Sync + 'static,
     ) {
-        self.ask(title.into(), text.into(), ok.into(), true, action);
+        self.ask(title.into(), text.into(), ok.into(), true, false, action);
     }
 
     /// Like [`Ctx::confirm`], for what Undo does not take back: a publish, a lock taken
@@ -778,7 +780,18 @@ impl Ctx {
         ok: impl Into<String>,
         action: impl Fn() + Send + Sync + 'static,
     ) {
-        self.ask(title.into(), text.into(), ok.into(), false, action);
+        self.ask(title.into(), text.into(), ok.into(), false, false, action);
+    }
+
+    /// Like [`Ctx::confirm_final`], for a deletion or something lost: the button is red.
+    pub fn confirm_danger(
+        &self,
+        title: impl Into<String>,
+        text: impl Into<String>,
+        ok: impl Into<String>,
+        action: impl Fn() + Send + Sync + 'static,
+    ) {
+        self.ask(title.into(), text.into(), ok.into(), false, true, action);
     }
 
     fn ask(
@@ -787,6 +800,7 @@ impl Ctx {
         text: String,
         ok: String,
         undoable: bool,
+        danger: bool,
         action: impl Fn() + Send + Sync + 'static,
     ) {
         self.confirm_action
@@ -796,6 +810,7 @@ impl Ctx {
             text,
             ok,
             undoable,
+            danger,
         });
     }
 

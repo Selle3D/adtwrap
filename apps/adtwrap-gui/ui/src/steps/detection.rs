@@ -268,7 +268,7 @@ fn rule_editor(c: Ctx, l: List, i: usize, kind: &'static str) -> impl IntoView {
     view! {
         <section class="group" data-key=format!("{}[{i}]", l.key())>
             <h3><span class="badge kind">{title}</span>{format!("Rule {}", i + 1)}<span class="spacer"></span>
-                <button class="btn small" type="button" prop:disabled=move || c.read_only()
+                <button aria-label=format!("Remove rule {}", i + 1) class="btn small" type="button" prop:disabled=move || c.read_only()
                     on:click=move |_| c.remove(format!("Rule {} removed", i + 1), |p| { if let Some(d) = l.of_mut(p) && i < d.len() { d.remove(i); } })>"Remove"</button>
             </h3>
             {body}
@@ -523,7 +523,7 @@ fn suggestions(c: Ctx) -> impl IntoView {
         c.confirm(
             "Use what the test found",
             format!("Detection gets a rule for the uninstall entry the test found ({names}), in place of the placeholder rule or as the first rule, and the Uninstall-ADTApplication steps of the uninstall look for its name. Rules you wrote yourself stay."),
-            "Use it",
+            "Add the rule",
             apply_findings,
         );
     };
@@ -577,7 +577,8 @@ fn suggestions(c: Ctx) -> impl IntoView {
                                     let rule = s.rule.clone();
                                     let check = s.rule.clone();
                                     view! {
-                                        <button type="button" class="btn small" title="Add it to this variant's own rules"
+                                        <button type="button" class="btn small"
+                                            title={let check = s.rule.clone(); move || if in_use(&check) { "Already a detection rule" } else { "Add it to this variant's own rules" }}
                                             prop:disabled=move || c.read_only() || in_use(&check)
                                             on:click=move |_| { let r = rule.clone(); c.edit(|p| if let Some(x) = p.variants.get_mut(v) { x.detection.push(r) }); }>
                                             {format!("Only for {n}")}</button>

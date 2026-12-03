@@ -26,7 +26,8 @@ pub fn Modals() -> impl IntoView {
             text,
             ok,
             undoable,
-        } => confirm(title, text, ok, undoable).into_any(),
+            danger,
+        } => confirm(title, text, ok, undoable, danger).into_any(),
         Modal::SignIn { url, test } => sign_in(url, test).into_any(),
     }
 }
@@ -63,7 +64,8 @@ fn sign_in(url: String, test: bool) -> impl IntoView {
         </form>
     };
     let footer = view! {
-        <span class="hint"></span>
+        // Why the button that goes ahead is off.
+        <span class="hint">{move || user.get().trim().is_empty().then_some("Enter the user name to go on.")}</span>
         <button class="btn" type="button" on:click=|_| close()>"Cancel"</button>
         <button class="btn primary" type="button" prop:disabled=move || user.get().trim().is_empty()
             on:click=move |_| go()>{if test { "Sign, build and test" } else { "Sign and build" }}</button>
@@ -73,7 +75,7 @@ fn sign_in(url: String, test: bool) -> impl IntoView {
 
 /// A question before a change of many things at once, or one that cannot be taken back.
 /// The dialog starts on the button that goes ahead.
-fn confirm(title: String, text: String, ok: String, undoable: bool) -> impl IntoView {
+fn confirm(title: String, text: String, ok: String, undoable: bool, danger: bool) -> impl IntoView {
     let c = ctx();
     let body = view! {
         <p style="margin:0;white-space:pre-wrap">{text}</p>
@@ -84,7 +86,7 @@ fn confirm(title: String, text: String, ok: String, undoable: bool) -> impl Into
     let footer = view! {
         <span class="hint"></span>
         <button class="btn" type="button" data-autofocus=(!undoable).then_some("") on:click=|_| close()>"Cancel"</button>
-        <button class="btn primary" type="button" data-autofocus=undoable.then_some("") on:click=move |_| c.confirmed()>{ok}</button>
+        <button class="btn primary" class:danger=danger type="button" data-autofocus=undoable.then_some("") on:click=move |_| c.confirmed()>{ok}</button>
     };
     dialog(title, false, body, footer)
 }
@@ -166,7 +168,10 @@ fn dialog_keys(ev: web_sys::KeyboardEvent, root: Option<web_sys::HtmlElement>) {
                 let _ = t.focus();
             }
         }
-        "Enter" if !ev.shift_key() && !ev.ctrl_key() && !ev.alt_key() => {
+        // A field that handles Enter itself (a search box) has already taken it.
+        "Enter"
+            if !ev.shift_key() && !ev.ctrl_key() && !ev.alt_key() && !ev.default_prevented() =>
+        {
             let in_line = ev
                 .target()
                 .and_then(|t| t.dyn_into::<web_sys::HtmlInputElement>().ok())
@@ -223,7 +228,7 @@ fn dialog(title: String, wide: bool, body: impl IntoView, footer: impl IntoView)
             }
             on:keydown=move |ev| dialog_keys(ev, node.get_untracked().map(Into::into))>
             <div class="dialog" class:wide=wide role="dialog" aria-modal="true" aria-label=label node_ref=node>
-                <header><h2>{title}</h2><button class="btn ghost" type="button" aria-label="Close" on:click=|_| close()>"✕"</button></header>
+                <header><h2>{title}</h2><button class="btn ghost" type="button" aria-label="Close" title="Close (Esc)" on:click=|_| close()>"✕"</button></header>
                 <div class="body">{body}</div>
                 <footer>{footer}</footer>
             </div>
@@ -421,7 +426,7 @@ fn winget_panel(
                 <input type="search" aria-label="Search WinGet" placeholder="Search WinGet, such as 7-Zip or Notepad++"
                     prop:value=move || query.get()
                     on:input=move |ev| query.set(event_target_value(&ev))
-                    on:keydown=move |ev| if ev.key() == "Enter" { ev.prevent_default(); search() } />
+                    on:keydown=move |ev| if ev.key() == "Enter" { ev.prevent_default(); ev.stop_propagation(); search() } />
                 <button class="btn" type="button" prop:disabled=move || busy.get().is_some()
                     on:click=move |_| search()>"Search"</button>
                 <span class="hint">{move || busy.get()}</span>
@@ -1157,7 +1162,7 @@ fn new_version(project_dir: String, from: String) -> impl IntoView {
         {move || error.get().map(|e| view! { <p class="err-text">{e}</p> })}
     };
     let footer = view! {
-        <span class="hint"></span>
+        <span class="hint">{move || (!busy.get() && version.get().trim().is_empty()).then_some("Enter the new version to go on.")}</span>
         <button class="btn" type="button" on:click=|_| close()>"Cancel"</button>
         <button class="btn primary" type="button" prop:disabled=move || busy.get() || version.get().trim().is_empty() on:click=create>"Create version"</button>
     };
