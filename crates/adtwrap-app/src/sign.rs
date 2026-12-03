@@ -98,9 +98,38 @@ fn select(release: &Path, valid: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
     out
 }
 
+/// The packager's SignServer sign-in, typed in for one build and never stored.
+#[derive(Clone, Default)]
+pub struct Login {
+    pub user: String,
+    pub password: String,
+}
+
+impl std::fmt::Debug for Login {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Login")
+            .field("user", &self.user)
+            .field("password", &"<hidden>")
+            .finish()
+    }
+}
+
+/// Whether the company signs with SignServer, so a build needs a [`Login`].
+pub fn needs_login(company: &Company) -> bool {
+    company.config.signing.method == SigningMethod::SignServer
+}
+
 /// Signs `files` with the company's certificate.
-pub fn sign(company: &Company, files: &[PathBuf], log: Log<'_>) -> Result<()> {
+pub fn sign(
+    company: &Company,
+    files: &[PathBuf],
+    login: Option<&Login>,
+    log: Log<'_>,
+) -> Result<()> {
     let s = &company.config.signing;
+    if s.method == SigningMethod::SignServer {
+        return signserver(company, files, login, log);
+    }
     let mut cmd = adtwrap_process::powershell_command();
     // Started from PowerShell 7, Windows PowerShell would inherit its module path and load
     // PowerShell 7's security module, which it cannot.
@@ -128,7 +157,7 @@ pub fn sign(company: &Company, files: &[PathBuf], log: Log<'_>) -> Result<()> {
         );
     }
     let password = match s.method {
-        SigningMethod::None => return Ok(()),
+        SigningMethod::None | SigningMethod::SignServer => return Ok(()),
         SigningMethod::TrustedSigning => {
             return Err(Error::Other(
                 "Azure Trusted Signing is not supported yet; use a thumbprint or a PFX file".into(),
@@ -191,6 +220,191 @@ pub fn sign(company: &Company, files: &[PathBuf], log: Log<'_>) -> Result<()> {
     Ok(())
 }
 
+/// The largest signed file a SignServer answer may hold.
+const MAX_SIGNED: u64 = 256 * 1024 * 1024;
+
+/// Signs each file with Keyfactor SignServer, as
+/// `curl -F workerName=<worker> -F file=@<file> --user <user>:<password> <url>` does: the
+/// file goes up as a multipart form with Basic sign-in over https, and the answer is the
+/// signed file. The server adds the timestamp. Redirects are not followed, so the password
+/// only ever goes to the address in the company settings.
+fn signserver(
+    company: &Company,
+    files: &[PathBuf],
+    login: Option<&Login>,
+    log: Log<'_>,
+) -> Result<()> {
+    let s = &company.config.signing;
+    let url = s
+        .signserver_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|u| !u.is_empty())
+        .ok_or_else(|| Error::Other("signing: the company has no SignServer address".into()))?;
+    if !url
+        .get(..8)
+        .is_some_and(|p| p.eq_ignore_ascii_case("https://"))
+    {
+        return Err(Error::Other(format!(
+            "signing: the SignServer address {url} is not https; the password would be sent unencrypted"
+        )));
+    }
+    let worker = s
+        .signserver_worker
+        .as_deref()
+        .map(str::trim)
+        .filter(|w| !w.is_empty())
+        .ok_or_else(|| Error::Other("signing: the company has no SignServer worker".into()))?;
+    let login = login.filter(|l| !l.user.trim().is_empty()).ok_or_else(|| {
+        Error::Other("signing: SignServer needs your user name and password".into())
+    })?;
+    let auth = format!(
+        "Basic {}",
+        base64(format!("{}:{}", login.user.trim(), login.password).as_bytes())
+    );
+    let agent = adtwrap_net::api_agent(url, std::time::Duration::from_secs(300));
+    for file in files {
+        let data = std::fs::read(file)
+            .map_err(|e| Error::Other(format!("signing: {}: {e}", file.display())))?;
+        let name = file
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("file.ps1")
+            .replace(['"', '\r', '\n'], "_");
+        let boundary = format!(
+            "adtwrap-{:x}-{:x}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        );
+        let body = multipart(&boundary, worker, &name, &data);
+        let req = ureq::http::Request::builder()
+            .method("POST")
+            .uri(url)
+            .header("Authorization", &auth)
+            .header(
+                "Content-Type",
+                format!("multipart/form-data; boundary={boundary}"),
+            )
+            .body(body)
+            .map_err(|e| Error::Other(format!("signing: {e}")))?;
+        let mut resp = agent
+            .run(req)
+            .map_err(|e| Error::Other(format!("signing: SignServer at {url}: {e}")))?;
+        let status = resp.status().as_u16();
+        let answer = resp
+            .body_mut()
+            .with_config()
+            .limit(MAX_SIGNED)
+            .read_to_vec()
+            .map_err(|e| Error::Other(format!("signing: SignServer at {url}: {e}")))?;
+        match status {
+            200 => {}
+            401 | 403 => {
+                return Err(Error::Other(format!(
+                    "signing: SignServer refused the sign-in for {} ({status}); check the user name, the password and that you may use the worker {worker}",
+                    login.user.trim()
+                )));
+            }
+            _ => {
+                let text: String = String::from_utf8_lossy(&answer).chars().take(300).collect();
+                return Err(Error::Other(format!(
+                    "signing: SignServer answered {status} for {name}: {}",
+                    text.trim()
+                )));
+            }
+        }
+        // A signing server that answers with another script, signed with the company's
+        // certificate, would put that script in the release: only a signature may be added.
+        if !same_script(&data, &answer) {
+            return Err(Error::Other(format!(
+                "signing: SignServer returned {name} with other content than was sent; nothing was replaced"
+            )));
+        }
+        let tmp = file.with_extension("adtwrap-signed");
+        std::fs::write(&tmp, &answer)
+            .and_then(|()| std::fs::rename(&tmp, file))
+            .map_err(|e| {
+                let _ = std::fs::remove_file(&tmp);
+                Error::Other(format!("signing: {}: {e}", file.display()))
+            })?;
+        match adtwrap_inspect::verify_signature(file) {
+            Some(sig) if sig.signer.is_some() => {
+                let by = sig.signer.unwrap_or_default();
+                if sig.valid {
+                    log(&format!("signed {} by {by}", file.display()));
+                } else {
+                    log(&format!(
+                        "warning: {} is signed by {by}, but Windows does not trust it here: {}",
+                        file.display(),
+                        sig.status
+                    ));
+                }
+            }
+            _ => {
+                return Err(Error::Other(format!(
+                    "signing: SignServer answered, but {} has no signature; is {worker} a PowerShell (Authenticode) worker?",
+                    file.display()
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Whether `signed` is `sent` with only a signature block added (or replaced). A byte
+/// order mark and the line breaks before the block may differ.
+fn same_script(sent: &[u8], signed: &[u8]) -> bool {
+    let body = |b: &[u8]| -> Option<String> {
+        let t = std::str::from_utf8(b).ok()?;
+        let t = t.strip_prefix('\u{feff}').unwrap_or(t);
+        Some(
+            crate::publish::without_signature(t)
+                .trim_end_matches(['\r', '\n'])
+                .to_string(),
+        )
+    };
+    let (Some(a), Some(b)) = (body(sent), body(signed)) else {
+        return false;
+    };
+    a == b
+}
+
+/// A `multipart/form-data` body with the fields `workerName` and `file`.
+fn multipart(boundary: &str, worker: &str, name: &str, data: &[u8]) -> Vec<u8> {
+    let mut b = Vec::with_capacity(data.len() + 512);
+    b.extend_from_slice(
+        format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"workerName\"\r\n\r\n{worker}\r\n\
+             --{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{name}\"\r\n\
+             Content-Type: application/octet-stream\r\n\r\n"
+        )
+        .as_bytes(),
+    );
+    b.extend_from_slice(data);
+    b.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+    b
+}
+
+fn base64(data: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
+    for c in data.chunks(3) {
+        let n = (u32::from(c[0]) << 16)
+            | (u32::from(*c.get(1).unwrap_or(&0)) << 8)
+            | u32::from(*c.get(2).unwrap_or(&0));
+        for i in 0..4 {
+            if i <= c.len() {
+                out.push(T[(n >> (18 - 6 * i) & 63) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
 /// A path in company settings: on a drive (`C:\…`), or relative to `<root>\.adtwrap`.
 /// `company.toml` is on a share others can write to, so a network (`\\host\…`) or device
 /// (`\\?\…`, `\\.\…`) path is refused: opening it would make this machine sign in to a
@@ -214,6 +428,21 @@ fn company_path(company: &Company, p: &str) -> Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_signature_may_be_added() {
+        let sent = "\u{feff}Write-Output 'hi'\r\n";
+        let block =
+            "\r\n# SIG # Begin signature block\r\n# MIIabc+/=\r\n# SIG # End signature block\r\n";
+        let signed = format!("{sent}{block}");
+        assert!(same_script(sent.as_bytes(), signed.as_bytes()));
+        // Signing again replaces the block.
+        assert!(same_script(signed.as_bytes(), signed.as_bytes()));
+        let other = format!("\u{feff}Write-Output 'hi'; calc\r\n{block}");
+        assert!(!same_script(sent.as_bytes(), other.as_bytes()));
+        let hidden = format!("{sent}{block}calc\r\n");
+        assert!(!same_script(sent.as_bytes(), hidden.as_bytes()));
+    }
 
     fn company(method: SigningMethod) -> Company {
         let tmp = std::env::temp_dir();
@@ -267,14 +496,20 @@ mod tests {
     fn unsigned_unless_asked() {
         assert!(!enabled(&company(SigningMethod::None)));
         assert!(enabled(&company(SigningMethod::Thumbprint)));
-        sign(&company(SigningMethod::None), &[], &mut |_| {}).unwrap();
+        sign(&company(SigningMethod::None), &[], None, &mut |_| {}).unwrap();
     }
 
     #[test]
     fn missing_settings_are_explained() {
-        let e = sign(&company(SigningMethod::Thumbprint), &[], &mut |_| {}).unwrap_err();
+        let e = sign(&company(SigningMethod::Thumbprint), &[], None, &mut |_| {}).unwrap_err();
         assert!(e.to_string().contains("thumbprint"));
-        let e = sign(&company(SigningMethod::TrustedSigning), &[], &mut |_| {}).unwrap_err();
+        let e = sign(
+            &company(SigningMethod::TrustedSigning),
+            &[],
+            None,
+            &mut |_| {},
+        )
+        .unwrap_err();
         assert!(e.to_string().contains("Trusted Signing"));
     }
 
@@ -292,7 +527,7 @@ mod tests {
             assert!(company_path(&c, bad).is_err(), "{bad} passed");
             let mut s = company(SigningMethod::Pfx);
             s.config.signing.pfx_path = Some(bad.into());
-            let e = sign(&s, &[], &mut |_| {}).unwrap_err();
+            let e = sign(&s, &[], None, &mut |_| {}).unwrap_err();
             assert!(e.to_string().contains("network or device path"), "{e}");
         }
         assert_eq!(
@@ -314,8 +549,49 @@ mod tests {
         c.config.signing.thumbprint =
             Some("00 11 22 33 44 55 66 77 88 99 AA BB CC DD EE FF 00 11 22 33".into());
         let f = tempfile::NamedTempFile::with_suffix(".ps1").unwrap();
-        let e = sign(&c, &[f.path().into()], &mut |_| {}).unwrap_err();
+        let e = sign(&c, &[f.path().into()], None, &mut |_| {}).unwrap_err();
         assert!(e.to_string().contains("No certificate"), "{e}");
+    }
+
+    #[test]
+    fn base64_matches_curl_user() {
+        assert_eq!(base64(b"user:pass"), "dXNlcjpwYXNz");
+        assert_eq!(base64(b"a"), "YQ==");
+        assert_eq!(base64(b"ab"), "YWI=");
+        assert_eq!(base64(b""), "");
+    }
+
+    #[test]
+    fn multipart_has_the_worker_and_the_file() {
+        let b = String::from_utf8(multipart("B", "PSWorker", "a.ps1", b"'x'")).unwrap();
+        assert_eq!(
+            b,
+            "--B\r\nContent-Disposition: form-data; name=\"workerName\"\r\n\r\nPSWorker\r\n\
+             --B\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.ps1\"\r\n\
+             Content-Type: application/octet-stream\r\n\r\n'x'\r\n--B--\r\n"
+        );
+    }
+
+    /// SignServer needs an https address, a worker and a sign-in before anything is sent.
+    #[test]
+    fn signserver_settings_are_checked_first() {
+        let mut c = company(SigningMethod::SignServer);
+        assert!(needs_login(&c));
+        let login = Login {
+            user: "packager".into(),
+            password: "secret".into(),
+        };
+        let err =
+            |c: &Company, l: Option<&Login>| sign(c, &[], l, &mut |_| {}).unwrap_err().to_string();
+        assert!(err(&c, Some(&login)).contains("no SignServer address"));
+        c.config.signing.signserver_url = Some("http://sign.example.com/signserver/process".into());
+        assert!(err(&c, Some(&login)).contains("not https"));
+        c.config.signing.signserver_url =
+            Some("https://sign.example.com/signserver/process".into());
+        assert!(err(&c, Some(&login)).contains("no SignServer worker"));
+        c.config.signing.signserver_worker = Some("PSWorker".into());
+        assert!(err(&c, None).contains("user name and password"));
+        assert!(!format!("{login:?}").contains("secret"));
     }
 
     /// Signs with a real certificate when one is named in ADTWRAP_TEST_CERT (a thumbprint
@@ -331,7 +607,7 @@ mod tests {
         let f = dir.path().join("a.ps1");
         std::fs::write(&f, "'hello'\r\n").unwrap();
         let mut lines = Vec::new();
-        sign(&c, std::slice::from_ref(&f), &mut |l| {
+        sign(&c, std::slice::from_ref(&f), None, &mut |l| {
             lines.push(l.to_string())
         })
         .unwrap();

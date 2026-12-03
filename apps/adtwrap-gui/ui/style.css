@@ -63,10 +63,13 @@ html, body { height: 100%; }
 body { background: var(--bg); color: var(--fg); font: 14px/1.45 var(--font-ui); }
 * { box-sizing: border-box; }
 button, input, select, textarea { font: inherit; color: inherit; }
+/* A select outside a field (the template picker, a config section) looks like the others;
+   any class rule wins over this one. */
+:where(select) { padding: 5px 8px; border: 1px solid var(--line); border-radius: var(--r); background: var(--surface-2); }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .mono { font-family: var(--font-mono); font-size: 12.5px; }
 
-.app { display: grid; grid-template-rows: auto 1fr auto; height: 100%; }
+.app { display: grid; grid-template-rows: auto 1fr auto; grid-template-columns: minmax(0, 1fr); height: 100%; }
 
 /* title bar */
 .titlebar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding-block: 8px;
@@ -80,6 +83,8 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .company select { border: 0; background: transparent; font-weight: 600; }
 .chip { display: flex; gap: 8px; align-items: baseline; padding: 4px 10px; border-radius: 999px; background: var(--accent-soft); min-width: 0; }
 .chip b { white-space: nowrap; }
+.chip-close { margin-left: -4px; width: 24px; height: 24px; border-radius: 999px; border: 0; background: transparent; color: var(--muted); cursor: pointer; font-size: 12px; line-height: 24px; flex: none; }
+.chip-close:hover, .chip-close:focus-visible { background: var(--accent-soft); color: var(--fg, inherit); }
 .chip span { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 button.chip { border: 1px solid transparent; font: inherit; color: inherit; cursor: pointer; text-align: left; }
 button.chip:hover { border-color: var(--accent); }
@@ -126,6 +131,7 @@ section.group > h3 { margin: 0 0 12px; font-size: 12px; text-transform: uppercas
 .field textarea { min-height: 60px; resize: vertical; }
 .field input.from { border-color: var(--from); background: var(--from-soft); }
 .from-note { font-size: 11.5px; color: var(--from); }
+.warn-text { color: var(--warn); font-size: 12px; margin: 6px 0 0; }
 .inherit { font-size: 11px; color: var(--faint); text-transform: none; letter-spacing: 0; font-weight: 400; }
 .badge { display: inline-flex; align-items: center; gap: 4px; padding: 1px 7px; border-radius: 999px; font-size: 11.5px; font-weight: 600; background: var(--surface-2); border: 1px solid var(--line); color: var(--muted); white-space: nowrap; }
 .badge.ok { color: var(--ok); } .badge.warn { color: var(--warn); } .badge.err { color: var(--danger); } .badge.from { color: var(--from); border-color: var(--from); background: var(--from-soft); }
@@ -336,12 +342,15 @@ table.list td { padding: 6px 8px; border-bottom: 1px solid var(--line); vertical
 
 @media (max-width: 1100px) {
   .editor { grid-template-columns: 180px minmax(0, 1fr); }
-  .script { grid-column: 1 / -1; max-height: 50vh; }
+  .script { grid-column: 2; max-height: 50vh; }
   .main { overflow-y: auto; } .editor { height: auto; }
+  /* The steps stay in reach while the panel and the script below it scroll. */
+  .rail { grid-row: span 2; position: sticky; top: 0; align-self: start; height: calc(100vh - 92px); }
 }
 @media (max-width: 720px) {
   .editor, .start, .split { grid-template-columns: minmax(0, 1fr); }
-  .rail { flex-direction: row; overflow-x: auto; border-right: 0; border-bottom: 1px solid var(--line); }
+  .rail { flex-direction: row; overflow-x: auto; border-right: 0; border-bottom: 1px solid var(--line); grid-row: auto; position: static; height: auto; }
+  .script { grid-column: 1 / -1; }
   .rail h4 { display: none; }
   .step { grid-template-columns: auto auto; white-space: nowrap; }
   .step .dot { display: none; }

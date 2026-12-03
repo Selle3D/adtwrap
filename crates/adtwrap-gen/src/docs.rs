@@ -18,6 +18,7 @@ pub const NOTES_TEMPLATE: &str = "\
 
 ## Prerequisites
 
+<!-- What must be on the computer first, and how it gets there: the package installs its prerequisites (Actions step) and nothing else. -->
 
 ## Installer quirks
 
@@ -59,6 +60,87 @@ pub struct DocsInfo {
     pub log_path: String,
     pub warnings: Vec<String>,
     pub tests: Vec<TestRun>,
+    /// The installers in `Files`, hashed and checked when the package was built.
+    #[serde(default)]
+    pub installers: Vec<InstallerFile>,
+    /// Where the review stands: who approved this build, or that nobody has.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval: Option<String>,
+    /// How `adtwrap.toml` differs from the previous version's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changes: Option<VersionChanges>,
+}
+
+/// The lines of `adtwrap.toml` that differ from the previous version's.
+#[derive(Debug, Clone, Serialize, serde::Deserialize, PartialEq, Eq)]
+pub struct VersionChanges {
+    /// The previous version, e.g. `24.08`.
+    pub from: String,
+    /// `- old line`, `+ new line`, and `...` between parts far apart.
+    pub lines: Vec<String>,
+}
+
+/// The lines that differ between `old` and `new`, as `- ` and `+ ` lines in order, with
+/// `...` between changes that are not next to each other. Empty when they are the same.
+/// Files over 4000 lines are compared as a whole: one removed, one added.
+pub fn line_diff(old: &str, new: &str) -> Vec<String> {
+    let a: Vec<&str> = old.lines().collect();
+    let b: Vec<&str> = new.lines().collect();
+    if a == b {
+        return Vec::new();
+    }
+    if a.len() > 4000 || b.len() > 4000 {
+        return vec!["- (the previous file)".into(), "+ (this file)".into()];
+    }
+    // The longest common subsequence, from the end.
+    let (n, m) = (a.len(), b.len());
+    let mut lcs = vec![vec![0u32; m + 1]; n + 1];
+    for i in (0..n).rev() {
+        for j in (0..m).rev() {
+            lcs[i][j] = if a[i] == b[j] {
+                lcs[i + 1][j + 1] + 1
+            } else {
+                lcs[i + 1][j].max(lcs[i][j + 1])
+            };
+        }
+    }
+    let mut out = Vec::new();
+    let (mut i, mut j) = (0, 0);
+    let mut gap = false;
+    while i < n || j < m {
+        if i < n && j < m && a[i] == b[j] {
+            gap = true;
+            i += 1;
+            j += 1;
+            continue;
+        }
+        if gap && !out.is_empty() {
+            out.push("...".to_string());
+        }
+        gap = false;
+        // A removed line before the one added in its place.
+        if i < n && (j == m || lcs[i + 1][j] >= lcs[i][j + 1]) {
+            out.push(format!("- {}", a[i]));
+            i += 1;
+        } else {
+            out.push(format!("+ {}", b[j]));
+            j += 1;
+        }
+    }
+    out
+}
+
+/// An installer that goes into the package, for the security review.
+#[derive(Debug, Clone, Serialize, serde::Deserialize, PartialEq, Eq)]
+pub struct InstallerFile {
+    /// Relative to `Files`.
+    pub file: String,
+    pub sha256: String,
+    /// Who the certificate names, valid or not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signer: Option<String>,
+    /// `valid`, `not signed`, or `not valid: ` and Windows' reason.
+    pub signature: String,
 }
 
 #[derive(Debug, Clone, Serialize, serde::Deserialize, PartialEq)]
@@ -87,6 +169,9 @@ pub struct TestRun {
     /// The entries a first install added to Add/Remove Programs.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub uninstall_entries: Vec<adtwrap_types::footprint::UninstallEntry>,
+    /// The run's logs zipped (Windows Sandbox only), relative to `Documentation`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub logs: Option<String>,
 }
 
 /// The outcome of a test step's check.
@@ -147,13 +232,23 @@ fn render(name: &str, p: &Project, info: &DocsInfo) -> Result<String, Error> {
                 .map(|a| Step {
                     phase: phase_name(a.phase),
                     enabled: a.enabled,
-                    summary: summarise(a),
+                    // A step of a variant says which, or two variants' steps read alike.
+                    summary: match a
+                        .variant
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|v| !v.is_empty())
+                    {
+                        Some(v) => format!("{} (variant {v})", summarise(a)),
+                        None => summarise(a),
+                    },
                 })
                 .collect(),
         })
         .collect();
     let ctx = context! {
         app => &p.app,
+        os_architectures => p.os_architectures().join(", "),
         portal => &p.portal,
         behaviour => &p.behaviour,
         source => &p.source,
@@ -186,6 +281,13 @@ fn render(name: &str, p: &Project, info: &DocsInfo) -> Result<String, Error> {
             })
         ).collect::<Vec<_>>(),
         variants => p.variants.iter().map(|v| format!("`{}`: {}", v.name.trim(), v.describe())).collect::<Vec<_>>(),
+        prerequisites => p.prerequisites.iter().map(|x| context! {
+            name => if x.name.trim().is_empty() { x.file_name().to_string() } else { x.name.trim().to_string() },
+            file => x.file.trim().replace('/', "\\"),
+            arguments => x.arguments(),
+            place => x.describe_where(),
+            rules => x.detection.iter().map(describe_rule).collect::<Vec<_>>(),
+        }).collect::<Vec<_>>(),
         // Workspace ONE takes one code per field: the usual one first, the rest named.
         ws1_success => preferred_first(&p.deployment.success_exit_codes, 0),
         ws1_reboot => preferred_first(&p.deployment.reboot_exit_codes, 3010),
@@ -197,6 +299,9 @@ fn render(name: &str, p: &Project, info: &DocsInfo) -> Result<String, Error> {
         configmgr => configmgr_lines(p),
         intune_lines => intune_lines(p),
         steps,
+        security => security_changes(info),
+        exit_notes => exit_notes(p, info),
+        any_logs => info.tests.iter().any(|t| t.logs.is_some()),
         ..minijinja::Value::from_serialize(info),
     };
     let text = env()
@@ -205,6 +310,88 @@ fn render(name: &str, p: &Project, info: &DocsInfo) -> Result<String, Error> {
         .render(ctx)
         .map_err(|e| Error::Template(e.to_string()))?;
     Ok(collapse_blank_lines(&text))
+}
+
+/// What each exit code other than success in the test runs means, once each, in the order
+/// they first came.
+fn exit_notes(p: &Project, info: &DocsInfo) -> Vec<String> {
+    use adtwrap_types::exit_codes::{explain, is_success};
+    let framework = p.source.as_ref().and_then(|s| s.framework.as_deref());
+    let mut seen = std::collections::BTreeSet::new();
+    info.tests
+        .iter()
+        .map(|t| t.exit_code)
+        .filter(|c| !is_success(*c) && seen.insert(*c))
+        .filter_map(|c| explain(c, framework).map(|t| format!("`{c}`: {t}")))
+        .collect()
+}
+
+/// What the last tested install added or changed that a security review looks at:
+/// services, scheduled tasks and firewall rules, one line each, with when it was tested.
+/// `None` when no install with a footprint is recorded.
+fn security_changes(info: &DocsInfo) -> Option<minijinja::Value> {
+    use adtwrap_types::footprint::{Category, Change};
+    let run = info
+        .tests
+        .iter()
+        .rev()
+        .find(|t| t.kind.eq_ignore_ascii_case("Install") && t.footprint.is_some())?;
+    let fp = run.footprint.as_ref().expect("found with one");
+    let reviewed = |l: &&adtwrap_types::footprint::FootprintLine| {
+        matches!(
+            l.category,
+            Category::Services | Category::Tasks | Category::Firewall
+        )
+    };
+    // In an upgrade test the install is measured after the earlier version: what that
+    // version added and this one keeps (does not remove) is on the machine too.
+    let removed: Vec<(Category, String)> = fp
+        .lines
+        .iter()
+        .filter(reviewed)
+        .filter(|l| l.change == Change::Removed)
+        .map(|l| (l.category, l.item.to_ascii_lowercase()))
+        .collect();
+    let earlier = info
+        .tests
+        .iter()
+        .filter(|t| {
+            t.when == run.when
+                && t.kind.starts_with("Install ")
+                && t.kind.ends_with("(earlier version)")
+        })
+        .filter_map(|t| t.footprint.as_ref())
+        .flat_map(|f| f.lines.iter())
+        .filter(|l| !removed.contains(&(l.category, l.item.to_ascii_lowercase())));
+    let mut seen = std::collections::HashSet::new();
+    let lines: Vec<String> = fp
+        .lines
+        .iter()
+        .chain(earlier)
+        .filter(reviewed)
+        .filter(|l| l.change != Change::Removed)
+        .filter(|l| seen.insert((l.category, l.item.to_ascii_lowercase())))
+        .map(|l| {
+            let what = match l.category {
+                Category::Services => "Service",
+                Category::Tasks => "Scheduled task",
+                _ => "Firewall rule",
+            };
+            let how = if l.change == Change::Added {
+                "added"
+            } else {
+                "changed"
+            };
+            let detail = l.detail.split('|').map(str::trim).filter(|d| !d.is_empty());
+            let detail: Vec<&str> = detail.collect();
+            if detail.is_empty() {
+                format!("{what} `{}`, {how}", l.item)
+            } else {
+                format!("{what} `{}`, {how}: {}", l.item, detail.join(", "))
+            }
+        })
+        .collect();
+    Some(context! { when => &run.when, mode => &run.mode, lines })
 }
 
 /// The Intune app's requirements and dependencies, one per line, as the admin center
@@ -282,6 +469,21 @@ fn configmgr_lines(p: &Project) -> Vec<String> {
                 "Configuration Manager client will force a mandatory device restart",
         }
     ));
+    let mut content = Vec::new();
+    if cm.slow_network == Some(adtwrap_types::CmSlowNetwork::Download) {
+        content.push(
+            "on a slow network, download content from the distribution point and run locally",
+        );
+    }
+    if cm.content_fallback {
+        content.push("clients may use a fallback source location");
+    }
+    if cm.branch_cache {
+        content.push("clients may share content on the same subnet");
+    }
+    if !content.is_empty() {
+        out.push(format!("Content: {}.", content.join("; ")));
+    }
     let mut req = Vec::new();
     if let Some(v) = cm.min_free_disk_mb {
         req.push(format!("Disk space on the system drive at least {v} MB"));
@@ -331,6 +533,83 @@ fn configmgr_lines(p: &Project) -> Vec<String> {
         out.push(format!(
             "Supersedence: every deployment type of {}.",
             named(sups)
+        ));
+    }
+    let deployments: Vec<String> = cm
+        .deployments
+        .iter()
+        .filter(|d| !d.collection.trim().is_empty())
+        .map(|d| {
+            let notify = match d.notification {
+                adtwrap_types::CmNotification::DisplayAll => "",
+                adtwrap_types::CmNotification::DisplaySoftwareCenterOnly => {
+                    ", only restart notifications"
+                }
+                adtwrap_types::CmNotification::HideAll => ", hidden in Software Center",
+            };
+            let made = d
+                .create
+                .as_ref()
+                .map(|n| {
+                    let groups: Vec<String> = n
+                        .ad_groups
+                        .iter()
+                        .map(|g| g.trim())
+                        .filter(|g| !g.is_empty())
+                        .map(|g| format!("`{g}`"))
+                        .collect();
+                    format!(
+                        " (made when missing: a {} collection limited to `{}`{}{})",
+                        match n.kind {
+                            adtwrap_types::CmCollectionKind::Device => "device",
+                            adtwrap_types::CmCollectionKind::User => "user",
+                        },
+                        n.limiting(),
+                        n.folder
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|f| !f.is_empty())
+                            .map(|f| format!(", in the folder `{f}`"))
+                            .unwrap_or_default(),
+                        if groups.is_empty() {
+                            String::new()
+                        } else {
+                            format!(", members of {}", groups.join(", "))
+                        }
+                    )
+                })
+                .unwrap_or_default();
+            let notify = format!("{made}{notify}");
+            match d.purpose {
+                adtwrap_types::CmPurpose::Available => {
+                    format!("Available to `{}`{notify}", d.collection.trim())
+                }
+                adtwrap_types::CmPurpose::Required => format!(
+                    "Required to `{}`, deadline {}{}{}{notify}",
+                    d.collection.trim(),
+                    match d.deadline_days.unwrap_or(0) {
+                        0 => "as soon as possible".to_string(),
+                        1 => "1 day after the publish".to_string(),
+                        n => format!("{n} days after the publish"),
+                    },
+                    if d.override_service_window {
+                        ", installs outside maintenance windows"
+                    } else {
+                        ""
+                    },
+                    if d.reboot_outside_service_window {
+                        ", restarts outside maintenance windows"
+                    } else {
+                        ""
+                    },
+                ),
+            }
+        })
+        .collect();
+    if !deployments.is_empty() {
+        out.push(format!(
+            "Deployments, made by Publish-SCCM.ps1: {}.",
+            deployments.join("; ")
         ));
     }
     out
@@ -535,12 +814,15 @@ pub fn intune_values(p: &Project, intunewin: &str, detect_script: &str) -> Vec<I
     add(
         "Requirements",
         "Operating system architecture",
-        match app.arch {
-            adtwrap_types::Arch::X86 => "32-bit and 64-bit",
-            adtwrap_types::Arch::X64 => "64-bit",
-            adtwrap_types::Arch::Arm64 => "ARM64",
-        }
-        .into(),
+        p.os_architectures()
+            .iter()
+            .map(|a| match *a {
+                "x86" => "32-bit",
+                "x64" => "64-bit",
+                _ => "ARM64",
+            })
+            .collect::<Vec<_>>()
+            .join(" and "),
     );
     add(
         "Requirements",
@@ -860,6 +1142,9 @@ mod tests {
             log_path: r"C:\Windows\Logs\Software".into(),
             warnings: vec![],
             tests: vec![],
+            installers: vec![],
+            approval: None,
+            changes: None,
         }
     }
 
@@ -1253,6 +1538,200 @@ mod tests {
     }
 
     #[test]
+    fn a_line_diff_shows_what_changed() {
+        assert!(line_diff("a\nb\n", "a\nb\n").is_empty());
+        let old = "[app]\nname = \"7-Zip\"\nversion = \"24.08\"\narch = \"x64\"\n\n[x]\nkeep = 1\nold = 2\n";
+        let new = "[app]\nname = \"7-Zip\"\nversion = \"24.09\"\narch = \"x64\"\n\n[x]\nkeep = 1\nnew = 3\nmore = 4\n";
+        assert_eq!(
+            line_diff(old, new),
+            [
+                "- version = \"24.08\"",
+                "+ version = \"24.09\"",
+                "...",
+                "- old = 2",
+                "+ new = 3",
+                "+ more = 4",
+            ]
+        );
+        let mut i = info(false, false, false);
+        i.changes = Some(VersionChanges {
+            from: "24.08".into(),
+            lines: line_diff(old, new),
+        });
+        i.approval = Some("Not approved yet.".into());
+        let r = packaging_report(&project(), &i).unwrap();
+        assert!(r.contains("## Changes since 24.08"), "{r}");
+        assert!(
+            r.contains("```diff\n- version = \"24.08\"\n+ version = \"24.09\"\n...\n"),
+            "{r}"
+        );
+        assert!(
+            r.contains("## Review and approval\n\nNot approved yet."),
+            "{r}"
+        );
+        i.changes.as_mut().unwrap().lines.clear();
+        let r = packaging_report(&project(), &i).unwrap();
+        assert!(
+            r.contains("`adtwrap.toml` is the same as version 24.08's."),
+            "{r}"
+        );
+    }
+
+    #[test]
+    fn report_explains_exit_codes_and_names_the_logs() {
+        let run = |exit_code, logs: Option<&str>| TestRun {
+            when: "2026-11-19 10:00".into(),
+            place: "Windows Sandbox".into(),
+            kind: "Install".into(),
+            mode: "Silent".into(),
+            exit_code,
+            detection: "not installed".into(),
+            seconds: None,
+            footprint: None,
+            check: None,
+            screenshot: None,
+            suggestions: vec![],
+            uninstall_entries: vec![],
+            logs: logs.map(str::to_string),
+        };
+        let mut i = info(false, false, false);
+        i.tests = vec![run(1603, None), run(3010, None), run(1603, None)];
+        let r = packaging_report(&project(), &i).unwrap();
+        assert!(r.contains("What the exit codes mean:"), "{r}");
+        assert_eq!(r.matches("- `1603`: Fatal error").count(), 1, "{r}");
+        assert!(!r.contains("`3010`:"));
+        assert!(!r.contains("test-logs"));
+
+        i.tests = vec![run(0, Some("test-logs/test-202611191000.zip"))];
+        let r = packaging_report(&project(), &i).unwrap();
+        assert!(!r.contains("What the exit codes mean"));
+        assert!(r.contains(r"zipped in `Documentation\test-logs`"), "{r}");
+    }
+
+    #[test]
+    fn report_has_a_security_review() {
+        use adtwrap_types::footprint::{Category, Change, Footprint, FootprintLine, Verdict};
+        // Before a build and a test: it says what is not known.
+        let r = packaging_report(&project(), &info(false, false, false)).unwrap();
+        assert!(r.contains("## Security review"), "{r}");
+        assert!(r.contains("No installers in `Files` were read"));
+        assert!(r.contains("has not been tested in Windows Sandbox"));
+
+        let mut i = info(false, false, false);
+        i.installers = vec![
+            InstallerFile {
+                file: "7z2409-x64.msi".into(),
+                sha256: "ab12".into(),
+                signer: Some("Igor Pavlov".into()),
+                signature: "valid".into(),
+            },
+            InstallerFile {
+                file: "tool.exe".into(),
+                sha256: "cd34".into(),
+                signer: None,
+                signature: "not signed".into(),
+            },
+        ];
+        let line = |change, category, item: &str, detail: &str| FootprintLine {
+            change,
+            category,
+            item: item.into(),
+            detail: detail.into(),
+            children: 0,
+        };
+        let run = |kind: &str, when: &str, lines| TestRun {
+            when: when.into(),
+            place: "Windows Sandbox".into(),
+            kind: kind.into(),
+            mode: "Silent".into(),
+            exit_code: 0,
+            detection: "installed".into(),
+            seconds: None,
+            footprint: Some(Footprint {
+                verdict: Verdict::Changes,
+                counts: vec![],
+                total: 0,
+                lines,
+                more: 0,
+                ignored: 0,
+                file: String::new(),
+            }),
+            check: None,
+            screenshot: None,
+            suggestions: vec![],
+            uninstall_entries: vec![],
+            logs: None,
+        };
+        i.tests = vec![
+            run(
+                "Install",
+                "2026-11-01 09:00",
+                vec![line(Change::Added, Category::Services, "OldSvc", "")],
+            ),
+            run(
+                "Install",
+                "2026-11-19 10:00",
+                vec![
+                    line(Change::Added, Category::Files, "C:/Program Files/App", ""),
+                    line(
+                        Change::Added,
+                        Category::Services,
+                        "AppUpdater",
+                        r#""C:\Program Files\App\upd.exe"|Auto"#,
+                    ),
+                    line(Change::Changed, Category::Tasks, r"\App\Update", "Ready"),
+                    line(
+                        Change::Added,
+                        Category::Firewall,
+                        "{1234}",
+                        "App|True|Inbound|Allow",
+                    ),
+                    line(Change::Removed, Category::Services, "Gone", ""),
+                ],
+            ),
+            run("Uninstall", "2026-11-19 10:05", vec![]),
+        ];
+        let r = packaging_report(&project(), &i).unwrap();
+        assert!(
+            r.contains("| `7z2409-x64.msi` | `ab12` | valid | Igor Pavlov |"),
+            "{r}"
+        );
+        assert!(r.contains("| `tool.exe` | `cd34` | not signed |  |"), "{r}");
+        assert!(r.contains("on 2026-11-19 10:00 (Silent)"), "{r}");
+        assert!(
+            r.contains(r#"- Service `AppUpdater`, added: "C:\Program Files\App\upd.exe", Auto"#)
+        );
+        assert!(r.contains(r"- Scheduled task `\App\Update`, changed: Ready"));
+        assert!(r.contains("- Firewall rule `{1234}`, added: App, True, Inbound, Allow"));
+        assert!(!r.contains("OldSvc") && !r.contains("`Gone`"), "{r}");
+
+        // An upgrade test: what the earlier version added and this one keeps counts too;
+        // what this one removes does not.
+        i.tests = vec![
+            run(
+                "Install 1.0 (earlier version)",
+                "2026-11-20 09:00",
+                vec![
+                    line(Change::Added, Category::Services, "KeptSvc", "x.exe|Auto"),
+                    line(Change::Added, Category::Firewall, "OldRule", ""),
+                ],
+            ),
+            run(
+                "Install",
+                "2026-11-20 09:00",
+                vec![line(Change::Removed, Category::Firewall, "OldRule", "")],
+            ),
+        ];
+        let r = packaging_report(&project(), &i).unwrap();
+        let section = &r[r.find("## Security review").unwrap()..r.find("## Findings").unwrap()];
+        assert!(
+            section.contains("- Service `KeptSvc`, added: x.exe, Auto"),
+            "{r}"
+        );
+        assert!(!section.contains("OldRule"), "{r}");
+    }
+
+    #[test]
     fn changelog_newest_first() {
         let p = project();
         let first = prepend_changelog(
@@ -1335,5 +1814,32 @@ mod tests {
             ),
             "{r}"
         );
+    }
+
+    #[test]
+    fn the_documents_name_the_prerequisites() {
+        let mut p = project();
+        assert!(
+            !readme_deploy(&p, &info(true, false, false))
+                .unwrap()
+                .contains("## Prerequisites")
+        );
+        p.prerequisites.push(crate::prereq::vc_redist());
+        let r = readme_deploy(&p, &info(true, false, false)).unwrap();
+        assert!(
+            r.contains(
+                "| Microsoft Visual C++ 2015-2022 Redistributable (x64) | `Files\\Prereqs\\VC_redist.x64.exe` `/install /quiet /norestart` | on x64 Windows | Registry `HKLM\\SOFTWARE\\Microsoft\\VisualStudio\\14.0\\VC\\Runtimes\\x64` value `Version` version greater than or equal to 14.44.35211.0 |"
+            ),
+            "{r}"
+        );
+        assert!(r.contains("runs as SYSTEM.\n\n## Prerequisites\n"), "{r}");
+        let report = packaging_report(&p, &info(true, false, false)).unwrap();
+        assert!(
+            report.contains(
+                "- **Microsoft Visual C++ 2015-2022 Redistributable (x64)**: `Files\\Prereqs\\VC_redist.x64.exe` with `/install /quiet /norestart`, on x64 Windows; found by Registry"
+            ),
+            "{report}"
+        );
+        assert!(report.find("## Prerequisites") < report.find("## Steps"));
     }
 }

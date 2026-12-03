@@ -76,6 +76,7 @@ pub fn behaviour() -> impl IntoView {
                 {toggle("Allow deferral", "behaviour.allow_defer", "Let the user postpone.", |p| p.behaviour.allow_defer, |p, v| p.behaviour.allow_defer = v)}
                 {toggle("Keep the prompt on top", "behaviour.persist_prompt", "PersistPrompt.", |p| p.behaviour.persist_prompt, |p, v| p.behaviour.persist_prompt = v)}
                 {toggle("Check disk space", "behaviour.check_disk_space", "Stop when there is not enough room.", |p| p.behaviour.check_disk_space, |p, v| p.behaviour.check_disk_space = v)}
+                {toggle("Wait for a pending restart", "behaviour.block_on_pending_reboot", "Don't install while Windows waits for a restart; exit code 1618 has Intune and Configuration Manager try again later.", |p| p.behaviour.block_on_pending_reboot, |p, v| p.behaviour.block_on_pending_reboot = v)}
                 {toggle("Minimise other windows", "behaviour.minimize_windows", "", |p| p.behaviour.minimize_windows, |p, v| p.behaviour.minimize_windows = v)}
                 {toggle("Block the apps while installing", "behaviour.block_execution", "BlockExecution.", |p| p.behaviour.block_execution, |p, v| p.behaviour.block_execution = v)}
                 {toggle("Defer only while the apps run", "behaviour.defer_only_when_running", "No deferral when none of the apps to close is open.", |p| p.behaviour.defer_only_when_running, |p, v| p.behaviour.defer_only_when_running = v)}

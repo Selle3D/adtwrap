@@ -48,6 +48,10 @@ pub struct CompanyConfig {
     pub intune: Intune,
     pub sccm: Sccm,
     pub signing: Signing,
+    /// Publishing needs an approval of the build by someone other than the packager who
+    /// built it (four eyes).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub require_approval: Option<bool>,
 }
 
 /// The deployment tools a company has decided on, for everyone: on, off, or not said.
@@ -113,6 +117,11 @@ pub struct Sccm {
     pub content_share: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub dp_groups: Vec<String>,
+    /// The console folder under Software Library › Applications that a new application is
+    /// moved to, such as `Vendors\{vendor}`; `{vendor}` and `{name}` are the package's.
+    /// Empty leaves it in the Applications root.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub app_folder: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -123,6 +132,8 @@ pub enum SigningMethod {
     Thumbprint,
     Pfx,
     TrustedSigning,
+    /// Keyfactor SignServer: each file is sent to the company's server, which signs it.
+    SignServer,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -137,6 +148,13 @@ pub struct Signing {
     pub timestamp_server: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub trusted_signing_account: Option<String>,
+    /// The SignServer address files are posted to, such as
+    /// `https://signserver.example.com/signserver/process`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub signserver_url: Option<String>,
+    /// The SignServer worker that signs PowerShell files.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub signserver_worker: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -303,6 +321,18 @@ pub struct Found {
     pub problem: Option<String>,
 }
 
+/// A folder with a `.adtwrap` folder in it that cannot be looked into: a company this
+/// packager may not read, listed with the reason rather than left out.
+fn unreadable_company(dir: &Path) -> bool {
+    std::fs::read_dir(dir).is_ok_and(|entries| {
+        entries.flatten().any(|e| {
+            e.file_name().to_string_lossy().eq_ignore_ascii_case(DIR)
+                && e.file_type().is_ok_and(|t| t.is_dir())
+                && std::fs::read_dir(e.path()).is_err()
+        })
+    })
+}
+
 /// The company folders in `root`: its subfolders with `.adtwrap\company.toml`, by name, and
 /// `root` itself when it is one. This is how a packager new to a team gets the companies
 /// to work with, from the one folder they all live in.
@@ -320,7 +350,11 @@ pub fn discover(root: &Path) -> Result<Vec<Found>> {
             root: dir.to_path_buf(),
             templates: 0,
             writable: false,
-            problem: Some(e.to_string()),
+            problem: Some(if unreadable_company(dir) {
+                format!("its {DIR} folder cannot be opened with this account")
+            } else {
+                e.to_string()
+            }),
         },
     };
     if Company::is_company(root) {
@@ -330,7 +364,7 @@ pub fn discover(root: &Path) -> Result<Vec<Found>> {
         .map_err(io(root))?
         .flatten()
         .map(|e| e.path())
-        .filter(|p| Company::is_company(p))
+        .filter(|p| Company::is_company(p) || unreadable_company(p))
         .map(|p| found(&p))
         .collect();
     out.sort_by_key(|f| f.name.to_lowercase());

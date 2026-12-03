@@ -815,7 +815,7 @@ fn Detail() -> impl IntoView {
                     return view! {
                         <div class="locked">
                             <span class="badge">"Left open"</span>
-                            <p>{format!("Left open by {} on {} since {}; opening it takes it over.", l.user, l.machine, l.since)}</p>
+                            <p>{format!("Left open by {} on {} since {}; opening it takes it over.", l.user, l.machine, l.since_short())}</p>
                             <button class="btn small" type="button" on:click=move |_| c.open_package(ro.clone(), "readonly")>"Open read-only"</button>
                         </div>
                     }
@@ -824,7 +824,7 @@ fn Detail() -> impl IntoView {
                 view! {
                     <div class="locked">
                         <span class="badge warn">"Open elsewhere"</span>
-                        <p>{format!("{} has this version open on {} since {}.", l.user, l.machine, l.since)}</p>
+                        <p>{format!("{} has this version open on {} since {}.", l.user, l.machine, l.since_short())}</p>
                         <button class="btn small" type="button" on:click=move |_| c.open_package(ro.clone(), "readonly")>"Open read-only"</button>
                         <button class="btn small" type="button" on:click=move |_| crate::shell::take_over(c, take.clone(), holder.clone())>"Take over lock"</button>
                     </div>

@@ -127,6 +127,14 @@ pub fn validate_action(catalog: &Catalog, location: &str, action: &Action) -> Ve
 
     for (key, value) in &action.params {
         let at = format!("{location}.params.{key}");
+        // The name is written into the script as `-<name>`, unquoted.
+        if key.is_empty() || !key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            out.push(Diagnostic::error(
+                at,
+                format!("`{key}` is not a parameter name; use only letters, digits and `_`"),
+            ));
+            continue;
+        }
         let Some(param) = cmd.param(key) else {
             let hint = closest(key, cmd.parameters.iter().map(|p| p.name.as_str()))
                 .map(|s| format!(" (did you mean `{s}`?)"))
@@ -306,6 +314,17 @@ mod tests {
             "{}",
             d[0].message
         );
+    }
+
+    #[test]
+    fn a_parameter_name_that_is_not_one_is_an_error() {
+        for key in ["X; calc #", "A B", "", "X\n"] {
+            let a = Action::command(Phase::Main, "Start-ADTMsiProcess", "x")
+                .with("FilePath", "a.msi")
+                .with(key, "y");
+            let d = validate_action(cat(), "install[0]", &a);
+            assert!(d.iter().any(Diagnostic::is_error), "{key:?}");
+        }
     }
 
     #[test]

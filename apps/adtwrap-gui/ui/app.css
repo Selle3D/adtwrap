@@ -19,17 +19,22 @@ body { margin: 0; overflow: hidden; }
 .empty-state > div { max-width: 52ch; display: grid; gap: 12px; justify-items: center; }
 .welcome h2 { margin: 0; color: var(--fg); }
 .drop.over { outline: 2px solid var(--accent); }
-.code-host { width: 100%; border: 1px solid var(--line); border-radius: var(--r); overflow: hidden; margin-top: 4px; }
+.code-host { width: 100%; border: 1px solid var(--line); border-radius: var(--r); overflow: hidden; margin-top: 4px; resize: vertical; min-height: 160px; }
+.code-frame { position: relative; }
+.code-frame .code-expand { position: absolute; top: -30px; right: 0; }
+.code-frame.expanded { position: fixed; inset: 56px 16px 16px; z-index: 60; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); padding: 40px 10px 10px; box-shadow: 0 8px 32px rgba(0,0,0,.35); }
+.code-frame.expanded .code-expand { top: 8px; right: 10px; }
+.code-frame.expanded .code-host { height: 100% !important; resize: none; margin-top: 0; }
 /* Per user: one row per registry value or file, under a line. */
 .pu-row { border-top: 1px solid var(--line); padding: 10px 0 4px; }
 .pu-row:first-of-type { border-top: 0; padding-top: 0; }
 .pu-head { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; font-size: 13px; color: var(--muted); }
 .pu-row .toggle { align-self: end; }
 /* Settings: a tab per area. */
-.settings .tabs { display: flex; flex-wrap: wrap; gap: 2px; border-bottom: 1px solid var(--line); margin: 0 0 16px; }
-.settings .tabs button { border: 0; border-bottom: 2px solid transparent; margin-bottom: -1px; background: none; color: var(--muted); font: inherit; font-weight: 500; padding: 8px 12px; cursor: pointer; }
-.settings .tabs button:hover { color: var(--fg); }
-.settings .tabs button[aria-selected="true"] { color: var(--fg); border-bottom-color: var(--accent); }
+.settings .tabs, .tool-tabs { display: flex; flex-wrap: wrap; gap: 2px; border-bottom: 1px solid var(--line); margin: 0 0 16px; }
+.settings .tabs button, .tool-tabs button { border: 0; border-bottom: 2px solid transparent; margin-bottom: -1px; background: none; color: var(--muted); font: inherit; font-weight: 500; padding: 8px 12px; cursor: pointer; }
+.settings .tabs button:hover, .tool-tabs button:hover { color: var(--fg); }
+.settings .tabs button[aria-selected="true"], .tool-tabs button[aria-selected="true"] { color: var(--fg); border-bottom-color: var(--accent); }
 .settings .note { color: var(--muted); font-size: 12.5px; margin: 8px 0 0; }
 .settings table.list input[type=text], .settings .row-actions input[type=text], .settings .row-actions select,
 .cfg-edit table.list input[type=text], .cfg-edit .row-actions input[type=text], .cfg-edit .row-actions select { padding: 5px 8px; border: 1px solid var(--line); border-radius: var(--r); background: var(--surface-2); min-width: 0; }
@@ -161,9 +166,10 @@ fieldset.lock { display: contents; border: 0; margin: 0; padding: 0; min-width: 
 .inline-row { display: flex; gap: 8px; }
 /* The title bar stays one row down to the window's narrowest (960 px, at any scaling): the
    package chip gives way first, then the words that have a shorter form. */
+.titlebar { flex-wrap: nowrap; }
 .titlebar > * { flex: none; }
 .titlebar > .spacer { flex: 1; }
-.titlebar .chip { flex: 0 1 auto; min-width: 60px; overflow: hidden; }
+.titlebar .chip { flex: 0 1 auto; min-width: 44px; overflow: hidden; }
 .titlebar .chip b { overflow: hidden; text-overflow: ellipsis; }
 @media (max-width: 1200px) {
   .titlebar { gap: 6px; }

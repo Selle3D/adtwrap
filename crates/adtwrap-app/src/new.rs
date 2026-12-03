@@ -122,14 +122,14 @@ pub fn new_package(company: &Company, req: &NewRequest, env: &Env) -> Result<New
         );
     }
 
-    for (field, value) in [
-        ("vendor", &project.app.vendor),
-        ("name", &project.app.name),
-        ("version", &project.app.version),
+    for (field, flag, value) in [
+        ("vendor", "--vendor", &project.app.vendor),
+        ("name", "--name", &project.app.name),
+        ("version", "--app-version", &project.app.version),
     ] {
         if value.trim().is_empty() {
             return Err(Error::Other(format!(
-                "the {field} is required; the installer did not supply one"
+                "the {field} is required and the installer does not say it; give it ({flag} on the command line)"
             )));
         }
     }
@@ -178,6 +178,12 @@ pub fn import_installer(project_dir: &Path, installer: &Path) -> Result<Vec<Stri
     let dest = pd.root.join(adtwrap_core::FILES_DIR).join(&info.file_name);
     std::fs::copy(installer, &dest).map_err(io(&dest))?;
     changes.push(format!("copied {} into Files", info.file_name));
+    if let Some(note) = crate::attest::signer_change(
+        p.source.as_ref().and_then(|x| x.signer.as_deref()),
+        s.source.as_ref().and_then(|x| x.signer.as_deref()),
+    ) {
+        changes.push(note);
+    }
     p.source = s.source.clone();
     changes.push("recorded the installer in [source]".into());
 
@@ -187,9 +193,19 @@ pub fn import_installer(project_dir: &Path, installer: &Path) -> Result<Vec<Stri
             changes.push(format!("added {} steps from the installer", kind.key()));
         }
     }
-    if p.detection.is_empty() && !s.detection.is_empty() {
+    // With variants each has its own rules: a package-wide rule for one installer would
+    // have to match on every computer and fail where another variant applies.
+    if !p.variants.is_empty() {
+        changes.push(
+            "left the detection rules alone: the package has variants, each with its own; use Import installer as variant for another one".into(),
+        );
+    } else if p.detection.is_empty() && !s.detection.is_empty() {
         p.detection = s.detection;
         changes.push("added detection rules from the installer".into());
+    }
+    if p.upgrade.is_empty() && !s.upgrade.is_empty() {
+        p.upgrade = s.upgrade;
+        changes.push("added the rules that remove earlier versions".into());
     }
     if p.behaviour.processes_to_close.is_empty() && !s.behaviour.processes_to_close.is_empty() {
         p.behaviour.processes_to_close = s.behaviour.processes_to_close;
@@ -259,6 +275,10 @@ pub fn import_variant(project_dir: &Path, installer: &Path) -> Result<Vec<String
     let dest = pd.root.join(adtwrap_core::FILES_DIR).join(&info.file_name);
     std::fs::copy(installer, &dest).map_err(io(&dest))?;
     changes.push(format!("copied {} into Files", info.file_name));
+    changes.extend(crate::attest::signer_change(
+        p.source.as_ref().and_then(|x| x.signer.as_deref()),
+        s.source.as_ref().and_then(|x| x.signer.as_deref()),
+    ));
 
     // The installer already there becomes a variant, with what is its own.
     if p.variants.is_empty()
@@ -303,6 +323,53 @@ pub fn import_variant(project_dir: &Path, installer: &Path) -> Result<Vec<String
             first.detection.len()
         ));
         p.variants.push(first);
+    }
+
+    // A new version of a package with variants: the variant for this architecture whose
+    // installer is not here any more takes the new one, steps and rules.
+    let files = pd.root.join(adtwrap_core::FILES_DIR);
+    let arch = variant_arch(info.arch.as_deref());
+    let stale = p.variants.iter().position(|v| {
+        arch.is_some()
+            && v.arch == arch
+            && adtwrap_types::DeploymentKind::ALL.iter().any(|k| {
+                p.actions(*k).iter().any(|a| {
+                    a.variant
+                        .as_deref()
+                        .is_some_and(|n| n.trim().eq_ignore_ascii_case(v.name.trim()))
+                        && a.params
+                            .get("FilePath")
+                            .and_then(|f| f.as_str())
+                            .is_some_and(|f| !files.join(f).is_file())
+                })
+            })
+    });
+    if let Some(i) = stale {
+        let name = p.variants[i].name.trim().to_string();
+        for kind in adtwrap_types::DeploymentKind::ALL {
+            p.actions_mut(kind).retain(|a| {
+                !(a.phase == Phase::Main
+                    && a.variant
+                        .as_deref()
+                        .is_some_and(|n| n.trim().eq_ignore_ascii_case(&name)))
+            });
+            for mut a in s
+                .actions(kind)
+                .iter()
+                .filter(|a| a.phase == Phase::Main)
+                .cloned()
+            {
+                a.variant = Some(name.clone());
+                p.actions_mut(kind).push(a);
+            }
+        }
+        p.variants[i].detection = s.detection;
+        changes.push(format!(
+            "the variant `{name}` now installs {} with its steps and detection rules",
+            info.file_name
+        ));
+        pd.write_fresh()?;
+        return Ok(changes);
     }
 
     let base = info
@@ -375,7 +442,21 @@ pub fn new_version(
         std::fs::copy(i, &dest).map_err(io(&dest))?;
         let old = ProjectDir::open(project_dir)?.project.source;
         let mut pd = ProjectDir::open(&next.project())?;
-        let new = adtwrap_inspect::suggest(&info).project.source;
+        let proposal = adtwrap_inspect::suggest(&info).project;
+        // An installer for another architecture: the package is for that one now.
+        if info.arch.is_some() && proposal.app.arch != pd.project.app.arch {
+            changes.push(format!(
+                "the architecture is now {}, the new installer's (it was {})",
+                proposal.app.arch.as_str(),
+                pd.project.app.arch.as_str()
+            ));
+            pd.project.app.arch = proposal.app.arch;
+        }
+        let new = proposal.source;
+        let signer = crate::attest::signer_change(
+            old.as_ref().and_then(|x| x.signer.as_deref()),
+            new.as_ref().and_then(|x| x.signer.as_deref()),
+        );
         let moved = match (&old, &new) {
             (Some(o), Some(n)) => retarget(&mut pd.project, o, n),
             _ => 0,
@@ -383,6 +464,7 @@ pub fn new_version(
         pd.project.source = new;
         pd.write_fresh()?;
         changes.push(format!("copied {} into Files", info.file_name));
+        changes.extend(signer);
         if moved > 0 {
             changes.push(format!(
                 "{moved} reference(s) to the old installer or product code now point to the new one"
@@ -394,6 +476,30 @@ pub fn new_version(
             "detection and the steps still name the {} installer; import the new installer or update them, or the old version will count as installed",
             previous.version
         ));
+    }
+    // A package with variants has an installer per variant; only one is new here.
+    if let Ok(pd) = ProjectDir::open(&next.project()) {
+        let files = pd.files_dir();
+        for v in &pd.project.variants {
+            let missing: Vec<String> = adtwrap_types::DeploymentKind::ALL
+                .iter()
+                .flat_map(|k| pd.project.actions(*k).iter())
+                .filter(|a| {
+                    a.variant
+                        .as_deref()
+                        .is_some_and(|n| n.trim().eq_ignore_ascii_case(v.name.trim()))
+                })
+                .filter_map(|a| a.params.get("FilePath").and_then(|f| f.as_str()))
+                .filter(|f| !files.join(f).is_file())
+                .map(str::to_string)
+                .collect();
+            if let Some(f) = missing.first() {
+                changes.push(format!(
+                    "the variant {} still names {f}, which is not in this version; add its new installer with Import installer as variant, or point its steps at it",
+                    v.name.trim()
+                ));
+            }
+        }
     }
     update_index(company, &next);
     Ok((next.project(), changes))
@@ -676,5 +782,33 @@ mod variant_tests {
         );
         // The same file twice is refused.
         assert!(import_variant(&made.project_dir, &data.join("7z2409-x64.msi")).is_err());
+
+        // A new version brings no installers; the note says which variant lacks one, and
+        // the next installer for its architecture takes that variant over.
+        let (next, notes) = new_version(&company, &made.project_dir, "24.10", None).unwrap();
+        assert!(
+            notes
+                .iter()
+                .any(|n| n.contains("the variant x64 still names")),
+            "{notes:#?}"
+        );
+        let newer = tmp.path().join("7z2410-x64.msi");
+        std::fs::copy(data.join("7z2409-x64.msi"), &newer).unwrap();
+        let changes = import_variant(&next, &newer).unwrap();
+        assert!(
+            changes
+                .iter()
+                .any(|c| c.contains("the variant `x64` now installs 7z2410-x64.msi")),
+            "{changes:#?}"
+        );
+        let p = ProjectDir::open(&next).unwrap().project;
+        assert_eq!(p.variants.len(), 2);
+        assert!(p.install.iter().any(|a| a.variant.as_deref() == Some("x64")
+            && a.params.get("FilePath").and_then(|f| f.as_str()) == Some("7z2410-x64.msi")));
+        assert!(
+            !p.install.iter().any(
+                |a| a.params.get("FilePath").and_then(|f| f.as_str()) == Some("7z2409-x64.msi")
+            )
+        );
     }
 }

@@ -17,6 +17,19 @@ The package installs for the signed-in user, in that user's context: deploy it a
 {% else %}
 The package installs for the machine and runs as SYSTEM.
 {% endif %}
+{% if prerequisites %}
+
+## Prerequisites
+
+The package installs these itself, before earlier versions are removed and before its own steps, each only where its detection rules do not find it. It never removes them, as other applications may need them; a repair installs one that is missing again. They need no dependency in Intune or Configuration Manager.
+
+| Prerequisite | Installer | Where | Found by |
+|---|---|---|---|
+{% for x in prerequisites %}
+| {{ x.name }} | `Files\{{ x.file }}`{% if x.arguments %} `{{ x.arguments }}`{% endif %} | {{ x.place }} | {% if x.rules %}{{ x.rules | join("; ") }}{% else %}no detection rule{% endif %} |
+{% endfor %}
+
+{% endif %}
 {% if per_user %}
 ## Per-user settings
 
@@ -103,7 +116,7 @@ Add > Application File.
 2. Details and Images:
    - Name: {{ app.vendor }} {{ app.name }}
    - Version: {{ app.version }}
-   - Supported Processor Architecture: {{ app.arch }}
+   - Supported Processor Architecture: {{ os_architectures }}
 {% if app.description %}
    - Description: {{ app.description }}
 {% endif %}

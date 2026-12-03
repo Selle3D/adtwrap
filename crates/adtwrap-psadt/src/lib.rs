@@ -573,7 +573,110 @@ fn verify_toolkit(dir: &Path) -> Result<Option<String>> {
             }
         }
     }
+    template_matches_module(dir)?;
     Ok(signer)
+}
+
+/// What outside the module folder PowerShell runs or reads as code or data.
+const TEMPLATE_CODE_KINDS: &[&str] = &[
+    "ps1", "psm1", "psd1", "ps1xml", "cdxml", "dll", "exe", "cmd", "bat", "vbs", "js", "wsf",
+];
+
+/// The template's own files (the launcher script, Config, Strings, the Extensions module) are
+/// unsigned by design, so a download is only as good as the digest GitHub's API reports, and
+/// whoever can change the traffic (a TLS-inspecting proxy, for one) can change both. The
+/// module carries signed copies of each, already checked: every script or data file outside
+/// the module folder must have the same text as one of them, or carry PSADT's own signature.
+/// The launcher may differ from its module copy only where `New-ADTTemplate` changes it:
+/// the module path and `AppScriptDate`.
+fn template_matches_module(dir: &Path) -> Result<()> {
+    let module = dir.join(MODULE);
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for entry in std::fs::read_dir(&d).map_err(io(d.display()))? {
+            let path = entry.map_err(io(d.display()))?.path();
+            if path == module {
+                continue;
+            }
+            if path.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            let kind = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(str::to_ascii_lowercase)
+                .unwrap_or_default();
+            if !TEMPLATE_CODE_KINDS.contains(&kind.as_str()) {
+                continue;
+            }
+            let rel = path.strip_prefix(dir).expect("inside the toolkit");
+            let counterparts = [
+                module.join(rel),
+                module.join("Frontend").join("v4").join(rel),
+            ];
+            if matches!(kind.as_str(), "dll" | "exe") {
+                let bytes = std::fs::read(&path).map_err(io(path.display()))?;
+                let same = counterparts
+                    .iter()
+                    .any(|c| std::fs::read(c).is_ok_and(|b| b == bytes));
+                let psadt_signed = || {
+                    signed(&path)
+                        .ok()
+                        .flatten()
+                        .is_some_and(|s| PSADT_SIGNERS.contains(&s.as_str()))
+                };
+                if same || psadt_signed() {
+                    continue;
+                }
+            } else {
+                let launcher = rel == Path::new("Invoke-AppDeployToolkit.ps1");
+                let text = template_text(&path, false)?;
+                let same = counterparts
+                    .iter()
+                    .filter(|c| c.is_file())
+                    .any(|c| template_text(c, launcher).is_ok_and(|t| t == text));
+                if same {
+                    continue;
+                }
+            }
+            return Err(Error::Verify(format!(
+                "{} is not the toolkit's own: it matches no signed file in {MODULE}",
+                rel.display()
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// A script's text for [`template_matches_module`]: without its signature block, BOM and
+/// trailing space, with `\n` line ends and no `AppScriptDate` value. `launcher` also turns
+/// the module copy's path to the module (`..\..\..\PSAppDeployToolkit`) into the template's.
+fn template_text(path: &Path, launcher: bool) -> Result<String> {
+    let bytes = std::fs::read(path).map_err(io(path.display()))?;
+    let text = String::from_utf8_lossy(&bytes);
+    let text = text.trim_start_matches('\u{feff}');
+    let text = match text.find("# SIG # Begin signature block") {
+        Some(i) => &text[..i],
+        None => text,
+    };
+    let mut out = String::with_capacity(text.len());
+    for line in text.replace("\r\n", "\n").trim_end().split('\n') {
+        if line.trim_start().starts_with("AppScriptDate =") {
+            out.push_str("AppScriptDate =\n");
+            continue;
+        }
+        if launcher {
+            out.push_str(&line.replace(
+                r"$PSScriptRoot\..\..\..\PSAppDeployToolkit",
+                r"$PSScriptRoot\PSAppDeployToolkit",
+            ));
+        } else {
+            out.push_str(line);
+        }
+        out.push('\n');
+    }
+    Ok(out)
 }
 
 /// A file's valid Authenticode signature: who signed it.
@@ -768,6 +871,83 @@ mod tests {
             r#"{"version":"9.9.9","source":"local module","signer":null,"sha256":null,"acquired":"2026-10-01"}"#,
         )
         .unwrap()
+    }
+
+    /// A template as `New-ADTTemplate` and the release zip lay it out: the module with its
+    /// signed copies, and the unsigned files next to it.
+    fn template_tree() -> tempfile::TempDir {
+        let t = tempfile::tempdir().unwrap();
+        let w = |rel: &str, text: &str| {
+            let p = t.path().join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, text).unwrap();
+        };
+        let sig =
+            "\r\n# SIG # Begin signature block\r\n# MIIabc\r\n# SIG # End signature block\r\n";
+        let ext = "function Get-X { 'x' }\r\n";
+        w(
+            "PSAppDeployToolkit/Frontend/v4/Invoke-AppDeployToolkit.ps1",
+            &format!(
+                "AppScriptDate = '2000-12-31'\r\nImport-Module \"$PSScriptRoot\\..\\..\\..\\PSAppDeployToolkit\\PSAppDeployToolkit.psd1\"\r\n{sig}"
+            ),
+        );
+        w(
+            "Invoke-AppDeployToolkit.ps1",
+            "\u{feff}AppScriptDate = '2026-01-14'\nImport-Module \"$PSScriptRoot\\PSAppDeployToolkit\\PSAppDeployToolkit.psd1\"\n",
+        );
+        w(
+            "PSAppDeployToolkit/Frontend/v4/PSAppDeployToolkit.Extensions/PSAppDeployToolkit.Extensions.psm1",
+            &format!("{ext}{sig}"),
+        );
+        w(
+            "PSAppDeployToolkit.Extensions/PSAppDeployToolkit.Extensions.psm1",
+            ext,
+        );
+        w(
+            "PSAppDeployToolkit/Config/config.psd1",
+            &format!("@{{ A = 1 }}{sig}"),
+        );
+        w("Config/config.psd1", "@{ A = 1 }\r\n");
+        w(
+            "PSAppDeployToolkit/Strings/sv/strings.psd1",
+            &format!("@{{ S = 'hej' }}{sig}"),
+        );
+        w("Strings/sv/strings.psd1", "@{ S = 'hej' }");
+        w("Files/Add Setup Files Here.txt", "");
+        t
+    }
+
+    #[test]
+    fn the_templates_own_files_match_their_signed_module_copies() {
+        let t = template_tree();
+        template_matches_module(t.path()).unwrap();
+    }
+
+    /// A download is only as good as the digest GitHub's API reports; whoever can change the
+    /// traffic can change both. A changed or added script outside the module is refused.
+    #[test]
+    fn a_changed_or_added_template_script_is_refused() {
+        let cases: [(&str, &str); 5] = [
+            (
+                "PSAppDeployToolkit.Extensions/PSAppDeployToolkit.Extensions.psm1",
+                "function Get-X { 'x' }\r\nNew-Item C:\\pwned\r\n",
+            ),
+            ("Config/config.psd1", "@{ A = 2 }"),
+            ("Strings/sv/strings.psd1", "@{ S = 'hej'; T = 'x' }"),
+            (
+                "Invoke-AppDeployToolkit.ps1",
+                "AppScriptDate = '2026-01-14'\nImport-Module \"$PSScriptRoot\\PSAppDeployToolkit\\PSAppDeployToolkit.psd1\"\nNew-Item C:\\pwned\n",
+            ),
+            ("SupportFiles/Run-Me.ps1", "New-Item C:\\pwned"),
+        ];
+        for (rel, text) in cases {
+            let t = template_tree();
+            let p = t.path().join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(&p, text).unwrap();
+            let err = template_matches_module(t.path()).unwrap_err().to_string();
+            assert!(err.contains("is not the toolkit's own"), "{rel}: {err}");
+        }
     }
 
     #[test]

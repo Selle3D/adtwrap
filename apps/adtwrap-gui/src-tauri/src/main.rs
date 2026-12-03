@@ -44,6 +44,7 @@ fn stays_in_app(url: &tauri::Url) -> bool {
 }
 
 fn main() {
+    adtwrap_process::system32_only();
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(
@@ -93,6 +94,7 @@ fn main() {
             commands::save_project,
             commands::preview,
             commands::build,
+            commands::sign_in_needed,
             commands::pick_file,
             commands::pick_folder,
             commands::inspect,
@@ -114,9 +116,13 @@ fn main() {
             commands::run_test,
             commands::rejudge_tests,
             commands::apply_test_findings,
+            commands::approval_state,
+            commands::approve,
             commands::cleanup_suggestions,
             commands::upgrade_preview,
             commands::import_variant,
+            commands::add_prerequisite,
+            commands::stop_sandboxes,
             commands::ignore_for_company,
             commands::session_status,
             commands::session_start,
@@ -127,6 +133,15 @@ fn main() {
             commands::pfx_password,
             commands::publish_info,
             commands::publish_sccm,
+            commands::sccm_folders,
+            commands::sccm_applications,
+            commands::sccm_dp_groups,
+            commands::sccm_collections,
+            commands::sccm_ad_groups,
+            commands::sccm_status,
+            commands::winget_search,
+            commands::winget_versions,
+            commands::winget_download,
             commands::intune_status,
             commands::intune_sign_in,
             commands::intune_sign_out,
@@ -150,6 +165,8 @@ fn main() {
         .on_window_event(|window, event| match event {
             tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) => {
                 let paths: Vec<String> = paths.iter().map(|p| p.display().to_string()).collect();
+                // The packager chose these: the commands that read a file may read them.
+                window.state::<commands::State>().hand(paths.clone());
                 let _ = window.emit("file-dropped", paths);
             }
             // The front end saves pending edits and NOTES.md, then calls `quit`. Should it

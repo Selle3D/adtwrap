@@ -105,6 +105,14 @@ fn unescape(s: &str) -> String {
         .replace("&amp;", "&")
 }
 
+/// A package name as Windows allows it: 3 to 50 of `A-Z a-z 0-9 . -`. Anything else is
+/// refused, because the name ends up in generated scripts.
+fn valid_name(n: &str) -> bool {
+    (3..=50).contains(&n.len())
+        && n.chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
+}
+
 /// A display name that is a resource reference names nothing readable.
 fn readable(s: Option<String>) -> Option<String> {
     s.filter(|v| !v.starts_with("ms-resource:"))
@@ -114,7 +122,7 @@ fn readable(s: Option<String>) -> Option<String> {
 pub fn parse_manifest(xml: &str) -> Option<Manifest> {
     let id = attributes(xml, "Identity")?;
     Some(Manifest {
-        name: get(&id, "Name")?,
+        name: get(&id, "Name").filter(|n| valid_name(n))?,
         publisher: get(&id, "Publisher").unwrap_or_default(),
         version: get(&id, "Version").unwrap_or_default(),
         architectures: vec![
@@ -152,10 +160,20 @@ pub fn family_name(name: &str, publisher: &str) -> String {
 }
 
 fn read_entry<R: Read + Seek>(zip: &mut zip::ZipArchive<R>, name: &str) -> Option<Vec<u8>> {
-    let mut f = zip.by_name(name).ok()?;
-    let mut out = Vec::new();
-    f.read_to_end(&mut out).ok()?;
-    Some(out)
+    let f = zip.by_name(name).ok()?;
+    let lower = name.to_ascii_lowercase();
+    let max = if lower.ends_with(".xml") {
+        crate::MAX_TEXT
+    } else if lower.ends_with(".appx") || lower.ends_with(".msix") {
+        crate::MAX_BLOB
+    } else {
+        crate::MAX_ICON
+    };
+    // The size in the header is the packer's claim; the read is capped either way.
+    if f.size() > max {
+        return None;
+    }
+    crate::read_limited(f, max).ok()
 }
 
 fn text(bytes: Vec<u8>) -> String {
@@ -271,7 +289,9 @@ fn bundle<R: Read + Seek>(
         .filter(|p| get(p, "Type").is_none_or(|t| t.eq_ignore_ascii_case("application")))
         .collect();
     let mut m = Manifest {
-        name: get(&id, "Name").ok_or("the bundle has no name")?,
+        name: get(&id, "Name")
+            .filter(|n| valid_name(n))
+            .ok_or("the bundle has no valid name")?,
         publisher: get(&id, "Publisher").unwrap_or_default(),
         version: get(&id, "Version").unwrap_or_default(),
         architectures: apps
@@ -290,6 +310,11 @@ fn bundle<R: Read + Seek>(
         && let Some(x) = read_entry(&mut inner, "AppxManifest.xml")
         && let Some(p) = parse_manifest(&text(x))
     {
+        // The bundle's own version can differ (Windows Terminal's 3001.x holds 1.x
+        // packages); what is provisioned and listed is the package's.
+        if !p.version.is_empty() {
+            m.version = p.version;
+        }
         m.display_name = p.display_name;
         m.publisher_display_name = p.publisher_display_name;
         m.executables = p.executables;
@@ -391,5 +416,25 @@ mod tests {
         assert_eq!(info.product_name.as_deref(), Some("Contoso Notes & More"));
         assert_eq!(info.arch.as_deref(), Some("x64"));
         assert_eq!(info.msix.unwrap().architectures, ["x86", "x64"]);
+    }
+
+    #[test]
+    fn a_stream_past_its_limit_is_refused() {
+        assert_eq!(crate::read_limited(&[7u8; 10][..], 10).unwrap().len(), 10);
+        assert!(crate::read_limited(&[7u8; 11][..], 10).is_err());
+    }
+
+    #[test]
+    fn a_name_windows_would_refuse_is_refused() {
+        for name in [
+            "A\nWrite-Output PWNED",
+            "x\u{2019};calc;\u{2019}",
+            "ab",
+            "a b c",
+        ] {
+            let xml = MANIFEST.replace("Contoso.Notes", name);
+            assert!(parse_manifest(&xml).is_none(), "{name:?}");
+        }
+        assert!(parse_manifest(MANIFEST).is_some());
     }
 }

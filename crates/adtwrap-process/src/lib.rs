@@ -2,7 +2,16 @@
 //! (never whatever `powershell.exe` the PATH finds first), and without a console window,
 //! which the window app would otherwise flash for every helper it starts.
 
+#[cfg(windows)]
+#[allow(unsafe_code)]
+mod dll_search;
 mod job;
+
+#[cfg(windows)]
+pub use dll_search::system32_only;
+/// Nothing to do outside Windows.
+#[cfg(not(windows))]
+pub fn system32_only() {}
 
 use std::path::PathBuf;
 use std::process::Command;

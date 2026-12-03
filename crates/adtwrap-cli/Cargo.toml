@@ -13,6 +13,7 @@ path = "src/main.rs"
 
 [dependencies]
 adtwrap-app.workspace = true
+adtwrap-process.workspace = true
 adtwrap-intune.workspace = true
 adtwrap-catalog.workspace = true
 adtwrap-core.workspace = true

@@ -235,6 +235,22 @@ struct Tail {
     since: SystemTime,
     read: BTreeMap<PathBuf, u64>,
     partial: BTreeMap<PathBuf, String>,
+    /// Lines passed on so far; past [`MAX_LOG_LINES`] the rest is read but not shown.
+    shown: usize,
+}
+
+/// Most log lines one run shows. The package under test writes the logs and may write
+/// gigabytes; the window keeps every line it is shown.
+const MAX_LOG_LINES: usize = 50_000;
+/// Most characters of one log line shown, and most kept of a line that has no end yet.
+const MAX_LOG_LINE: usize = 4096;
+
+/// `line` cut to [`MAX_LOG_LINE`] characters.
+fn shorten(line: &str) -> std::borrow::Cow<'_, str> {
+    match line.char_indices().nth(MAX_LOG_LINE) {
+        Some((at, _)) => format!("{} …", &line[..at]).into(),
+        None => line.into(),
+    }
 }
 
 impl Tail {
@@ -245,6 +261,7 @@ impl Tail {
             since: since - Duration::from_secs(2),
             read: BTreeMap::new(),
             partial: BTreeMap::new(),
+            shown: 0,
         }
     }
 
@@ -275,7 +292,11 @@ impl Tail {
                 continue;
             }
             let mut buf = Vec::new();
-            if file.read_to_end(&mut buf).is_err() {
+            if (&mut file)
+                .take(MAX_TAIL_READ)
+                .read_to_end(&mut buf)
+                .is_err()
+            {
                 continue;
             }
             self.read.insert(f.clone(), from + buf.len() as u64);
@@ -283,12 +304,28 @@ impl Tail {
             let mut pending = self.partial.remove(&f).unwrap_or_default();
             pending.push_str(&text);
             let mut lines: Vec<&str> = pending.split('\n').collect();
-            let rest = lines.pop().unwrap_or_default().to_string();
-            for line in lines {
+            let mut rest = lines.pop().unwrap_or_default().to_string();
+            // A line with no end in sight is shown as far as it goes, so it cannot grow
+            // without bound waiting for its line break.
+            if rest.chars().count() > MAX_LOG_LINE {
+                lines.push(&rest);
+            }
+            for line in &lines {
                 let line = line.trim_end_matches('\r');
-                if !line.is_empty() {
-                    log(&clean(line));
+                if line.is_empty() {
+                    continue;
                 }
+                self.shown += 1;
+                if self.shown <= MAX_LOG_LINES {
+                    log(&shorten(&clean(line)));
+                } else if self.shown == MAX_LOG_LINES + 1 {
+                    log(&format!(
+                        "adtwrap: the logs are longer than {MAX_LOG_LINES} lines; the rest is not shown here, it is in the log files"
+                    ));
+                }
+            }
+            if rest.chars().count() > MAX_LOG_LINE {
+                rest.clear();
             }
             self.partial.insert(f, rest);
         }
@@ -370,6 +407,23 @@ fn running_sandboxes() -> Vec<String> {
     out
 }
 
+/// Closes every Windows Sandbox `wsb` lists, whoever started it; what is in them is lost.
+/// Returns how many were closed, and whether a sandbox window is still open that `wsb`
+/// does not list (one started from its own window), which only its window can close.
+pub fn stop_running_sandboxes() -> Result<(usize, bool)> {
+    let ids: Vec<String> = running_sandboxes()
+        .into_iter()
+        .filter(|i| i != "window")
+        .collect();
+    if let Some(cli) = wsb_cli() {
+        for id in &ids {
+            wsb(&cli, &["stop", "--id", id])?;
+        }
+    }
+    let left = !running_sandboxes().is_empty();
+    Ok((ids.len(), left))
+}
+
 /// The error for a sandbox that is already running, with how to close it.
 fn already_open(ids: &[String]) -> Error {
     let how = match ids.iter().find(|i| *i != "window") {
@@ -431,6 +485,8 @@ pub struct SandboxOptions {
 }
 
 pub const RUN_PS1: &str = include_str!("run.ps1");
+/// In the run folder: installs the package's prerequisites before the first capture.
+pub const PREREQUISITES_PS1: &str = "prerequisites.ps1";
 pub const SNAPSHOT_PS1: &str = include_str!("snapshot.ps1");
 
 const RUN_COMMAND: &str =
@@ -1104,7 +1160,7 @@ impl SandboxSession {
 pub fn step_difference(out: &Path, number: u32, since_start: bool) -> Option<(PathBuf, String)> {
     let which = if since_start { "start" } else { "step" };
     let path = out.join("snap").join(format!("{number}-{which}.tsv"));
-    let text = std::fs::read_to_string(&path).ok()?;
+    let text = read_capped(&path, MAX_SNAP).ok()?;
     Some((path, text.trim_start_matches('\u{feff}').to_string()))
 }
 
@@ -1119,9 +1175,30 @@ pub fn open_screenshot(out: &Path, r: &StepResult) -> Option<std::fs::File> {
     no_follow::open(out, &name)
 }
 
+/// Most `results.json` may hold; the sandbox writes it, so it is not trusted to be small.
+const MAX_RESULTS: u64 = 16 << 20;
+/// Most a step's `snap\*.tsv` may hold.
+const MAX_SNAP: u64 = 64 << 20;
+/// Most the log follower reads from one file per pass; the rest waits for the next.
+const MAX_TAIL_READ: u64 = 4 << 20;
+
+/// A file the sandbox wrote, read as text, or an error when it is larger than `max`.
+fn read_capped(path: &Path, max: u64) -> std::io::Result<String> {
+    let file = std::fs::File::open(path)?;
+    let mut buf = Vec::new();
+    file.take(max + 1).read_to_end(&mut buf)?;
+    if buf.len() as u64 > max {
+        return Err(std::io::Error::other(format!(
+            "larger than {} MB, more than a test writes",
+            max >> 20
+        )));
+    }
+    String::from_utf8(buf).map_err(std::io::Error::other)
+}
+
 pub fn read_results(out: &Path) -> Result<Vec<StepResult>> {
     let path = out.join("results.json");
-    let text = std::fs::read_to_string(&path).map_err(io(&path))?;
+    let text = read_capped(&path, MAX_RESULTS).map_err(io(&path))?;
     // Windows PowerShell writes a BOM.
     let text = text.trim_start_matches('\u{feff}');
     serde_json::from_str(text).map_err(|e| Error::Other(format!("{}: {e}", path.display())))
@@ -1144,6 +1221,37 @@ fn copy_tree(from: &Path, to: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_log_follower_shows_a_bounded_amount() {
+        let tmp = tempfile::tempdir().unwrap();
+        let since = SystemTime::now();
+        let mut text = "line\r\n".repeat(MAX_LOG_LINES + 10);
+        text.push_str(&"y".repeat(MAX_LOG_LINE * 3));
+        std::fs::write(tmp.path().join("big.log"), &text).unwrap();
+        let mut tail = Tail::new(tmp.path(), since);
+        let mut shown = Vec::new();
+        for _ in 0..4 {
+            tail.poll(&mut |l: &str| shown.push(l.to_string()));
+        }
+        assert_eq!(shown.len(), MAX_LOG_LINES + 1);
+        assert!(shown.last().unwrap().contains("not shown here"));
+        assert!(
+            tail.partial
+                .values()
+                .all(|p| p.chars().count() <= MAX_LOG_LINE)
+        );
+        assert!(shorten(&"z".repeat(MAX_LOG_LINE + 5)).chars().count() <= MAX_LOG_LINE + 2);
+    }
+
+    #[test]
+    fn a_sandbox_file_past_its_cap_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let f = tmp.path().join("results.json");
+        std::fs::write(&f, "x".repeat(11)).unwrap();
+        assert!(read_capped(&f, 10).is_err());
+        assert_eq!(read_capped(&f, 11).unwrap().len(), 11);
+    }
 
     #[test]
     fn cmtrace_lines_are_reduced_to_the_message() {

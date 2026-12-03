@@ -7,6 +7,7 @@ mod detection;
 mod docs;
 mod general;
 mod per_user;
+mod prereqs;
 mod publish;
 mod source;
 mod test;

@@ -166,15 +166,17 @@ class Tour:
         def add_company():
             w.click("Settings")
             w.click("Company", ".settings .tabs button")
-            w.click("+ Add company…")
+            w.click("Create a new company…")
             self.dialog("r07_dialog_add_company")
             self.close_dialog()
-            w.click("Packages")
-            w.settle(1)
 
         self.safe("New package dialog", new_package)
         self.safe("New version dialog", new_version)
         self.safe("Add company dialog", add_company)
+        # Back to Packages whatever happened above.
+        w.click("Packages")
+        w.wait_for("document.querySelector('aside.tree input')", 10)
+        w.settle(1)
 
     def open_package(self) -> None:
         w = self.w
@@ -208,6 +210,10 @@ class Tour:
 
     def step_actions(self) -> None:
         w = self.w
+        # The example prerequisite, picked: its editor below the lanes.
+        self.safe("prerequisite", lambda: (
+            w.click("Microsoft Visual C++", f"{PANEL} .lane.prerequisites .card", exact=False),
+            self.full("r12b_prerequisites", PANEL)))
         w.click("Start-ADTMsiProcess", f"{PANEL} .card", exact=False)
         self.full("r13_action_editor", PANEL)
         # An inline PowerShell step in Pre opens the script editor.
@@ -249,7 +255,7 @@ class Tour:
 
     def step_build(self) -> None:
         w = self.w
-        w.click("Build release", f"{PANEL} button", exact=False)
+        w.click("Build", f"{PANEL} button", exact=True)
         w.wait_for("![...document.querySelectorAll('button')].some(b => b.innerText.includes('Building'))", 240)
         w.settle(2)
         self.full("r19_build_done", PANEL)

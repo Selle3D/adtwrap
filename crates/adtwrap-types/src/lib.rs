@@ -5,6 +5,7 @@
 
 pub mod catalog;
 pub mod diag;
+pub mod exit_codes;
 pub mod footprint;
 pub mod preview;
 pub mod project;

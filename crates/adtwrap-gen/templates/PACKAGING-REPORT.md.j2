@@ -47,6 +47,17 @@ File types the MSI registers:
 {% else %}
 No installer was read for this package.
 {% endif %}
+{% if prerequisites %}
+
+## Prerequisites
+
+Installed before the steps where their detection rules do not find them, and never removed.
+
+{% for x in prerequisites -%}
+- **{{ x.name }}**: `Files\{{ x.file }}`{% if x.arguments %} with `{{ x.arguments }}`{% endif %}, {{ x.place }}; {% if x.rules %}found by {{ x.rules | join("; ") }}{% else %}no detection rule{% endif %}
+
+{% endfor %}
+{% endif %}
 
 ## Steps
 {% for kind in steps %}
@@ -74,6 +85,61 @@ Installer variants: {{ variants | join("; ") }}. A step that belongs to one runs
 - No detection rules are defined.
 {% endfor %}
 
+{% if changes %}
+## Changes since {{ changes.from }}
+
+{% if changes.lines %}
+The lines of `adtwrap.toml` that differ from version {{ changes.from }}'s:
+
+```diff
+{% for l in changes.lines %}
+{{ l }}
+{% endfor %}
+```
+{% else %}
+`adtwrap.toml` is the same as version {{ changes.from }}'s.
+{% endif %}
+
+{% endif %}
+{% if approval %}
+## Review and approval
+
+{{ approval }}
+
+{% endif %}
+## Security review
+
+{% if installers %}
+The installers in `Files`, as they went into this build:
+
+| File | SHA256 | Signature | Signer |
+|---|---|---|---|
+{% for f in installers %}
+| `{{ f.file }}` | `{{ f.sha256 }}` | {{ f.signature }} | {{ f.signer or "" }} |
+{% endfor %}
+{% if installers | selectattr("signature", "equalto", "not signed") | list %}
+
+An installer that is not signed carries nothing that vouches for who made it or that it is
+unchanged: compare its SHA-256 with the one the vendor publishes.
+{% endif %}
+{% else %}
+No installers in `Files` were read for this report; a build lists them.
+{% endif %}
+
+{% if security %}
+Services, scheduled tasks and firewall rules the install added or changed, from the test
+in Windows Sandbox on {{ security.when }} ({{ security.mode }}):
+
+{% for l in security.lines -%}
+- {{ l }}
+{% else -%}
+- None.
+{% endfor %}
+{% else %}
+The install has not been tested in Windows Sandbox, so the services, scheduled tasks and
+firewall rules it adds are not known yet.
+{% endif %}
+
 ## Findings at build
 
 {% for w in warnings -%}
@@ -81,6 +147,7 @@ Installer variants: {{ variants | join("; ") }}. A step that belongs to one runs
 {% else -%}
 - None.
 {% endfor %}
+
 ## Test runs
 
 {% if tests -%}
@@ -89,6 +156,19 @@ Installer variants: {{ variants | join("; ") }}. A step that belongs to one runs
 {% for t in tests -%}
 | {{ t.when }} | {{ t.place }} | {{ t.kind }} | {{ t.mode }} | {{ t.exit_code }} | {{ t.detection }} | {% if t.footprint %}{% if t.footprint.verdict == "clean" %}clean ✓{% elif t.footprint.verdict == "left_behind" %}left behind ✗{% else %}{{ t.footprint.total }} changes{% endif %}{% endif %} | {% if t.check %}{% if t.check.passed %}✓{% else %}✗{% endif %} {{ t.check.name }}: {{ t.check.detail }}{% endif %} |
 {% endfor %}
+{% if exit_notes %}
+
+What the exit codes mean:
+
+{% for n in exit_notes -%}
+- {{ n }}
+{% endfor %}
+{% endif %}
+{% if any_logs %}
+
+The logs of each run in Windows Sandbox (the toolkit's, Windows Installer's and the
+transcript) are zipped in `Documentation\test-logs`, one file per run.
+{% endif %}
 {% for t in tests if t.screenshot %}
 {% if loop.first %}
 

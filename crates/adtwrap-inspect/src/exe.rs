@@ -38,8 +38,22 @@ pub fn read(path: &Path, size: u64, info: &mut InstallerInfo) -> std::io::Result
             .get("ProductName")
             .or_else(|| v.get("FileDescription"))
             .cloned();
+        // Without a ProductVersion, a version in the product's name ("Meshmixer 3.5") says
+        // more than the setup stub's own FileVersion.
+        let in_name = v
+            .get("ProductName")
+            .and_then(|n| n.split_whitespace().last())
+            .map(|w| w.trim_start_matches(['v', 'V']))
+            .filter(|w| {
+                w.contains('.')
+                    && w.split('.')
+                        .all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
+            })
+            .map(str::to_string);
         info.product_version = v
             .get("ProductVersion")
+            .filter(|s| !s.trim().is_empty())
+            .or(in_name.as_ref())
             .or_else(|| v.get("FileVersion"))
             .map(|s| clean_version(s));
         info.manufacturer = v.get("CompanyName").cloned();
@@ -191,12 +205,21 @@ pub fn icon_png(bytes: &[u8]) -> Option<Vec<u8>> {
 /// The string table of a `VS_VERSIONINFO` resource: `CompanyName`, `ProductName`, ...
 fn parse_version_info(data: &[u8]) -> HashMap<String, String> {
     let mut out = HashMap::new();
-    walk_block(data, 0, data.len(), &mut out);
+    walk_block(data, 0, data.len(), false, &mut out);
     out
 }
 
 /// Each block is `wLength, wValueLength, wType, szKey, padding, value, padding, children`.
-fn walk_block(data: &[u8], start: usize, end: usize, out: &mut HashMap<String, String>) {
+/// Inside a string table (`strings`) every value is text: `wType` 1 counts its length in
+/// characters, 0 in bytes, as WiX writes it (Burn bundles such as the Visual C++
+/// redistributable).
+fn walk_block(
+    data: &[u8],
+    start: usize,
+    end: usize,
+    strings: bool,
+    out: &mut HashMap<String, String>,
+) {
     let mut pos = start;
     while pos + 6 <= end {
         let len = u16::from_le_bytes([data[pos], data[pos + 1]]) as usize;
@@ -208,21 +231,25 @@ fn walk_block(data: &[u8], start: usize, end: usize, out: &mut HashMap<String, S
         let (key, after_key) = read_utf16z(data, pos + 6, pos + len);
         let value_start = align4(after_key);
         let block_end = pos + len;
-        if is_text && value_len > 0 {
-            let (value, _) = read_utf16z(
-                data,
-                value_start,
-                block_end.min(value_start + value_len * 2),
-            );
-            if !value.trim().is_empty() {
-                out.insert(key, value.trim().to_string());
+        let value_bytes = if is_text { value_len * 2 } else { value_len };
+        if strings {
+            if value_len > 0 {
+                let (value, _) =
+                    read_utf16z(data, value_start, block_end.min(value_start + value_bytes));
+                if !value.trim().is_empty() {
+                    out.insert(key, value.trim().to_string());
+                }
             }
         } else {
             // VS_VERSION_INFO carries a binary VS_FIXEDFILEINFO; the children follow it.
-            let value_bytes = if is_text { value_len * 2 } else { value_len };
             let children = align4(value_start + value_bytes);
-            if matches!(key.as_str(), "VS_VERSION_INFO" | "StringFileInfo") || key.len() == 8 {
-                walk_block(data, children, block_end, out);
+            match key.as_str() {
+                "VS_VERSION_INFO" | "StringFileInfo" => {
+                    walk_block(data, children, block_end, false, out)
+                }
+                // A string table, named by its language and code page: `040904b0`.
+                k if k.len() == 8 => walk_block(data, children, block_end, true, out),
+                _ => {}
             }
         }
         pos = align4(block_end);
@@ -304,5 +331,35 @@ mod tests {
         let v = parse_version_info(&root);
         assert_eq!(v["CompanyName"], "VideoLAN");
         assert_eq!(clean_version(&v["ProductVersion"]), "3.0.21.0");
+    }
+
+    /// WiX writes the strings as binary values, their length in bytes.
+    #[test]
+    fn version_info_strings_counted_in_bytes() {
+        let binary = |key: &str, value: &str| {
+            let mut b = block(key, Some(value), &[]);
+            let chars = u16::from_le_bytes([b[2], b[3]]);
+            b[2..4].copy_from_slice(&(chars * 2).to_le_bytes());
+            b[4..6].copy_from_slice(&0u16.to_le_bytes());
+            b
+        };
+        let strings = block(
+            "040904E4",
+            None,
+            &[
+                binary("CompanyName", "Microsoft Corporation"),
+                block("InternalName", Some("setup"), &[]),
+                binary("ProductVersion", "14.44.35211.0"),
+            ],
+        );
+        let root = block(
+            "VS_VERSION_INFO",
+            None,
+            &[block("StringFileInfo", None, &[strings])],
+        );
+        let v = parse_version_info(&root);
+        assert_eq!(v["CompanyName"], "Microsoft Corporation");
+        assert_eq!(v["InternalName"], "setup");
+        assert_eq!(v["ProductVersion"], "14.44.35211.0");
     }
 }

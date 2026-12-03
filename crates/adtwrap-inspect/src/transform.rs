@@ -1,7 +1,6 @@
 //! MSI transforms (MST): what a transform changes the product to, read from its summary
 //! information without applying it.
 
-use std::io::Read;
 use std::path::Path;
 
 /// The product a transform applies to and the product it makes of it.
@@ -28,9 +27,9 @@ impl TransformInfo {
 pub fn read_transform(path: &Path) -> Result<TransformInfo, String> {
     let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
     let mut comp = cfb::CompoundFile::open(file).map_err(|e| e.to_string())?;
-    let mut bytes = Vec::new();
-    comp.open_stream("\u{5}SummaryInformation")
-        .and_then(|mut s| s.read_to_end(&mut bytes))
+    let bytes = comp
+        .open_stream("\u{5}SummaryInformation")
+        .and_then(|s| crate::read_limited(s, crate::MAX_TEXT))
         .map_err(|e| format!("no summary information: {e}"))?;
     let revision = string_property(&bytes, 9).ok_or("the summary information has no revision")?;
     parse_revision(&revision).ok_or_else(|| format!("`{revision}` is not a transform's revision"))

@@ -126,6 +126,7 @@ fn msi_to_release_to_next_version() {
         &mut |l| lines.push(l.to_string()),
     )
     .unwrap();
+    // The 7-Zip MSI is not signed: the report says so (below), the build does not warn.
     assert!(report.warnings.is_empty(), "{:?}", report.warnings);
     assert_eq!(report.package_name, "Igor_Pavlov_7-Zip_24.09_x64_EN_01");
 
@@ -169,6 +170,14 @@ fn msi_to_release_to_next_version() {
         "Invoke-AppDeployToolkit.exe -DeploymentType Install"
     );
     assert!(release.join("SCCM").join("Publish-SCCM.ps1").is_file());
+    // No signing set up: the packager hears that Configuration Manager's defaults refuse
+    // the unsigned detection script.
+    assert!(
+        lines
+            .iter()
+            .any(|l| l == adtwrap_app::UNSIGNED_SCCM_DETECTION),
+        "{lines:?}"
+    );
     assert!(!release.join("Intune").exists(), "Intune is off");
 
     // Workspace ONE: the toolkit zipped with the launcher at its root, and the detection
@@ -227,11 +236,19 @@ fn msi_to_release_to_next_version() {
     )
     .unwrap();
     assert!(!ws1.exists());
+    let report_md = std::fs::read_to_string(docs.join("PACKAGING-REPORT.md")).unwrap();
+    assert!(report_md.contains("{23170F69-40C1-2702-2409-000001000000}"));
+    // The security review names the installer with its hash, as the build read it.
+    let sha = adtwrap_inspect::sha256_file(&made.project_dir.join("Files/7z2409-x64.msi")).unwrap();
     assert!(
-        std::fs::read_to_string(docs.join("PACKAGING-REPORT.md"))
-            .unwrap()
-            .contains("{23170F69-40C1-2702-2409-000001000000}")
+        report_md.contains(&format!("| `7z2409-x64.msi` | `{sha}` | not signed |")),
+        "{report_md}"
     );
+    assert!(report_md.contains("An installer that is not signed carries nothing that vouches"));
+    // The manifest's hash of the installer's copy is the one the build read once.
+    let manifest =
+        std::fs::read_to_string(release.join("Detection").join("adtwrap-manifest.json")).unwrap();
+    assert!(manifest.contains(&sha), "{manifest}");
 
     // A value in each user's HKCU and a file in their AppData: the stub is in Files, the
     // script registers it, and the deploy notes say how it reaches the users.
@@ -299,4 +316,35 @@ fn msi_to_release_to_next_version() {
     assert!(notes.contains("Check the file associations."));
     let index = adtwrap_workspace::index::Index::load(&company.root).unwrap();
     assert_eq!(index.entries.len(), 2);
+
+    // The report of the new version lists what differs from 24.09, and only that: the
+    // file is compared as adtwrap writes it, whatever its spelling.
+    build(&settings, &company, &next, &opts, &env, &mut |_| {}).unwrap();
+    let report = std::fs::read_to_string(
+        next.parent()
+            .unwrap()
+            .join("Documentation")
+            .join("PACKAGING-REPORT.md"),
+    )
+    .unwrap();
+    let changes = &report[report
+        .find("## Changes since 24.09")
+        .expect("a changes section")..];
+    let changes = &changes[..changes.find("\n## ").unwrap()];
+    assert!(
+        changes.contains("- version = \"24.09\"\n+ version = \"25.01\""),
+        "{changes}"
+    );
+    // No line is removed and added again as it was: nothing differs only in spelling.
+    let removed: Vec<&str> = changes
+        .lines()
+        .filter_map(|l| l.strip_prefix("- "))
+        .collect();
+    assert!(
+        !changes
+            .lines()
+            .filter_map(|l| l.strip_prefix("+ "))
+            .any(|l| removed.contains(&l)),
+        "{changes}"
+    );
 }

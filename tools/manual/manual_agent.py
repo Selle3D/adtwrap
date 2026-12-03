@@ -32,6 +32,8 @@ REPO = HERE.parents[1]
 GUI_EXE = REPO / "apps/adtwrap-gui/target/release/adtwrap-gui.exe"
 CLI_EXE = REPO / "target/release/adtwrap.exe"
 MSI = REPO / "testdata/7z2409-x64.msi"
+# An offline Visual C++ runtime, the reference manual's example of a prerequisite.
+VC_REDIST = REPO / "testdata/VC_redist/VC_redist.x64.exe"
 # A run captures into "<name>.new" and replaces these only once it has finished.
 SCREENS = HERE / "sandbox_screens"
 PDF = HERE / "Application_Tutorial_Manual.pdf"
@@ -133,6 +135,49 @@ def trim_bottom(path: Path, margin: int = 16) -> None:
         img.crop((0, 0, img.width, box[3] + margin)).save(path)
 
 
+def to_secondary_screen(pid: int, timeout: float = 30) -> None:
+    """Move the process's main window to a screen other than the primary one, without
+    activating it, so a run does not cover the screen you work on. Screenshots come from
+    DevTools at a fixed size, so where the window sits does not change them."""
+    import ctypes
+    from ctypes import wintypes
+
+    user32 = ctypes.windll.user32
+    monitors: list[tuple[int, int]] = []
+    proc_type = ctypes.WINFUNCTYPE(ctypes.c_int, wintypes.HMONITOR, wintypes.HDC,
+                                   ctypes.POINTER(wintypes.RECT), wintypes.LPARAM)
+
+    def on_monitor(_h, _dc, rect, _l):
+        r = rect.contents
+        if (r.left, r.top) != (0, 0):  # the primary screen starts at 0,0
+            monitors.append((r.left, r.top))
+        return 1
+
+    user32.EnumDisplayMonitors(None, None, proc_type(on_monitor), 0)
+    if not monitors:
+        return
+    found: list[int] = []
+    enum_type = ctypes.WINFUNCTYPE(ctypes.c_bool, wintypes.HWND, wintypes.LPARAM)
+
+    def on_window(hwnd, _l):
+        owner = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
+        if owner.value == pid and user32.IsWindowVisible(hwnd) and not user32.GetWindow(hwnd, 4):
+            found.append(hwnd)
+        return True
+
+    deadline = time.time() + timeout
+    while not found and time.time() < deadline:
+        user32.EnumWindows(enum_type(on_window), 0)
+        if not found:
+            time.sleep(0.5)
+    swp_nosize, swp_nozorder, swp_noactivate = 0x1, 0x4, 0x10
+    x, y = monitors[0]
+    for hwnd in found:
+        user32.SetWindowPos(hwnd, None, x + 40, y + 40, 0, 0,
+                            swp_nosize | swp_nozorder | swp_noactivate)
+
+
 def free_port() -> int:
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
@@ -154,6 +199,7 @@ class Window:
         self.proc = subprocess.Popen([str(GUI_EXE)], env=env, cwd=sandbox.root)
         try:
             self.ws = self._connect()
+            to_secondary_screen(self.proc.pid)
             self._id = 0
             self.console: list[str] = []
             self.send("Runtime.enable")
@@ -438,7 +484,8 @@ def tour(w: Window) -> dict[str, str]:
     return texts
 
 
-def capture(screens: Path, run_tour, keep_sandbox: bool, workspaceone: bool = False) -> dict:
+def capture(screens: Path, run_tour, keep_sandbox: bool, workspaceone: bool = False,
+            prerequisite: bool = False) -> dict:
     """One sandbox and window for `run_tour(window)`, which returns what goes into the
     run report. The screenshots replace those in `screens` only once the run finished."""
     for exe in (GUI_EXE, CLI_EXE, MSI):
@@ -457,6 +504,11 @@ def capture(screens: Path, run_tour, keep_sandbox: bool, workspaceone: bool = Fa
         sandbox.prepare()
         if workspaceone:
             sandbox.cli("features", "--workspaceone", "on")
+        if prerequisite:
+            if not VC_REDIST.is_file():
+                sys.exit(f"missing {VC_REDIST}, the example prerequisite")
+            project = sandbox.company / "Igor Pavlov" / "7-Zip" / "24.09" / "Project"
+            sandbox.cli("prerequisite", "add", str(VC_REDIST), str(project))
         window = Window(sandbox, new)
         report.update(run_tour(window))
         report["console"] = window.console
@@ -498,7 +550,8 @@ def main(doc: str = "tutorial", no_capture: bool = False, keep_sandbox: bool = F
     if doc in ("reference", "both"):
         import reference_tour  # noqa: E402
         if not no_capture:
-            capture(reference_tour.SCREENS, reference_tour.tour, keep_sandbox, workspaceone=True)
+            capture(reference_tour.SCREENS, reference_tour.tour, keep_sandbox, workspaceone=True,
+                    prerequisite=True)
         import reference  # noqa: E402
         reference.build_pdf(reference_tour.SCREENS, reference.PDF, captured_on(reference_tour.SCREENS))
         print(f"wrote {reference.PDF.relative_to(REPO)}")

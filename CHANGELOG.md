@@ -7,6 +7,73 @@ All notable changes to adtwrap are listed here. The format follows
 
 ### Added
 
+- Code signing with Keyfactor SignServer: the company sets the server address and the
+  worker; each build asks the packager for their user name and password, which are not
+  saved, and posts every script to the server as `curl -F workerName=... -F file=@...
+  --user ...` does, over https only and without following redirects.
+- Test: "Close the open sandbox…" closes a Windows Sandbox that is still open, such as
+  one kept open after a test, after asking; Windows runs one at a time.
+- Detection: "+ Uninstall entry" adds a registry rule on the app's entry under
+  `SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall` and its `DisplayVersion` (at
+  least the package's version), with the product code when the package has one, else
+  `{GUID}` to replace, which validation warns about, and the 32-bit view for a 32-bit app.
+- A close button (✕) after the open package's name in the title bar: it saves the
+  package, releases its lock so others can open it, and goes back to the packages.
+- Prerequisites: runtimes the app needs, such as Visual C++, .NET or WebView2, carried in
+  the package as offline installers in `Files\Prereqs` and installed at the start of
+  Pre-Install (and Pre-Repair), before earlier versions are removed, wherever their
+  detection rules do not find them. The rules are checked again afterwards: a
+  prerequisite that is still not found stops the install with an error, unless it asked
+  for a restart. Exit codes 0 and 1638 count as success, and a restart it asks for is kept
+  as the package's. The package never removes a prerequisite. Add one in the Actions step
+  ("Add prerequisite…", or drop an installer on the window), or with
+  `adtwrap prerequisite add`. For the Visual C++ 2015 and later runtime, the .NET (Desktop,
+  ASP.NET Core) runtimes and the WebView2 Evergreen Standalone Installer, the silent
+  arguments, the architecture and the rules are filled in, and a rule accepts a newer
+  version. Validation stops a prerequisite without a rule, a missing file and known web
+  installers (the WebView2 bootstrapper, .NET Framework's web installers), and warns about
+  an EXE so small it likely downloads what it installs, and, at build, about a runtime not
+  signed by Microsoft. README-DEPLOY and the packaging report list the prerequisites. A
+  new version keeps their installers. A sandbox test installs them before its first step,
+  so an uninstall is judged without them; turn that off ("Install the prerequisites
+  first", `--prerequisites-missing`) to see the package install them itself.
+- Review and approval: a build can be approved in the Publish step or with
+  `adtwrap approve` (with a note of what was reviewed). The approval holds the SHA-256 of
+  the build's manifest, which lists every file of the release, so a new build or a changed
+  file is no longer approved. With the company setting "Require an approval before
+  publishing" (Settings, `require_approval` in company.toml), publishing to Intune and
+  Configuration Manager waits for an approval of the current build by someone other than
+  the packager who built it. The packaging report and the package index record who
+  approved it.
+- Changes since the previous version: the packaging report lists the lines of
+  `adtwrap.toml` that differ from the version before.
+- Exit codes explained: a test run's exit code other than success says what it means, for
+  the toolkit's own codes, Windows Installer's, Inno Setup's, NSIS's and common Windows
+  errors, in the Test step (click the code), on the command line and in the packaging
+  report.
+- A run in Windows Sandbox keeps its logs: the toolkit's and Windows Installer's logs, the
+  transcript and the step results are zipped to `Documentation\test-logs`, one file per
+  run, so they outlast the sandbox folder. The Test step opens the folder.
+- Security review: a build hashes every installer in `Files` and checks its signature. The
+  packaging report has a "Security review" section with each installer's SHA-256, signature
+  and signer, and the services, scheduled tasks and firewall rules the last tested install
+  added or changed, and notes an installer that is not signed. The build warns when an
+  installer's signature is not valid, or when it is no longer the file read at import. Importing an installer or
+  starting a new version with one says when its signer differs from the previous one's.
+- Behaviour: "Wait for a pending restart" stops an install with exit code 1618 (try again
+  later) while Windows waits for a restart from servicing, Windows Update or Configuration
+  Manager. Also a template setting.
+- Ready-made steps for configuration files: set or remove a value in an INI file with the
+  toolkit's own INI commands, set an attribute in an XML file by XPath (stops when nothing
+  matches), and set a value in a JSON file (written back without a byte order mark).
+- Ready-made steps for services and drivers: stop, start, set the start mode of, create
+  (with restart on failure) and remove a service, and add or remove a driver with pnputil.
+- Ready-made steps for licences: an MSI with a hidden licence key, a licence file for the
+  machine, a licence server setting, and a licence for every user, each with its removal.
+- Ready-made steps for stubborn uninstalls: remove every version, waiting for EXE
+  uninstallers that hand over to a copy of themselves; remove an MSI whose cached copy and
+  source are gone by repairing from the package's MSI first; and remove an uninstall entry
+  whose uninstaller no longer exists.
 - Intune delivery: the maximum installation time, the device restart behaviour and
   requirement scripts are set per package (`[intune]` in `adtwrap.toml`) or as a template's
   standard, and sent when the app is published. Detection can go to Intune as its own MSI,
@@ -59,7 +126,12 @@ All notable changes to adtwrap are listed here. The format follows
   an MSI still shows its properties.
 - "Check on this computer" in the Upgrade step: the installed applications each rule
   matches and whether the toolkit would remove them, with the reason when it would not, read
-  from the registry as `Uninstall-ADTApplication` reads it. Nothing is removed.
+  from the registry as `Uninstall-ADTApplication` reads it. Nothing is removed. Validation
+  warns about a name rule that reaches far: a very short name or pattern, a word in many
+  applications' names (Microsoft, Update, Runtime, ...), or the vendor's name. A regular
+  expression that does not parse (an unclosed bracket or parenthesis, a quantifier with
+  nothing to repeat, a lone backslash at the end) is an error, as the deployment would stop on
+  it.
 - Return codes by type: besides success and restart codes, a package names its hard restart
   codes, retry codes (the install did not run) and failure codes (`hard_reboot_exit_codes`,
   `retry_exit_codes`, `failure_exit_codes`). Intune gets each code with its type, Configuration
@@ -83,6 +155,40 @@ All notable changes to adtwrap are listed here. The format follows
 
 ### Fixed
 
+- The editor of a template's script skeleton and of the company's files is taller, can be
+  dragged taller, and **Expand** fills the window with it (Esc brings it back).
+- A variant's detection rule that compares a version or a number is saved inside its
+  variant: the comparison went to the top of `adtwrap.toml` as a table of its own, and the
+  file could not be saved.
+- The version information of a WiX Burn bundle, such as the Visual C++ redistributable,
+  is read: WiX writes its strings as binary values with their length in bytes, and only
+  the internal name came through, so a new package from one had no name or version.
+- The footprint of a package that installs for the user no longer lists the user's file
+  types twice: keys from the user's `_Classes` hive are recorded under
+  `HKU\<sid>\Software\Classes`, where a signed-in user's registry shows them, so the same
+  key has one name whether the user is signed in or not.
+- An upgrade test no longer reports the earlier version as installed after this one is,
+  when the earlier version's detection only accepts "that version or later": the result
+  says the earlier rule matches as well, which does not mean the earlier one is still there.
+- "Changes since" in the packaging report compares the two project files as adtwrap
+  writes them, so a rewritten file (quoting, order of keys) no longer shows as changed;
+  it is worked out when the report is written, not for every preview.
+- The security review of an upgrade test includes the services, scheduled tasks and
+  firewall rules the earlier version added and the new one keeps.
+- A build reads each installer once for its hash, and the logs of a test run are
+  streamed into their zip instead of read whole into memory.
+- An approval compares the Windows accounts that built and approved the package, read
+  from the process, not the names in %USERNAME%, which anyone can set. A build from before
+  this is built again before it can be approved where the company requires approval.
+- A restart a step asked for was still lost when a later step ended with a success code
+  of its own other than 0 (pnputil's 259); now only a code a script sets after the last
+  process is kept instead.
+- Two test runs in the same minute no longer write their logs to the same zip.
+- A test's footprint keeps every service, scheduled task and firewall rule when it has more
+  changes than it lists; files and registry keys are left out first.
+- A restart a step asked for (3010 or 1641) was lost when a later step ran a process that
+  succeeded: the toolkit keeps only the last exit code. The generated script now remembers
+  it and ends with it, unless a later step failed.
 - A drop-down list showed the wrong choice after Undo or Redo, and some fields lost focus
   while typing.
 - The packaging report ran its Behaviour items together on one line and missed blank lines
@@ -91,6 +197,68 @@ All notable changes to adtwrap are listed here. The format follows
 - A Windows Sandbox session kept the detection script of its first build after a new build
   was put into it.
 - Validation took an Intune app id without braces for a wrong one.
+- Reading installers: a version written `v1.18.4` keeps no `v`; "PuTTY release 0.85" gives
+  the name PuTTY; a bundle's MSIX takes the version of the packages in it, which Windows
+  shows; launcher stubs and interpreters an app carries (`cli`, `gui`, `python`, ...) are no
+  longer proposed as processes to close; a per-user setup is detected in HKCU.
+- An `Uninstall-ADTApplication` step that removes by a broad name gets the same warning as an
+  Upgrade rule.
+- An empty package name pattern names packages with the built-in one.
+- `adtwrap build .` and other relative project paths work like full ones.
+- `adtwrap import` into a package without Upgrade rules adds the installer's, as `new` does.
+- `adtwrap company find` lists a company it cannot read, with the reason, instead of leaving
+  it out; `adtwrap index` with a filter counts what it listed; a missing vendor, name or
+  version names the option that gives it.
+- A detection script run in 32-bit PowerShell (Intune's "Run script as 32-bit process") read
+  the 32-bit registry and Program Files and missed a 64-bit install; it now runs itself again
+  in 64-bit PowerShell.
+- The window wrote its own copy of `adtwrap.toml` over changes made outside it meanwhile
+  (`adtwrap import`, an edit by hand); now only what changed in the window is written, the
+  rest is kept and shown.
+- A script step that does not parse stops the build, naming the step and line, instead of
+  giving a package that fails on every computer.
+- A package with an x86 or Arm64 variant is offered on those Windows architectures in Intune
+  and the deploy notes, not only on the app's own.
+- The warning that a transform changes the ProductCode also names a variant's MSI rule.
+- Validation warns when the success codes leave out 0.
+- "Every user" for an MSI installer starts it quietly (`/qn`) with the step's MSI arguments.
+- Files added to Files or SupportFiles while a package is open are offered when the window
+  gets the focus back.
+- The packaging report names each step's variant and has a blank line before Test runs.
+- The command line takes the version folder as well as its `Project` folder.
+- Importing an installer into a package with variants no longer adds a package-wide detection
+  rule that no other variant's computer could match.
+- `adtwrap publish sign-in` with no tenant or app registration says so before mentioning a
+  browser.
+- On the Publish step the values for the admin center follow edits at once; a dependency on a
+  package the company does not have is pointed out on the card; the step rail stays in view
+  at 960 px; lock times are shown in a readable form.
+- Windows Sandbox tests no longer report Windows's own resource-usage counter, or what
+  Windows records around any MSIX, as left behind by the uninstall.
+- An uninstall that failed is not taken as what to clean up after.
+- A new version from an installer for another architecture takes that architecture.
+- Where no variant is for the computer, the toolkit log says so.
+- A Windows Sandbox step that is still running after 30 minutes (an uninstaller waiting for
+  an open app, a dialog nobody answers) is stopped with exit code -2 and says why.
+- A new version of a package with variants names the variants whose installer is missing,
+  and the next installer for that architecture takes the variant over instead of adding
+  another; `adtwrap import --variant` does the same from the command line.
+- The New package dialog, given an installer for a version the company already has, offers
+  to add it as a variant (another architecture) or import it into that package, and no
+  longer preselects a new version that already exists.
+- A package installed for the user with no processes to close gets a warning: a per-user
+  setup that starts the app when done (VS Code) makes its uninstaller wait or fail unless
+  the app is closed first.
+- Cleanup suggests each step once, and the empty per-user Programs folder is no longer
+  counted as left behind. For a package installed for the user it removes from that user's
+  profile and HKCU, which a user without administrator rights can, instead of from every
+  profile.
+- The firewall steps put the rule in a group of the package's own and remove that group, so
+  a rule the vendor or another package made with the same name stays; the updater step says
+  that uninstall does not turn the updater back on; NOTES.md says what its Prerequisites
+  section is for.
+- An EXE without a ProductVersion takes the version in its product name ("Meshmixer 3.5")
+  rather than the setup stub's FileVersion.
 - A detection script run in 32-bit PowerShell (Intune's "Run script as 32-bit process") read
   the 32-bit registry and Program Files and missed a 64-bit install; it now runs itself again
   in 64-bit PowerShell.

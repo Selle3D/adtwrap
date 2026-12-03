@@ -21,11 +21,12 @@ const OPS: &[(&str, &str)] = &[
     ("less-than-or-equal", "less than or equal to"),
 ];
 
-/// Which rules: the package's, or those of one variant.
+/// Which rules: the package's, those of one variant, or those that find a prerequisite.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-enum List {
+pub(super) enum List {
     Package,
     Variant(usize),
+    Prerequisite(usize),
 }
 
 impl List {
@@ -34,6 +35,7 @@ impl List {
         match self {
             List::Package => "detection".into(),
             List::Variant(v) => format!("variants[{v}].detection"),
+            List::Prerequisite(i) => format!("prerequisites[{i}].detection"),
         }
     }
 
@@ -41,6 +43,7 @@ impl List {
         match self {
             List::Package => Some(&p.detection),
             List::Variant(v) => p.variants.get(v).map(|x| &x.detection),
+            List::Prerequisite(i) => p.prerequisites.get(i).map(|x| &x.detection),
         }
     }
 
@@ -48,6 +51,7 @@ impl List {
         match self {
             List::Package => Some(&mut p.detection),
             List::Variant(v) => p.variants.get_mut(v).map(|x| &mut x.detection),
+            List::Prerequisite(i) => p.prerequisites.get_mut(i).map(|x| &mut x.detection),
         }
     }
 }
@@ -289,7 +293,7 @@ fn wow(c: Ctx, l: List, i: usize) -> impl IntoView {
 }
 
 /// The rules of `l` with their editors, and a note when there are none.
-fn rule_list(c: Ctx, l: List, empty: &'static str) -> impl IntoView {
+pub(super) fn rule_list(c: Ctx, l: List, empty: &'static str) -> impl IntoView {
     let rows = Memo::new(move |_| {
         c.project.with(|p| {
             p.as_ref()
@@ -313,7 +317,7 @@ fn rule_list(c: Ctx, l: List, empty: &'static str) -> impl IntoView {
 
 /// The buttons that add a rule to `l`; an MSI rule of the package starts from the
 /// imported installer's product code.
-fn add_buttons(c: Ctx, l: List) -> impl IntoView {
+pub(super) fn add_buttons(c: Ctx, l: List) -> impl IntoView {
     let add = move |r: DetectionRule| {
         move |_| {
             let r = r.clone();
@@ -335,10 +339,37 @@ fn add_buttons(c: Ctx, l: List) -> impl IntoView {
                 .unwrap_or_default()
         })
     };
+    // The application's uninstall entry and its DisplayVersion: the product code when the
+    // package has one, else `{GUID}` to replace; the 32-bit view for a 32-bit app.
+    let uninstall_entry = move || {
+        let (code, version, x86) = c.project.with(|p| {
+            p.as_ref().map_or((None, String::new(), false), |p| {
+                (
+                    p.source.as_ref().and_then(|s| s.product_code.clone()),
+                    p.app.version.clone(),
+                    p.app.arch == adtwrap_types::Arch::X86,
+                )
+            })
+        });
+        DetectionRule::Registry {
+            hive: "HKLM".into(),
+            key: format!(
+                "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{}",
+                code.unwrap_or_else(|| "{GUID}".into())
+            ),
+            value: Some("DisplayVersion".into()),
+            check: RegistryCheck::Version(VersionOp::GreaterThanOrEqual),
+            data: (!version.trim().is_empty()).then_some(version),
+            wow6432: x86,
+        }
+    };
     view! {
         <button class="btn" type="button" prop:disabled=move || c.read_only() on:click=move |ev| {
             add(DetectionRule::Msi { product_code: msi(), version: None, op: VersionOp::default() })(ev)
         }>"+ MSI"</button>
+        <button class="btn" type="button" prop:disabled=move || c.read_only()
+            title="The app's entry under ...\\CurrentVersion\\Uninstall and its DisplayVersion; replace {GUID} with the entry's key"
+            on:click=move |ev| add(uninstall_entry())(ev)>"+ Uninstall entry"</button>
         <button class="btn" type="button" prop:disabled=move || c.read_only() on:click=add(DetectionRule::Registry {
             hive: "HKLM".into(), key: String::new(), value: None, check: RegistryCheck::Exists, data: None, wow6432: false })>"+ Registry"</button>
         <button class="btn" type="button" prop:disabled=move || c.read_only() on:click=add(DetectionRule::File {

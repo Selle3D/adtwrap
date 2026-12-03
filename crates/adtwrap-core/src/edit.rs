@@ -378,6 +378,13 @@ fn follow_parent(table: &mut Table) {
                 for t in a.iter_mut() {
                     t.set_position(None);
                     t.decor_mut().clear();
+                    // Its own tables, such as a rule's `check`, go inside it as dotted keys:
+                    // a header of their own would keep its place in the scratch document.
+                    for (_, sub) in t.iter_mut() {
+                        if let Item::Table(s) = sub {
+                            s.set_dotted(true);
+                        }
+                    }
                     follow_parent(t);
                 }
             }
@@ -687,6 +694,69 @@ show_welcome = true
             ],
         );
         assert_eq!(p.variants.len(), 3);
+    }
+
+    /// An entry with several tables in its own list, added where the file has none yet. A
+    /// version check is a table of its own (`check.version`), which must stay in its rule.
+    #[test]
+    fn an_entry_with_several_rules_is_added_whole() {
+        use adtwrap_types::{FileCheck, Prerequisite};
+        let dll = |f: &str| DetectionRule::File {
+            path: r"%SystemRoot%\System32".into(),
+            file: f.into(),
+            check: FileCheck::Version(VersionOp::GreaterThanOrEqual),
+            value: Some("14.44.35211.0".into()),
+            wow6432: false,
+        };
+        let pre = |n: &str| Prerequisite {
+            name: n.into(),
+            file: format!(r"Prereqs\{n}.exe"),
+            detection: vec![dll("a.dll"), dll("b.dll")],
+            ..Default::default()
+        };
+        // A file as adtwrap writes it, with lists of tables of its own in [source].
+        let src = r#"schema = 1
+
+[app]
+vendor = "V"
+name = "N"
+version = "1"
+
+[source]
+file = "a.msi"
+
+[[source.shortcuts]]
+name = "A"
+location = "Start menu"
+target = "a.exe"
+
+[source.properties]
+ALLUSERS = "2"
+
+[[install]]
+command = "A"
+
+[install.params]
+X = "1"
+
+[[detection]]
+type = "msi"
+product_code = "{A}"
+"#;
+        for doc in [LISTS, src] {
+            let mut e = Editor::from_str(Path::new("adtwrap.toml"), doc).unwrap();
+            e.push("prerequisites", &pre("one")).unwrap();
+            let text = e.doc.to_string();
+            let (_, p) = e.finish().unwrap_or_else(|err| panic!("{err}\n{text}"));
+            assert_eq!(p.prerequisites, vec![pre("one")], "{text}");
+            let mut e = Editor::from_str(Path::new("adtwrap.toml"), &text).unwrap();
+            e.push("prerequisites", &pre("two")).unwrap();
+            let text = e.doc.to_string();
+            let (_, p) = e.finish().unwrap_or_else(|err| panic!("{err}\n{text}"));
+            assert_eq!(p.prerequisites, vec![pre("one"), pre("two")], "{text}");
+            let two = text.find("\"two\"").unwrap();
+            assert!(text[two..].contains("b.dll"), "{text}");
+        }
     }
 
     #[test]

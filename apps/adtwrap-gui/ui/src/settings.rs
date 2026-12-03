@@ -305,6 +305,9 @@ fn personal_text(c: Ctx, key: &str) -> String {
 
 // ------------------------------------------------------------------------------ App
 
+/// What the build names packages by when settings do not say.
+const DEFAULT_PATTERN: &str = "{vendor}_{name}_{version}_{arch}_{lang}_{rev}";
+
 fn app_tab() -> impl IntoView {
     let c = ctx();
     let s = move || settings(c);
@@ -316,13 +319,63 @@ fn app_tab() -> impl IntoView {
         let lang = Some(personal_text(c, "lang"))
             .filter(|l| !l.trim().is_empty())
             .unwrap_or_else(|| "EN".into());
-        s().package_pattern
-            .replace("{vendor}", "Igor_Pavlov")
+        let raw = s()
+            .package_pattern
+            .replace("{vendor}", "Igor Pavlov")
             .replace("{name}", "7-Zip")
             .replace("{version}", "24.09")
             .replace("{arch}", "x64")
             .replace("{lang}", &lang)
-            .replace("{rev}", "01")
+            .replace("{rev}", "01");
+        // As the build names the package: anything but letters, digits and . - _ + becomes
+        // one underscore, and underscores at the ends go.
+        let mut out = String::with_capacity(raw.len());
+        for ch in raw.chars() {
+            let ch = if ch.is_alphanumeric() || matches!(ch, '.' | '-' | '_' | '+') {
+                ch
+            } else {
+                '_'
+            };
+            if !(ch == '_' && out.ends_with('_')) {
+                out.push(ch);
+            }
+        }
+        out.trim_matches('_').to_string()
+    };
+    // A placeholder the build does not know is kept as text, and a pattern without
+    // {version} gives every version of an app the same package name.
+    let pattern_warning = move || {
+        let p = s().package_pattern;
+        let mut rest = p.as_str();
+        let mut unknown = Vec::new();
+        while let Some(i) = rest.find('{') {
+            let tail = &rest[i..];
+            let end = tail.find('}').map_or(tail.len(), |e| e + 1);
+            let token = &tail[..end];
+            if ![
+                "{vendor}",
+                "{name}",
+                "{version}",
+                "{arch}",
+                "{lang}",
+                "{rev}",
+            ]
+            .contains(&token)
+            {
+                unknown.push(token.to_string());
+            }
+            rest = &tail[end..];
+        }
+        if !unknown.is_empty() {
+            Some(format!("Not a placeholder: {}.", unknown.join(", ")))
+        } else if !p.contains("{version}") {
+            Some(
+                "Without {version}, every version of an app gets the same package name."
+                    .to_string(),
+            )
+        } else {
+            None
+        }
     };
     let theme = move || s().appearance.theme;
     let personal = move |key: &'static str, label: &'static str, placeholder: Signal<String>| {
@@ -365,9 +418,16 @@ fn app_tab() -> impl IntoView {
             <div class="grid">
                 <div class="field wide"><label>"Pattern"</label>
                     <input type="text" class="mono" aria-label="Pattern" prop:value=move || s().package_pattern
-                        on:change=move |ev| c.patch_settings(json!({ "package_pattern": event_target_value(&ev) })) /></div>
+                        on:change=move |ev| {
+                            // An empty pattern would name every package nothing: it goes back to the built-in one.
+                            let p = event_target_value(&ev);
+                            let p = if p.trim().is_empty() { DEFAULT_PATTERN.to_string() } else { p };
+                            c.patch_settings(json!({ "package_pattern": p }))
+                        } /></div>
             </div>
             <p class="from-note" style="color:var(--muted);margin:8px 0 0">"Example: "<span class="mono">{example}</span></p>
+            <p class="note">"Placeholders: {vendor} {name} {version} {arch} {lang} {rev}. Any character but a letter, a digit or . - _ + becomes _. Empty is the built-in pattern."</p>
+            {move || pattern_warning().map(|w| view! { <p class="warn-text" role="note">{w}</p> })}
         </section>
     }
 }
@@ -1221,6 +1281,17 @@ fn publishing_tab(co: Co) -> impl IntoView {
                         } />
                     {move || co.error("sccm.dp_groups").map(|e| view! { <span class="field-error" role="alert">{e}</span> })}
                     <span class="inherit">"Comma separated."</span></div>
+                {company_text(co, "sccm.app_folder", "Console folder", true, "Under Software Library › Applications, such as Vendors\\{vendor}; {vendor} and {name} are the package's. Empty leaves new applications in the root.")}
+            </div></fieldset></section>
+            <section class="group"><h3>"Review"</h3><fieldset class="lock" prop:disabled=move || !co.writable()><div class="field wide">
+                <label class="toggle"><input type="checkbox" aria-label="Require an approval before publishing" data-co-path="require_approval"
+                    prop:checked=move || co.value("require_approval").and_then(|v| v.as_bool()).unwrap_or(false)
+                    on:change=move |ev| {
+                        // Off is the default and is not written.
+                        let on = event_target_checked(&ev);
+                        co.save_at("require_approval", patch_at("require_approval", if on { Value::Bool(true) } else { Value::Null }));
+                    } />
+                    <span>"Require an approval before publishing"<small>"Publishing to Intune and Configuration Manager waits until someone other than the packager who built the package approves the build, in the Publish step. A new build needs a new approval."</small></span></label>
             </div></fieldset></section>
             <section class="group"><h3>"Code signing"</h3><fieldset class="lock" prop:disabled=move || !co.writable()><div class="grid">
                 <div class="field"><label for="signing-method">"Method"</label>
@@ -1229,6 +1300,7 @@ fn publishing_tab(co: Co) -> impl IntoView {
                         <option value="none">"Not signed"</option>
                         <option value="thumbprint">"Certificate thumbprint"</option>
                         <option value="pfx">"PFX file"</option>
+                        <option value="sign-server">"Keyfactor SignServer"</option>
                         // Not offered; shown only for a company.toml that already names it.
                         <option value="trusted-signing" disabled=true hidden=move || method() != "trusted-signing">"Azure Trusted Signing (not supported yet)"</option>
                     </select>
@@ -1236,6 +1308,7 @@ fn publishing_tab(co: Co) -> impl IntoView {
                     <span class="inherit">{move || match method().as_str() {
                         "thumbprint" => "A code signing certificate in CurrentUser\\My or LocalMachine\\My on the computer that builds.",
                         "pfx" => "A PFX file the builder can read; its password is kept below, in Credential Manager.",
+                        "sign-server" => "Each script is sent to the company's SignServer, which signs and timestamps it. Every build asks for your user name and password; they are not saved.",
                         "trusted-signing" => "Azure Trusted Signing is not supported yet: a build stops until another method is chosen.",
                         _ => "The scripts are not signed.",
                     }}</span>
@@ -1245,6 +1318,10 @@ fn publishing_tab(co: Co) -> impl IntoView {
                 </Show>
                 <Show when=move || method() == "pfx">
                     {company_text(co, "signing.pfx_path", "PFX file", true, "")}
+                </Show>
+                <Show when=move || method() == "sign-server">
+                    {company_text(co, "signing.signserver_url", "SignServer address", true, "")}
+                    {company_text(co, "signing.signserver_worker", "Worker", true, "")}
                 </Show>
                 <Show when=move || matches!(method().as_str(), "thumbprint" | "pfx")>
                     {company_text(co, "signing.timestamp_server", "Timestamp server", true, "")}

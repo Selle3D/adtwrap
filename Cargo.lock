@@ -17,6 +17,7 @@ dependencies = [
  "adtwrap-gen",
  "adtwrap-inspect",
  "adtwrap-intune",
+ "adtwrap-net",
  "adtwrap-process",
  "adtwrap-psadt",
  "adtwrap-runner",
@@ -27,7 +28,9 @@ dependencies = [
  "sha2",
  "tempfile",
  "thiserror",
+ "ureq",
  "walkdir",
+ "windows",
  "zip",
 ]
 
@@ -49,6 +52,7 @@ dependencies = [
  "adtwrap-core",
  "adtwrap-inspect",
  "adtwrap-intune",
+ "adtwrap-process",
  "adtwrap-psadt",
  "adtwrap-types",
  "adtwrap-workspace",

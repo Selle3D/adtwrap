@@ -242,15 +242,21 @@ function Save-Capture([string]$Path) {
         )
         # Every user's registry, file types included: loaded hives as they are, the others
         # loaded for the capture under a name of our own, which the records replace by the SID.
+        # A user's file types (the _Classes hive) are recorded as HKU\<sid>\Software\Classes,
+        # where a signed-in user's registry shows them: a key is named the same whether the
+        # user is signed in or not, and never twice.
         $loaded = @()
         foreach ($p in Get-CimInstance -ClassName Win32_UserProfile | Where-Object { -not $_.Special }) {
             $sid = $p.SID
+            $live = Test-Path -LiteralPath "Registry::HKEY_USERS\$sid"
             foreach ($part in @(
-                    @{ Suffix = ''; File = 'NTUSER.DAT' },
-                    @{ Suffix = '_Classes'; File = 'AppData\Local\Microsoft\Windows\UsrClass.dat' })) {
+                    @{ Suffix = ''; File = 'NTUSER.DAT'; To = "HKU\$sid" },
+                    @{ Suffix = '_Classes'; File = 'AppData\Local\Microsoft\Windows\UsrClass.dat'; To = "HKU\$sid\Software\Classes" })) {
                 $name = "$sid$($part.Suffix)"
                 if (Test-Path -LiteralPath "Registry::HKEY_USERS\$name") {
-                    $hives += @{ Key = "HKU\$name"; From = "HKEY_USERS\$name"; To = "HKU\$name" }
+                    # A signed-in user's own registry already holds the file types.
+                    if ($part.Suffix -and $live) { continue }
+                    $hives += @{ Key = "HKU\$name"; From = "HKEY_USERS\$name"; To = $part.To }
                     continue
                 }
                 $dat = Join-Path $p.LocalPath $part.File
@@ -259,7 +265,7 @@ function Save-Capture([string]$Path) {
                 & reg.exe load "HKU\$mount" $dat 2>$null | Out-Null
                 if ($LASTEXITCODE -eq 0) {
                     $loaded += "HKU\$mount"
-                    $hives += @{ Key = "HKU\$mount"; From = "HKEY_USERS\$mount"; To = "HKU\$name" }
+                    $hives += @{ Key = "HKU\$mount"; From = "HKEY_USERS\$mount"; To = $part.To }
                 }
             }
         }

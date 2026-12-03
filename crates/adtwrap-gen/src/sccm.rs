@@ -18,6 +18,154 @@ pub struct SccmInfo<'a> {
     pub dp_groups: &'a [String],
     pub detect_script: &'a str,
     pub generator: &'a str,
+    /// The console folder under Applications, already checked with [`folder_path`].
+    pub folder: Option<&'a str>,
+}
+
+/// The console folder `template` names for the package, as `A\B` under Applications:
+/// `{vendor}` and `{name}` filled in, `/` read as `\`, empty parts dropped. `None` for an
+/// empty template. A part that is `.` or `..`, or holds a character the console refuses
+/// in a folder name, is an error.
+pub fn folder_path(template: &str, vendor: &str, name: &str) -> Result<Option<String>, String> {
+    let filled = template.replace("{vendor}", vendor).replace("{name}", name);
+    let mut parts = Vec::new();
+    for part in filled.split(['\\', '/']).map(str::trim) {
+        if part.is_empty() {
+            continue;
+        }
+        if part == "." || part == ".." {
+            return Err(format!("the folder {filled} has a part {part}"));
+        }
+        if let Some(c) = part
+            .chars()
+            .find(|c| c.is_control() || matches!(c, '*' | '?' | '"' | '<' | '>' | '|' | ':'))
+        {
+            return Err(format!(
+                "the folder name {part} has a character Configuration Manager refuses: {c:?}"
+            ));
+        }
+        parts.push(part);
+    }
+    Ok((!parts.is_empty()).then(|| parts.join("\\")))
+}
+
+/// Checks every deployment's collection before anything is copied: one the site lacks must
+/// be one to make, limited to a collection that is there.
+const COLLECTIONS_CHECK: &str = r#"
+    if (-not $NoDeployment) {
+        foreach ($d in $deployments) {
+            $d.Exists = [bool](Get-CMCollection -Name $d.Collection)
+            if ($d.Exists) { continue }
+            if (-not $d.New) {
+                throw "No collection named $($d.Collection) in Configuration Manager. Nothing was copied."
+            }
+            if (-not (Get-CMCollection -Name $d.New.Limiting)) {
+                throw "No collection named $($d.New.Limiting) to limit the new collection $($d.Collection) to. Nothing was copied."
+            }
+        }
+    }"#;
+
+/// Makes each missing collection and then each deployment, after the application is
+/// distributed and moved.
+const DEPLOY: &str = r#"
+    if ($NoDeployment) {
+        Write-Output 'The deployments were left out (-NoDeployment): deploy the application in the console.'
+    }
+    else {
+        # The times count from now, as the package's deployments are set in days.
+        $now = Get-Date
+        foreach ($d in $deployments) {
+            # A collection the site did not have when it was checked, made as the package says.
+            if (-not $d.Exists -and $PSCmdlet.ShouldProcess($d.Collection, "Create the $($d.New.Kind.ToLower()) collection")) {
+                try {
+                    Write-Step "Creating the $($d.New.Kind.ToLower()) collection $($d.Collection), limited to $($d.New.Limiting)..."
+                    $made = & "New-CM$($d.New.Kind)Collection" -Name $d.Collection -LimitingCollectionName $d.New.Limiting `
+                        -RefreshType Periodic -RefreshSchedule (New-CMSchedule -RecurInterval Days -RecurCount 1)
+                    Write-Output "Created the collection $($d.Collection)."
+                    foreach ($g in $d.New.Groups) {
+                        # A WQL string: backslash and quote escaped.
+                        $value = $g.Replace('\', '\\').Replace('"', '\"')
+                        if ($d.New.Kind -eq 'User') {
+                            $wql = "select SMS_R_USER.ResourceID,SMS_R_USER.ResourceType,SMS_R_USER.Name,SMS_R_USER.UniqueUserName,SMS_R_USER.WindowsNTDomain from SMS_R_User where SMS_R_User.SecurityGroupName = `"$value`""
+                        }
+                        else {
+                            $wql = "select SMS_R_SYSTEM.ResourceID,SMS_R_SYSTEM.ResourceType,SMS_R_SYSTEM.Name,SMS_R_SYSTEM.SMSUniqueIdentifier,SMS_R_SYSTEM.ResourceDomainORWorkgroup,SMS_R_SYSTEM.Client from SMS_R_System where SMS_R_System.SystemGroupName = `"$value`""
+                        }
+                        & "Add-CM$($d.New.Kind)CollectionQueryMembershipRule" -CollectionName $d.Collection -RuleName $g -QueryExpression $wql
+                        Write-Output "Added the members of $g to $($d.Collection)."
+                    }
+                    $parts = @($d.New.Folder -split '[\\/]' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+                    if ($parts.Count) {
+                        $path = "$($SiteCode):\$($d.New.Kind)Collection"
+                        foreach ($part in $parts) {
+                            if (-not (Test-Path -LiteralPath "$path\$part")) {
+                                New-Item -Path $path -Name $part -ItemType Directory | Out-Null
+                                Write-Output "Made the folder $path\$part."
+                            }
+                            $path = "$path\$part"
+                        }
+                        Move-CMObject -FolderPath $path -InputObject $made
+                        Write-Output "Moved the collection $($d.Collection) to $path."
+                    }
+                    Invoke-CMCollectionUpdate -Name $d.Collection
+                }
+                catch {
+                    Write-Warning "The collection $($d.Collection) was not made in full ($($_.Exception.Message)). Check it in the console."
+                    if (-not (Get-CMCollection -Name $d.Collection)) { continue }
+                }
+            }
+            if ($PSCmdlet.ShouldProcess($d.Collection, "Deploy the application as $($d.Purpose)")) {
+                try {
+                    Write-Step "Deploying to $($d.Collection) as $($d.Purpose)..."
+                    $deploy = @{
+                        Name = $ApplicationName; CollectionName = $d.Collection; DeployAction = 'Install'
+                        DeployPurpose = $d.Purpose; UserNotification = $d.Notification
+                        AvailableDateTime = $now; TimeBaseOn = 'LocalTime'
+                    }
+                    if ($d.Purpose -eq 'Required') {
+                        $deploy.DeadlineDateTime = $now.AddDays($d.Deadline)
+                        $deploy.OverrideServiceWindow = $d.Override
+                        $deploy.RebootOutsideServiceWindow = $d.Reboot
+                    }
+                    New-CMApplicationDeployment @deploy | Out-Null
+                    Write-Output "Deployed $ApplicationName to $($d.Collection) as $($d.Purpose)."
+                }
+                catch {
+                    Write-Warning "$ApplicationName was created, but not deployed to $($d.Collection) ($($_.Exception.Message)). Deploy it in the console."
+                }
+            }
+        }
+    }"#;
+
+/// A deployment's collection to make, as the script's data: `$null` for none. The folder
+/// takes `{vendor}` and `{name}` as the application's does; one it cannot use is left out,
+/// as validation says.
+fn new_collection(
+    new: Option<&adtwrap_types::CmNewCollection>,
+    vendor: &str,
+    name: &str,
+) -> String {
+    let Some(n) = new else {
+        return "$null".into();
+    };
+    let folder = n
+        .folder
+        .as_deref()
+        .and_then(|f| folder_path(f, vendor, name).ok().flatten());
+    let groups: Vec<String> = n
+        .ad_groups
+        .iter()
+        .map(|g| g.trim())
+        .filter(|g| !g.is_empty())
+        .map(quote)
+        .collect();
+    format!(
+        "@{{ Kind = '{}'; Folder = {}; Limiting = {}; Groups = @({}) }}",
+        n.kind.cmdlet(),
+        opt(folder.as_deref()),
+        quote(n.limiting()),
+        groups.join(", ")
+    )
 }
 
 fn opt(v: Option<&str>) -> String {
@@ -108,15 +256,44 @@ pub fn render(p: &Project, info: &SccmInfo<'_>) -> String {
             )
         })
         .collect::<Vec<_>>();
+    let deployments = cm
+        .deployments
+        .iter()
+        .filter(|d| !d.collection.trim().is_empty())
+        .map(|d| {
+            let required = d.purpose == adtwrap_types::CmPurpose::Required;
+            format!(
+                "@{{ Collection = {}; Purpose = '{}'; Notification = '{}'; Deadline = {}; Override = ${}; Reboot = ${}; New = {} }}",
+                quote(d.collection.trim()),
+                d.purpose.cmdlet(),
+                d.notification.cmdlet(),
+                if required { d.deadline_days.unwrap_or(0) } else { 0 },
+                required && d.override_service_window,
+                required && d.reboot_outside_service_window,
+                new_collection(d.create.as_ref(), &p.app.vendor, &p.app.name),
+            )
+        })
+        .collect::<Vec<_>>();
     let lists = format!(
-        "$dependsOn = @({})\n$supersedes = @({})\n",
+        "$dependsOn = @({})\n$supersedes = @({})\n$deployments = @({})\n",
         depends_on.join(", "),
-        supersedes.join(", ")
+        supersedes.join(", "),
+        deployments.join(", ")
     );
     let others_check = if depends_on.is_empty() && supersedes.is_empty() {
         String::new()
     } else {
         "\n    foreach ($name in @($dependsOn | ForEach-Object { $_.Name }) + @($supersedes | ForEach-Object { $_.Name })) {\n        if (-not (Get-CMApplication -Name $name -Fast)) {\n            throw \"Application $name is not in Configuration Manager. Nothing was copied.\"\n        }\n    }".to_string()
+    };
+    let collections_check = if deployments.is_empty() {
+        String::new()
+    } else {
+        COLLECTIONS_CHECK.to_string()
+    };
+    let deploy = if deployments.is_empty() {
+        String::new()
+    } else {
+        DEPLOY.to_string()
     };
     let mut rules = Vec::new();
     if let Some(mb) = cm.min_free_disk_mb {
@@ -169,6 +346,19 @@ pub fn render(p: &Project, info: &SccmInfo<'_>) -> String {
     } else {
         ""
     };
+    let mut content_options = String::new();
+    if let Some(mode) = cm
+        .slow_network
+        .filter(|m| *m != adtwrap_types::CmSlowNetwork::DoNothing)
+    {
+        content_options.push_str(&format!(" -SlowNetworkDeploymentMode {}", mode.cmdlet()));
+    }
+    if cm.content_fallback {
+        content_options.push_str(" -ContentFallback");
+    }
+    if cm.branch_cache {
+        content_options.push_str(" -EnableBranchCache");
+    }
     let script = format!(
         r#"<#
 .SYNOPSIS
@@ -191,12 +381,28 @@ param(
     # The toolkit folder to copy and the detection script to use. adtwrap passes copies it
     # checked against the build, in a folder only the packager can write.
     [string]$Content = (Join-Path $Release 'PSADT'),
-    [string]$Detection = (Join-Path $Release ('Detection\' + {detect_script}))
+    [string]$Detection = (Join-Path $Release ('Detection\' + {detect_script})),
+    # The application's icon in Software Center, from the Project folder beside Release.
+    [string]$Icon = {icon},
+    # The console folder under Software Library > Applications to move the new application
+    # to, such as 'Vendors\Contoso'; missing folders are made. Empty leaves it in the root.
+    [string]$Folder = {folder},
+    # The distribution point groups as one value, names separated by ';', for a caller that
+    # cannot pass a list (powershell.exe -File). Given, it replaces -DistributionPointGroup;
+    # empty distributes to none.
+    [string]$DistributionPointGroupList,
+    # Makes the application without the package's deployments to collections.
+    [switch]$NoDeployment
 )
 
 $ErrorActionPreference = 'Stop'
+# A line as each step starts, so whoever runs it sees where it is while it works.
+function Write-Step([string]$Text) {{ Write-Output "[$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')] $Text" }}
 if (-not $SiteCode -or -not $ContentShare) {{
     throw 'Set the site code and the content share (company settings in adtwrap, or -SiteCode and -ContentShare).'
+}}
+if ($PSBoundParameters.ContainsKey('DistributionPointGroupList')) {{
+    $DistributionPointGroup = @($DistributionPointGroupList -split ';' | ForEach-Object {{ $_.Trim() }} | Where-Object {{ $_ }})
 }}
 $source = $Content
 $detection = $Detection
@@ -205,33 +411,54 @@ $detection = $Detection
 $content = Join-Path $ContentShare ({vendor} + '\' + {app} + '\' + $ApplicationName)
 
 if (-not $env:SMS_ADMIN_UI_PATH) {{ throw 'The Configuration Manager console is not installed on this machine.' }}
-Import-Module (Join-Path (Split-Path -Parent $env:SMS_ADMIN_UI_PATH) 'ConfigurationManager.psd1')
+Write-Step "Connecting to site $SiteCode on $SiteServer..."
+# Loading the module changes nothing in the site, but under -WhatIf its own aliases would
+# each print a What if line; it is loaded with the dry run set aside.
+$dryRun = $WhatIfPreference
+$WhatIfPreference = $false
+try {{
+    Import-Module (Join-Path (Split-Path -Parent $env:SMS_ADMIN_UI_PATH) 'ConfigurationManager.psd1')
+}}
+finally {{
+    $WhatIfPreference = $dryRun
+}}
 if (-not (Get-PSDrive -Name $SiteCode -PSProvider CMSite -ErrorAction SilentlyContinue)) {{
-    New-PSDrive -Name $SiteCode -PSProvider CMSite -Root $SiteServer | Out-Null
+    # Only a connection to the site, so it is made under -WhatIf too: without it the check
+    # below has no drive to look in and a dry run can never get past it.
+    New-PSDrive -Name $SiteCode -PSProvider CMSite -Root $SiteServer -WhatIf:$false -Confirm:$false | Out-Null
 }}
 # Before anything is copied: mirroring over the content of an application already in
 # production would change what its distribution points send next.
+Write-Step "Checking that no application named $ApplicationName exists..."
 Push-Location "$($SiteCode):"
 try {{
     if (Get-CMApplication -Name $ApplicationName -Fast) {{
         throw "An application named $ApplicationName already exists. Nothing was copied."
-    }}{others_check}
+    }}{others_check}{collections_check}
 }}
 finally {{
     Pop-Location
 }}
 
 if ($PSCmdlet.ShouldProcess($content, 'Copy the package content')) {{
+    $files = @(Get-ChildItem -LiteralPath $source -Recurse -File)
+    $mb = [math]::Round((($files | Measure-Object Length -Sum).Sum) / 1MB, 1)
+    Write-Step "Copying $($files.Count) files ($mb MB) to $content..."
     New-Item -ItemType Directory -Path $content -Force | Out-Null
     & robocopy.exe $source $content /MIR /R:2 /W:5 /NP /NFL /NDL | Out-Null
     if ($LASTEXITCODE -ge 8) {{ throw "robocopy failed with exit code $LASTEXITCODE" }}
+    Write-Step 'Content copied.'
 }}
 
 Push-Location "$($SiteCode):"
 try {{
     if ($PSCmdlet.ShouldProcess($ApplicationName, 'Create the application')) {{
-{requirements}        New-CMApplication -Name $ApplicationName -Publisher {vendor} -SoftwareVersion {version} `
-            -Description {description} -LocalizedApplicationName {display} | Out-Null
+        Write-Step "Creating the application $ApplicationName..."
+{requirements}        $iconArg = @{{}}
+        if ($Icon -and (Test-Path -LiteralPath $Icon -PathType Leaf)) {{ $iconArg.IconLocationFile = $Icon }}
+        New-CMApplication -Name $ApplicationName -Publisher {vendor} -SoftwareVersion {version} `
+            -Description {description} -LocalizedApplicationName {display} @iconArg | Out-Null
+        Write-Step 'Adding the PSADT deployment type with the detection script...'
         Add-CMScriptDeploymentType -ApplicationName $ApplicationName -DeploymentTypeName "$ApplicationName (PSADT)" `
             -ContentLocation $content `
             -InstallCommand {install} `
@@ -239,15 +466,44 @@ try {{
             -RepairCommand {repair} `
             -ScriptLanguage PowerShell -ScriptText (Get-Content -LiteralPath $detection -Raw) `
             -InstallationBehaviorType {behaviour} `
-            -UserInteractionMode {visibility}{user_interaction} -RebootBehavior {restart} `
+            -UserInteractionMode {visibility}{user_interaction} -RebootBehavior {restart}{content_options} `
             -MaximumRuntimeMins {max_run} -EstimatedRuntimeMins {estimated_run}{add_requirements} | Out-Null{relations}
+    }}
+    if (-not $DistributionPointGroup) {{
+        Write-Warning 'No distribution point group: the content is not distributed. Distribute it in the console.'
     }}
     foreach ($group in $DistributionPointGroup) {{
         if ($PSCmdlet.ShouldProcess($group, 'Distribute the content')) {{
+            Write-Step "Distributing the content to $group..."
             Start-CMContentDistribution -ApplicationName $ApplicationName -DistributionPointGroupName $group
         }}
     }}
-    Write-Output "Created $ApplicationName in site $SiteCode."{return_codes}
+    # A new application always lands in the Applications root; it is moved from there.
+    $parts = @($Folder -split '[\\/]' | ForEach-Object {{ $_.Trim() }} | Where-Object {{ $_ }})
+    if ($parts.Count -and $PSCmdlet.ShouldProcess("Application\$($parts -join '\')", 'Move the application to the folder')) {{
+        try {{
+            if ($parts | Where-Object {{ $_ -in '.', '..' }}) {{ throw "the folder $Folder has a part . or .." }}
+            Write-Step "Moving the application to Applications\$($parts -join '\')..."
+            $path = "$($SiteCode):\Application"
+            foreach ($part in $parts) {{
+                if (-not (Test-Path -LiteralPath "$path\$part")) {{
+                    New-Item -Path $path -Name $part -ItemType Directory | Out-Null
+                    Write-Output "Made the folder $path\$part."
+                }}
+                $path = "$path\$part"
+            }}
+            Move-CMObject -FolderPath $path -InputObject (Get-CMApplication -Name $ApplicationName -Fast)
+            Write-Output "Moved $ApplicationName to $path."
+        }}
+        catch {{
+            Write-Warning "$ApplicationName was created, but stays in the Applications root: it could not be moved to $Folder ($($_.Exception.Message)). Move it in the console."
+        }}
+    }}{deploy}
+    if ($WhatIfPreference) {{
+        Write-Output "Dry run: nothing was created in site $SiteCode."
+    }} else {{
+        Write-Output "Created $ApplicationName in site $SiteCode."
+    }}{return_codes}
 }}
 finally {{
     Pop-Location
@@ -259,6 +515,7 @@ finally {{
         site_server = opt(info.site_server),
         site_code = opt(info.site_code),
         content_share = opt(info.content_share),
+        folder = opt(info.folder),
         groups = groups,
         package_name = quote(info.package_name),
         detect_script = quote(info.detect_script),
@@ -266,6 +523,13 @@ finally {{
         app = quote(&a.name),
         version = quote(&a.version),
         description = quote(description),
+        icon = match a.icon.as_deref() {
+            Some(rel) => format!(
+                "(Join-Path (Split-Path -Parent $Release) {})",
+                quote(&format!("Project\\{}", rel.replace('/', "\\")))
+            ),
+            None => "''".to_string(),
+        },
         install = quote(&crate::commands::line(
             DeploymentKind::Install,
             d.deploy_mode
@@ -281,10 +545,13 @@ finally {{
         return_codes = return_codes,
         lists = lists,
         others_check = others_check,
+        collections_check = collections_check,
+        deploy = deploy,
         requirements = requirements,
         add_requirements = add_requirements,
         relations = relations,
         user_interaction = user_interaction,
+        content_options = content_options,
         visibility = cm.visibility.unwrap_or_default().cmdlet(),
         restart = cm.restart.unwrap_or_default().cmdlet(),
         max_run = cm.max_run_minutes.unwrap_or(60),
@@ -303,6 +570,135 @@ finally {{
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn info<'a>(groups: &'a [String]) -> SccmInfo<'a> {
+        SccmInfo {
+            package_name: "V_A_1_x64_EN_01",
+            site_server: Some("cm"),
+            site_code: Some("CON"),
+            content_share: Some(r"\\cm\src"),
+            dp_groups: groups,
+            detect_script: "Detect-A.ps1",
+            generator: "adtwrap test",
+            folder: None,
+        }
+    }
+
+    #[test]
+    fn deployments_are_checked_first_and_made_last() {
+        use adtwrap_types::{CmDeployment, CmPurpose};
+        let mut p = Project::new(App::new("V", "A", "1"));
+        let none = render(&p, &info(&[]));
+        assert!(none.contains("$deployments = @()"));
+        assert!(
+            !none.contains("Get-CMCollection") && !none.contains("New-CMApplicationDeployment")
+        );
+        p.configmgr.deployments = vec![
+            CmDeployment {
+                collection: "Pilot's devices".into(),
+                ..Default::default()
+            },
+            CmDeployment {
+                collection: "All Workstations".into(),
+                purpose: CmPurpose::Required,
+                deadline_days: Some(3),
+                override_service_window: true,
+                ..Default::default()
+            },
+            CmDeployment::default(),
+        ];
+        let s = render(&p, &info(&[]));
+        assert!(s.contains("$deployments = @(@{ Collection = 'Pilot''s devices'; Purpose = 'Available'; Notification = 'DisplayAll'; Deadline = 0; Override = $false; Reboot = $false; New = $null }, @{ Collection = 'All Workstations'; Purpose = 'Required'; Notification = 'DisplayAll'; Deadline = 3; Override = $true; Reboot = $false; New = $null })"));
+        // Every collection is looked for before anything is copied.
+        let check = s.find("Get-CMCollection -Name $d.Collection").unwrap();
+        assert!(check < s.find("Copy the package content").unwrap());
+        // Made after the distribution and the move, a deadline only when required.
+        let deploy = s.find("New-CMApplicationDeployment @deploy").unwrap();
+        assert!(s.find("Start-CMContentDistribution").unwrap() < deploy);
+        assert!(s.find("Move-CMObject -FolderPath").unwrap() < deploy);
+        assert!(s.contains("if ($d.Purpose -eq 'Required') {\r\n                        $deploy.DeadlineDateTime = $now.AddDays($d.Deadline)"));
+        assert!(s.contains("[switch]$NoDeployment"));
+        assert!(s.contains("if (-not $NoDeployment) {"));
+        assert!(s.contains(
+            "if ($NoDeployment) {\r\n        Write-Output 'The deployments were left out"
+        ));
+        assert!(!s.contains("{{") && !s.contains("}}"));
+    }
+
+    #[test]
+    fn a_missing_collection_is_made_with_its_groups_and_folder() {
+        use adtwrap_types::{CmCollectionKind, CmDeployment, CmNewCollection};
+        let mut p = Project::new(App::new("Contoso", "Tool", "1"));
+        p.configmgr.deployments = vec![
+            CmDeployment {
+                collection: "Tool users".into(),
+                create: Some(CmNewCollection {
+                    kind: CmCollectionKind::User,
+                    folder: Some("Apps/{vendor}".into()),
+                    limiting: None,
+                    ad_groups: vec!["CORP\\App-Tool".into(), " ".into()],
+                }),
+                ..Default::default()
+            },
+            CmDeployment {
+                collection: "Tool devices".into(),
+                create: Some(CmNewCollection {
+                    folder: Some("..".into()),
+                    limiting: Some("Workstations".into()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        ];
+        let s = render(&p, &info(&[]));
+        assert!(s.contains("New = @{ Kind = 'User'; Folder = 'Apps\\Contoso'; Limiting = 'All Users'; Groups = @('CORP\\App-Tool') }"));
+        assert!(s.contains(
+            "New = @{ Kind = 'Device'; Folder = ''; Limiting = 'Workstations'; Groups = @() }"
+        ));
+        // Missing and not to be made stops it; the limiting collection must be there.
+        let check = s.find("if (-not $d.New) {").unwrap();
+        assert!(s.find("No collection named $($d.New.Limiting)").unwrap() > check);
+        assert!(check < s.find("Copy the package content").unwrap());
+        // Made, given members and moved before its deployment.
+        let made = s.find("& \"New-CM$($d.New.Kind)Collection\"").unwrap();
+        let rule = s
+            .find("& \"Add-CM$($d.New.Kind)CollectionQueryMembershipRule\"")
+            .unwrap();
+        let moved = s
+            .find("Move-CMObject -FolderPath $path -InputObject $made")
+            .unwrap();
+        let deployed = s.find("New-CMApplicationDeployment @deploy").unwrap();
+        assert!(made < rule && rule < moved && moved < deployed);
+        assert!(s.contains("SMS_R_User.SecurityGroupName = `\"$value`\""));
+        assert!(s.contains("SMS_R_System.SystemGroupName = `\"$value`\""));
+        assert!(s.contains("$path = \"$($SiteCode):\\$($d.New.Kind)Collection\""));
+    }
+
+    #[test]
+    fn content_options_go_to_the_deployment_type_only_when_set() {
+        let mut p = Project::new(App::new("V", "A", "1"));
+        let s = render(&p, &info(&[]));
+        assert!(!s.contains("-SlowNetworkDeploymentMode"));
+        assert!(!s.contains("-ContentFallback") && !s.contains("-EnableBranchCache"));
+        p.configmgr.slow_network = Some(adtwrap_types::CmSlowNetwork::Download);
+        p.configmgr.content_fallback = true;
+        p.configmgr.branch_cache = true;
+        let s = render(&p, &info(&[]));
+        assert!(s.contains(
+            "-RebootBehavior BasedOnExitCode -SlowNetworkDeploymentMode Download -ContentFallback -EnableBranchCache `"
+        ));
+    }
+
+    #[test]
+    fn a_group_list_replaces_the_groups_and_none_is_said() {
+        let groups = vec!["Corp DPs".to_string()];
+        let s = render(&Project::new(App::new("V", "A", "1")), &info(&groups));
+        assert!(s.contains("[string]$DistributionPointGroupList,"));
+        assert!(s.contains("if ($PSBoundParameters.ContainsKey('DistributionPointGroupList')) {"));
+        assert!(s.contains("$DistributionPointGroupList -split ';'"));
+        let warn = s.find("No distribution point group").unwrap();
+        assert!(warn < s.find("Start-CMContentDistribution").unwrap());
+    }
     use adtwrap_types::{App, DeployMode};
 
     #[test]
@@ -319,6 +715,7 @@ mod tests {
                 dp_groups: &groups,
                 detect_script: "Detect-7-Zip.ps1",
                 generator: "adtwrap test",
+                folder: None,
             },
         );
         assert!(s.contains("[string]$SiteCode = 'CON'"));
@@ -334,6 +731,18 @@ mod tests {
         ));
         // An application that exists already is refused before its content is touched.
         assert!(s.find("Get-CMApplication").unwrap() < s.find("robocopy.exe").unwrap());
+        // A -WhatIf run still connects, or the check above fails on a missing drive.
+        assert!(s.contains("-Root $SiteServer -WhatIf:$false -Confirm:$false"));
+        assert!(s.contains("Dry run: nothing was created"));
+        // No icon in the project: Software Center keeps its default one.
+        assert!(s.contains("[string]$Icon = ''"));
+        let mut with_icon = p.clone();
+        with_icon.app.icon = Some("Assets/AppIcon.png".into());
+        let s2 = render_for(&with_icon);
+        assert!(s2.contains(
+            r"[string]$Icon = (Join-Path (Split-Path -Parent $Release) 'Project\Assets\AppIcon.png')"
+        ));
+        assert!(s2.contains("@iconArg | Out-Null"));
         assert!(s.starts_with('\u{feff}'));
         if cfg!(windows) {
             let dir = tempfile::tempdir().unwrap();
@@ -362,6 +771,7 @@ mod tests {
                 dp_groups: &[],
                 detect_script: "Detect-P.ps1",
                 generator: "adtwrap test",
+                folder: None,
             },
         )
     }
@@ -374,7 +784,7 @@ mod tests {
         assert!(!s.contains("-DeployMode"));
         assert!(s.contains("-InstallationBehaviorType InstallForSystem"));
         assert!(
-            !s.contains("Write-Warning"),
+            !s.contains("Write-Warning 'Add these return codes"),
             "default return codes need no note"
         );
 
@@ -426,6 +836,7 @@ mod tests {
                 dp_groups: &groups,
                 detect_script: "Detect-X‚;iex('calc');‚.ps1",
                 generator: "adtwrap #> test",
+                folder: Some(r"Vendors\F‛;iex('calc');‛"),
             },
         );
         let synopsis = s.lines().nth(2).unwrap();
@@ -455,6 +866,7 @@ mod tests {
             "X‘;iex('calc');‘",
             "cm01’;iex('calc');’",
             "Detect-X‚;iex('calc');‚.ps1",
+            r"Vendors\F‛;iex('calc');‛",
         ] {
             // The script's line endings become CRLF, inside strings too; that only
             // changes the line breaks.
@@ -464,6 +876,69 @@ mod tests {
                 .any(|s| s.replace('\r', "") == v.replace('\r', ""));
             assert!(found, "{v}: {:?}", parsed.strings);
         }
+    }
+
+    #[test]
+    fn the_folder_is_filled_in_and_checked() {
+        let f = |t| folder_path(t, "Igor Pavlov", "7-Zip");
+        assert_eq!(f(""), Ok(None));
+        assert_eq!(f(r" \ / "), Ok(None));
+        assert_eq!(
+            f(r"Vendors\{vendor}"),
+            Ok(Some(r"Vendors\Igor Pavlov".into()))
+        );
+        assert_eq!(
+            f(r"/Apps//{vendor}/{name}\ "),
+            Ok(Some(r"Apps\Igor Pavlov\7-Zip".into()))
+        );
+        assert!(f(r"Apps\..\Other").is_err());
+        assert!(f(r"Apps\.").is_err());
+        assert!(f("Apps\\A:B").is_err());
+        assert!(f("Apps\\A\nB").is_err());
+        assert!(folder_path("{vendor}", "Bad|Vendor", "x").is_err());
+    }
+
+    #[test]
+    fn the_application_is_moved_to_its_folder_after_it_is_made() {
+        let p = Project::new(App::new("V", "A", "1.0"));
+        let none = render_for(&p);
+        assert!(none.contains("[string]$Folder = ''"));
+        let s = render(
+            &p,
+            &SccmInfo {
+                package_name: "V_A_1.0",
+                site_server: Some("cm01"),
+                site_code: Some("CON"),
+                content_share: Some(r"\\cm01\Sources"),
+                dp_groups: &[],
+                detect_script: "Detect-A.ps1",
+                generator: "adtwrap test",
+                folder: Some(r"Vendors\V"),
+            },
+        );
+        assert!(s.contains(r"[string]$Folder = 'Vendors\V'"));
+        // Made and distributed first; only then moved, and a failed move is a warning.
+        let made = s.find("New-CMApplication -Name").unwrap();
+        let moved = s.find("Move-CMObject -FolderPath").unwrap();
+        assert!(made < moved && s.find("Start-CMContentDistribution").unwrap() < moved);
+        assert!(s.contains("'Move the application to the folder'"));
+        // Each step says when it starts, in order, for the log in the window.
+        let steps = [
+            "Write-Step \"Connecting to site",
+            "Write-Step \"Checking that no application",
+            "Write-Step \"Copying $($files.Count) files",
+            "Write-Step \"Creating the application",
+            "Write-Step 'Adding the PSADT deployment type",
+            "Write-Step \"Distributing the content",
+            "Write-Step \"Moving the application",
+        ];
+        // The module is loaded with -WhatIf set aside, and the dry run put back after.
+        let load = s.find("Import-Module").unwrap();
+        assert!(s[..load].contains("$WhatIfPreference = $false"));
+        assert!(s[load..].contains("$WhatIfPreference = $dryRun"));
+        let at: Vec<usize> = steps.iter().map(|t| s.find(t).expect(t)).collect();
+        assert!(at.windows(2).all(|w| w[0] < w[1]), "{at:?}");
+        assert!(s.contains("stays in the Applications root"));
     }
 
     #[test]

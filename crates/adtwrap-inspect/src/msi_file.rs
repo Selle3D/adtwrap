@@ -1,7 +1,6 @@
 //! MSI: summary information, the Property table, the File table and the Icon table.
 
 use std::collections::HashMap;
-use std::io::Read;
 use std::path::Path;
 
 use msi::{Package, Select};
@@ -67,18 +66,16 @@ pub fn read(path: &Path, info: &mut InstallerInfo) -> Result<(), String> {
     let icon_name = get("ARPPRODUCTICON").or_else(|| first_icon(&mut pkg));
     if let Some(name) = icon_name {
         let stream = format!("Icon.{name}");
-        if let Ok(mut reader) = pkg.read_stream(&stream) {
-            let mut bytes = Vec::new();
-            if reader.read_to_end(&mut bytes).is_ok()
-                && let Some(png) = icon::from_ico_or_exe(&bytes)
-            {
-                info.icon_png = Some(png);
-                info.icon_source = Some(if props.contains_key("ARPPRODUCTICON") {
-                    "MSI Icon table (ARPPRODUCTICON)".into()
-                } else {
-                    format!("MSI Icon table ({name})")
-                });
-            }
+        if let Ok(reader) = pkg.read_stream(&stream)
+            && let Ok(bytes) = crate::read_limited(reader, crate::MAX_ICON)
+            && let Some(png) = icon::from_ico_or_exe(&bytes)
+        {
+            info.icon_png = Some(png);
+            info.icon_source = Some(if props.contains_key("ARPPRODUCTICON") {
+                "MSI Icon table (ARPPRODUCTICON)".into()
+            } else {
+                format!("MSI Icon table ({name})")
+            });
         }
     }
 
@@ -170,24 +167,18 @@ fn program_icon<F: std::io::Read + std::io::Seek>(
         })
         .collect();
     for cab_name in cabinets {
-        let mut bytes = Vec::new();
-        if pkg
-            .read_stream(&cab_name)
-            .ok()?
-            .read_to_end(&mut bytes)
-            .is_err()
-        {
+        let Ok(bytes) = crate::read_limited(pkg.read_stream(&cab_name).ok()?, crate::MAX_BLOB)
+        else {
             continue;
-        }
+        };
         let Ok(mut cab) = cab::Cabinet::new(std::io::Cursor::new(bytes)) else {
             continue;
         };
         for (key, name, _, _) in &ranked {
-            let Ok(mut reader) = cab.read_file(key) else {
+            let Ok(reader) = cab.read_file(key) else {
                 continue;
             };
-            let mut exe = Vec::new();
-            if reader.read_to_end(&mut exe).is_ok()
+            if let Ok(exe) = crate::read_limited(reader, crate::MAX_BLOB)
                 && let Some(png) = crate::exe::icon_png(&exe)
             {
                 return Some((name.clone(), png));

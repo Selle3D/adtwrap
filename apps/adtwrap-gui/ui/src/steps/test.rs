@@ -52,6 +52,7 @@ pub fn test_options(c: Ctx) -> serde_json::Value {
         checks,
         keep_open,
         previous,
+        prerequisites_first,
     } = c.test_choices;
     // The new-logon check is only sent while there is a per-user part.
     let per_user = c
@@ -74,7 +75,7 @@ pub fn test_options(c: Ctx) -> serde_json::Value {
     } else {
         earlier.into()
     };
-    json!({ "place": place.get_untracked(), "steps": steps, "networking": network.get_untracked(), "keep_open": keep_open.get_untracked(), "previous": earlier, "footprint": footprint.get_untracked(), "checks": checks })
+    json!({ "place": place.get_untracked(), "steps": steps, "networking": network.get_untracked(), "keep_open": keep_open.get_untracked(), "previous": earlier, "footprint": footprint.get_untracked(), "checks": checks, "prerequisites_first": prerequisites_first.get_untracked() })
 }
 
 pub(crate) const SEQUENCES: &[(&str, &str)] = &[
@@ -98,8 +99,13 @@ fn test_section() -> impl IntoView {
         checks,
         keep_open,
         previous,
+        prerequisites_first,
     } = c.test_choices;
     // The new-logon check is only offered while there is a per-user part.
+    let has_prerequisites = move || {
+        c.project
+            .with(|p| p.as_ref().is_some_and(|p| !p.prerequisites.is_empty()))
+    };
     let per_user = move || {
         c.project
             .with(|p| p.as_ref().is_some_and(|p| p.per_user.is_active()))
@@ -172,6 +178,24 @@ fn test_section() -> impl IntoView {
                 return view! { <p class="note">"No test runs recorded yet."</p> }.into_any();
             }
             let read_only = c.read_only();
+            let framework = c.project.with_untracked(|p| {
+                p.as_ref()
+                    .and_then(|p| p.source.as_ref())
+                    .and_then(|s| s.framework.clone())
+            });
+            let open_logs = move |_| {
+                let Some(dir) = c.project_dir() else { return };
+                spawn_local(async move {
+                    if let Err(e) = api::run(
+                        "open_package_folder",
+                        json!({ "project_dir": dir, "folder": "test-logs" }),
+                    )
+                    .await
+                    {
+                        c.say(e);
+                    }
+                });
+            };
             let rows = list
                 .into_iter()
                 .enumerate()
@@ -209,12 +233,36 @@ fn test_section() -> impl IntoView {
                         }
                         .into_any(),
                     };
-                    let has_detail = fp.is_some() || t.check.is_some() || t.screenshot.is_some();
+                    let meaning = (!good)
+                        .then(|| adtwrap_types::exit_codes::explain(t.exit_code, framework.as_deref()))
+                        .flatten();
+                    let has_detail = fp.is_some()
+                        || t.check.is_some()
+                        || t.screenshot.is_some()
+                        || meaning.is_some()
+                        || t.logs.is_some();
                     let check = t.check.clone();
                     let shot = t.screenshot.clone();
+                    let logs = t.logs.clone();
+                    let code = t.exit_code;
+                    let code_cell = match &meaning {
+                        None => view! { <span class=if good { "badge ok" } else { "badge warn" }>{code}</span> }.into_any(),
+                        Some(m) => view! {
+                            <button type="button" class="linkish" title=m.clone() aria-expanded=move || open().to_string() on:click=toggle>
+                                <span class="badge warn">{code}</span>" "{move || if open() { "▾" } else { "▸" }}</button>
+                        }
+                        .into_any(),
+                    };
                     let detail = has_detail.then(|| {
                         view! { <Show when=open>
                             <tr class="fp-detail"><td colspan="9">
+                                {meaning.clone().map(|m| view! {
+                                    <p class="warn-text"><strong>{format!("Exit code {code}")}</strong>": "{m}</p>
+                                })}
+                                {logs.clone().map(|z| view! {
+                                    <p class="note">"Logs of this run: "<span class="mono">{format!("Documentation\\{}", z.replace('/', "\\"))}</span>" "
+                                        <button type="button" class="btn small" on:click=open_logs>"Open the logs folder"</button></p>
+                                })}
                                 {check.clone().map(|ch| view! {
                                     <p class=if ch.passed { "note" } else { "warn-text" }>
                                         <strong>{ch.name.clone()}</strong>": "{ch.detail.clone()}</p>
@@ -227,7 +275,7 @@ fn test_section() -> impl IntoView {
                     view! {
                         <tr>
                             <td>{t.when}</td><td>{t.place}</td><td>{t.kind}</td><td>{t.mode}</td>
-                            <td><span class=if good { "badge ok" } else { "badge warn" }>{t.exit_code}</span></td>
+                            <td>{code_cell}</td>
                             <td>{t.detection}</td><td>{time}</td><td>{cell}</td><td>{check_cell}</td>
                         </tr>
                         {detail}
@@ -448,6 +496,10 @@ fn test_section() -> impl IntoView {
                 </Show>
                 <label class="toggle" style="margin-top:6px"><input type="checkbox" prop:checked=footprint on:change=move |ev| footprint.set(event_target_checked(&ev)) />
                     <span>"Check for leftovers"<small>"Records what every step changes (about 15 seconds per step). An uninstall that leaves files, registry entries, services or tasks behind fails."</small></span></label>
+                <Show when=move || !session_mode() && has_prerequisites()>
+                    <label class="toggle" style="margin-top:6px"><input type="checkbox" prop:checked=prerequisites_first on:change=move |ev| prerequisites_first.set(event_target_checked(&ev)) />
+                        <span>"Install the prerequisites first"<small>"Before the first step, so an uninstall is judged without them: the package keeps them on purpose. Off, the run shows the package install them itself, and an uninstall counts them as left behind."</small></span></label>
+                </Show>
                 <Show when=move || !session_mode()>
                     <div class="field mt-10">
                         <label>"Also check"</label>
@@ -483,6 +535,27 @@ fn test_section() -> impl IntoView {
                         {move || if running.get() { "Running…" } else { "Run test" }}</button>
                     <button class="btn" type="button" prop:disabled=cannot_run on:click=move |_| c.build_and_test()
                         title="Builds first, then runs the test in Windows Sandbox (Ctrl+Shift+B)">"Build and test"</button>
+                    <Show when=move || place.get() == "sandbox" && !running.get()>
+                        <button class="btn ghost" type="button" title="Closes a Windows Sandbox that is still open, such as one kept open after a test; Windows runs one at a time"
+                            on:click=move |_| c.confirm_final(
+                                "Close the open sandbox",
+                                "Every open Windows Sandbox is closed, also one you started yourself, and what is in it is lost.",
+                                "Close it",
+                                move || spawn_local(async move {
+                                    match api::call::<(usize, bool)>("stop_sandboxes", json!({})).await {
+                                        Ok((n, left)) => {
+                                            c.say(match (n, left) {
+                                                (_, true) => "A sandbox window is still open that adtwrap cannot close; close it yourself".to_string(),
+                                                (0, false) => "No Windows Sandbox is open".to_string(),
+                                                (n, false) => format!("Closed {n} Windows Sandbox(es)"),
+                                            });
+                                            c.load_tests();
+                                        }
+                                        Err(e) => c.say(e),
+                                    }
+                                }),
+                            )>"Close the open sandbox…"</button>
+                    </Show>
                     <Show when=move || c.building.get() && c.test_after_build.get()>
                         <button class="btn" type="button" on:click=move |_| c.test_after_build.set(false)
                             title="The build finishes and is kept; the test is not started">"Cancel test"</button>

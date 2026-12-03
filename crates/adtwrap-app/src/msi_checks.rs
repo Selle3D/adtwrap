@@ -13,6 +13,7 @@ pub fn validate_all(
 ) -> Vec<Diagnostic> {
     let mut out = adtwrap_core::validate::validate(project, catalog, root, package_files);
     out.extend(transform_checks(project, root));
+    out.extend(crate::prereq::checks(project, root));
     out
 }
 
@@ -97,9 +98,14 @@ fn uses_code(project: &Project, code: &str) -> Vec<&'static str> {
         })
     };
     let mut out = Vec::new();
-    if project.detection.iter().any(|r| {
-        matches!(r, DetectionRule::Msi { product_code, .. } if product_code.eq_ignore_ascii_case(code))
-    }) {
+    if project
+        .detection
+        .iter()
+        .chain(project.variants.iter().flat_map(|v| v.detection.iter()))
+        .any(|r| {
+            matches!(r, DetectionRule::Msi { product_code, .. } if product_code.eq_ignore_ascii_case(code))
+        })
+    {
         out.push("detection");
     }
     if by_code(&project.uninstall) {

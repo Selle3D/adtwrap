@@ -312,6 +312,7 @@ pub fn editor(
         });
     };
     let read_only = Signal::derive(move || !writable.get());
+    let big = RwSignal::new(false);
     view! {
         <h4 class="script-head">{title}
             <span class="save-state" hidden=move || text.with(Option::is_none)>
@@ -330,7 +331,13 @@ pub fn editor(
                 <button class="btn small ghost" type="button" prop:disabled=read_only on:click=remove>{remove_label}</button>
             }.into_any(),
             (true, Some(t)) => view! {
-                <CodeEditor value=Signal::stored(t) read_only=read_only on_change=on_change height="420px" />
+                // Expanded, it fills the window; Esc or the button brings it back.
+                <div class="code-frame" class:expanded=move || big.get()
+                    on:keydown=move |ev| if ev.key() == "Escape" && big.get_untracked() { big.set(false) }>
+                    <button class="btn small code-expand" type="button" on:click=move |_| big.update(|b| *b = !*b)>
+                        {move || if big.get() { "Shrink (Esc)" } else { "Expand" }}</button>
+                    <CodeEditor value=Signal::stored(t) read_only=read_only on_change=on_change height="calc(100vh - 260px)" />
+                </div>
                 {move || problems.get().into_iter().map(|p| view! { <p class="warn-text">{p}</p> }).collect_view()}
                 <div class="row-actions">
                     <button class="btn small" type="button" on:click=move |_| text.set(None)>"Close the editor"</button>

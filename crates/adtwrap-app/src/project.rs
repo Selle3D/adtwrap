@@ -23,6 +23,7 @@ const TABLE_ARRAYS: &[&str] = &[
     "detection",
     "upgrade",
     "variants",
+    "prerequisites",
 ];
 
 /// Writes `project` into the project file at `project_dir`, touching only the keys whose
@@ -50,6 +51,64 @@ pub fn save_project(project_dir: &Path, project: &Project) -> Result<Project> {
         }
     }
     Ok(ed.save()?)
+}
+
+/// Writes what changed from `base` (the project as the window last read it) to `project`
+/// into the project file, and keeps what changed in the file meanwhile: an import from the
+/// command line, an edit by hand. Where both changed the same value, the window's wins.
+/// Returns the project as the file holds it then.
+pub fn save_project_since(
+    project_dir: &Path,
+    base: &Project,
+    project: &Project,
+) -> Result<Project> {
+    let pd = ProjectDir::open(project_dir)?;
+    if pd.project == *base {
+        return save_project(project_dir, project);
+    }
+    let mut merged = serde_json::to_value(&pd.project).expect("project serialises");
+    merge_changes(
+        &mut merged,
+        &serde_json::to_value(base).expect("project serialises"),
+        &serde_json::to_value(project).expect("project serialises"),
+    );
+    let merged: Project = serde_json::from_value(merged).map_err(|e| {
+        crate::Error::Other(format!(
+            "the outside change and the window's do not fit together: {e}"
+        ))
+    })?;
+    save_project(project_dir, &merged)
+}
+
+/// Puts into `disk` what differs from `base` to `ours`, table by table.
+fn merge_changes(disk: &mut Value, base: &Value, ours: &Value) {
+    match (disk, base, ours) {
+        (Value::Object(d), Value::Object(b), Value::Object(o)) => {
+            for key in keys(b, o) {
+                match (b.get(&key), o.get(&key)) {
+                    (x, y) if x == y => {}
+                    (Some(x), Some(y)) => match d.get_mut(&key) {
+                        Some(dv) => merge_changes(dv, x, y),
+                        None => {
+                            d.insert(key, y.clone());
+                        }
+                    },
+                    (_, Some(y)) => {
+                        d.insert(key, y.clone());
+                    }
+                    (Some(_), None) => {
+                        d.remove(&key);
+                    }
+                    (None, None) => {}
+                }
+            }
+        }
+        (d, b, o) => {
+            if b != o {
+                *d = o.clone();
+            }
+        }
+    }
 }
 
 fn keys(a: &serde_json::Map<String, Value>, b: &serde_json::Map<String, Value>) -> Vec<String> {
@@ -336,6 +395,49 @@ fn keys_of(p: &[String]) -> Vec<&str> {
 mod tests {
     use super::*;
     use adtwrap_types::{Action, App, Phase};
+
+    /// The window saves what it changed since it read the file; what changed in the file
+    /// meanwhile stays.
+    #[test]
+    fn a_save_keeps_what_changed_outside_the_window() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = Project::new(App::new("V", "N", "1.0"));
+        ProjectDir::create(tmp.path(), base.clone()).unwrap();
+
+        // Outside: the language and a step.
+        let mut outside = base.clone();
+        outside.app.lang = "DE".into();
+        outside
+            .install
+            .push(Action::command(Phase::Main, "Start-ADTMsiProcess", "msi"));
+        save_project(tmp.path(), &outside).unwrap();
+
+        // The window, from the base: the description and the countdown.
+        let mut ours = base.clone();
+        ours.app.description = Some("Notes".into());
+        ours.behaviour.close_countdown = 120;
+        let saved = save_project_since(tmp.path(), &base, &ours).unwrap();
+        assert_eq!(saved.app.lang, "DE");
+        assert_eq!(saved.install.len(), 1);
+        assert_eq!(saved.app.description.as_deref(), Some("Notes"));
+        assert_eq!(saved.behaviour.close_countdown, 120);
+        assert_eq!(ProjectDir::open(tmp.path()).unwrap().project, saved);
+
+        // Both changed the same value: the window's wins.
+        let base = saved.clone();
+        let mut outside = saved.clone();
+        outside.app.lang = "FR".into();
+        save_project(tmp.path(), &outside).unwrap();
+        let mut ours = base.clone();
+        ours.app.lang = "SV".into();
+        assert_eq!(
+            save_project_since(tmp.path(), &base, &ours)
+                .unwrap()
+                .app
+                .lang,
+            "SV"
+        );
+    }
 
     #[test]
     fn save_keeps_comments_and_writes_only_changes() {

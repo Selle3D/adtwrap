@@ -380,6 +380,135 @@ fn checklist() -> impl IntoView {
     }
 }
 
+/// Review and approval of the current build. An approval covers one build: a new build
+/// needs a new one. Where the company requires it, publishing waits for an approval by
+/// someone other than the packager who built it.
+fn approval() -> impl IntoView {
+    let c = ctx();
+    let view_state = RwSignal::new(None::<serde_json::Value>);
+    let note = RwSignal::new(String::new());
+    let busy = RwSignal::new(false);
+    if let Some(dir) = c.project_dir() {
+        spawn_local(async move {
+            match api::call::<serde_json::Value>("approval_state", json!({ "project_dir": dir }))
+                .await
+            {
+                Ok(v) => view_state.try_set(Some(v)),
+                Err(e) => {
+                    c.say(e);
+                    None
+                }
+            };
+        });
+    }
+    let approve = move |_| {
+        let Some(dir) = c.project_dir() else { return };
+        busy.set(true);
+        let text = note.get_untracked();
+        spawn_local(async move {
+            match api::call::<serde_json::Value>(
+                "approve",
+                json!({ "project_dir": dir, "note": text }),
+            )
+            .await
+            {
+                Ok(v) => {
+                    view_state.try_set(Some(v));
+                    note.try_set(String::new());
+                    c.say("Approved");
+                    // The button that had focus is gone: focus goes to what it says now.
+                    request_animation_frame(|| {
+                        use wasm_bindgen::JsCast;
+                        if let Some(el) = web_sys::window()
+                            .and_then(|w| w.document())
+                            .and_then(|d| d.get_element_by_id("approval-status"))
+                            .and_then(|e| e.dyn_into::<web_sys::HtmlElement>().ok())
+                        {
+                            let _ = el.focus();
+                        }
+                    });
+                }
+                Err(e) => c.say(e),
+            }
+            busy.try_set(false);
+        });
+    };
+    let s = |v: &serde_json::Value, k: &str| {
+        v.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string()
+    };
+    let body = move || {
+        let Some(v) = view_state.get() else {
+            return view! { <p class="hint">"Reading…"</p> }.into_any();
+        };
+        let required = v.get("required").and_then(|x| x.as_bool()).unwrap_or(false);
+        let user = s(&v, "user");
+        let a = v.get("approval").cloned().unwrap_or_default();
+        let built_by = s(&v, "built_by");
+        let (class, text) = match s(&v, "state").as_str() {
+            "not_built" => (
+                "badge",
+                "Build the package first; an approval covers one build.".to_string(),
+            ),
+            "approved" => (
+                "badge ok",
+                format!(
+                    "Approved by {} on {}{}",
+                    s(&a, "by"),
+                    s(&a, "at").get(..16).unwrap_or("").replace('T', " "),
+                    match s(&a, "note") {
+                        n if n.is_empty() => String::new(),
+                        n => format!(": {n}"),
+                    }
+                ),
+            ),
+            "stale" => (
+                "badge warn",
+                format!("{} approved an earlier build, not this one.", s(&a, "by")),
+            ),
+            _ => (
+                "badge warn",
+                format!("Not approved yet. Built by {built_by}."),
+            ),
+        };
+        let built = s(&v, "state") != "not_built";
+        // Accounts, as the check that refuses it compares; a build without one is built
+        // again before anyone approves it.
+        let built_account = s(&v, "built_account");
+        let own = required
+            && (built_account.is_empty()
+                || built_account
+                    .trim()
+                    .eq_ignore_ascii_case(s(&v, "account").trim()));
+        let can = built && !own && !c.read_only() && s(&v, "state") != "approved";
+        view! {
+            <p><span id="approval-status" tabindex="-1" class=class>{text}</span></p>
+            {required.then(|| view! { <p class="note">"The company requires an approval by someone other than the packager who built it before publishing."</p> })}
+            {(own && s(&v, "state") != "approved").then(|| view! { <p class="hint">{if built_account.is_empty() { "Build the package again before it is approved: this build does not say which Windows account built it.".to_string() } else { format!("You built this package ({user}); someone else approves it.") }}</p> })}
+            <Show when=move || can>
+                <div class="grid mt-12">
+                    <div class="field wide">
+                        <label for="approval-note">"What you reviewed (optional)"</label>
+                        <input id="approval-note" type="text" prop:value=move || note.get()
+                            on:input=move |ev| note.set(event_target_value(&ev)) />
+                    </div>
+                </div>
+                <div class="row-actions">
+                    <button type="button" class="btn small" prop:disabled=move || busy.get() on:click=approve>
+                        {format!("Approve as {user}")}</button>
+                </div>
+            </Show>
+        }
+        .into_any()
+    };
+    view! {
+        <section class="group">
+            <h3>"Review and approval"</h3>
+            {body}
+            <p class="note">"The approval holds the SHA-256 of the build's manifest, which lists every file of the release. The packaging report records it."</p>
+        </section>
+    }
+}
+
 /// The Intune values, page by page, each with its own Copy and one for them all.
 fn intune_values(values: Vec<IntuneValue>) -> impl IntoView {
     let c = ctx();
@@ -453,6 +582,11 @@ fn publish_line(line: &str) -> &'static str {
         "warn"
     } else if line.starts_with("adtwrap:") {
         "dim"
+    } else if line.starts_with("Created ")
+        || line.starts_with("Moved ")
+        || line.starts_with("Deployed ")
+    {
+        "ok"
     } else {
         ""
     }
@@ -737,13 +871,260 @@ fn intune_card() -> impl IntoView {
     }
 }
 
-pub fn view() -> impl IntoView {
+/// Shows `path` in Explorer.
+fn show_in_explorer(c: Ctx, path: String) -> impl Fn(web_sys::MouseEvent) + Clone + 'static {
+    move |_| {
+        let p = path.clone();
+        spawn_local(async move {
+            if let Err(e) = api::run("show_in_explorer", json!({ "path": p })).await {
+                c.say(e);
+            }
+        });
+    }
+}
+
+/// The Status section of the Configuration Manager tab: the application's content and
+/// deployments as the site has them, read on request and after a publish.
+fn sccm_status(refresh: RwSignal<u64>) -> impl IntoView {
+    use crate::dto::SccmStatus;
     let c = ctx();
-    c.span.set(None);
+    let status = RwSignal::new(None::<Result<SccmStatus, String>>);
+    let reading = RwSignal::new(false);
+    let read = move || {
+        let Some(dir) = c.project_dir() else { return };
+        reading.set(true);
+        spawn_local(async move {
+            let r =
+                api::call::<SccmStatus>("sccm_status", json!({ "project_dir": dir.clone() })).await;
+            reading.try_set(false);
+            if c.project_dir().as_deref() == Some(dir.as_str()) {
+                status.try_set(Some(r));
+            }
+        });
+    };
+    // A publish that made the application bumps `refresh`; the first run reads nothing.
+    Effect::new(move |seen: Option<u64>| {
+        let n = refresh.get();
+        if seen.is_some_and(|s| s != n) {
+            read();
+        }
+        n
+    });
+    let count = |n: i64, of: i64| {
+        if of > 0 {
+            format!("{n} of {of}")
+        } else {
+            n.to_string()
+        }
+    };
+    let body = move || {
+        status.get().map(|r| match r {
+            Err(e) => view! { <p class="field-error" role="alert">{e}</p> }.into_any(),
+            Ok(s) if !s.found => view! { <p class="note">"Not in the site: no application of the package's name."</p> }.into_any(),
+            Ok(s) => {
+                let content = match s.content {
+                    None => view! { <tr><td>"Content"</td><td colspan="4">"Not distributed to any distribution point yet."</td></tr> }.into_any(),
+                    Some(x) => view! {
+                        <tr>
+                            <td>"Content"</td>
+                            <td class:ok={x.targeted > 0 && x.success == x.targeted}>{count(x.success, x.targeted)}" distribution points"</td>
+                            <td>{x.in_progress}</td>
+                            <td class:err-text={x.errors > 0}>{x.errors}</td>
+                            <td>{x.unknown}</td>
+                        </tr>
+                    }.into_any(),
+                };
+                let deployments = s.deployments.into_iter().map(|d| {
+                    let what = format!("{} to {}", if d.required { "Required" } else { "Available" }, d.collection);
+                    if d.summarized {
+                        view! {
+                            <tr>
+                                <td>{what}</td>
+                                <td class:ok={d.targeted > 0 && d.success == d.targeted}>{format!("{} installed", count(d.success, d.targeted))}</td>
+                                <td>{d.in_progress}</td>
+                                <td class:err-text={d.errors > 0}>{d.errors}</td>
+                                <td>{d.unknown + d.other}</td>
+                            </tr>
+                        }.into_any()
+                    } else {
+                        view! { <tr><td>{what}</td><td colspan="4">"Not summarized by the site yet: the counts come once clients report."</td></tr> }.into_any()
+                    }
+                }).collect_view();
+                view! {
+                    <div class="tablewrap"><table class="list">
+                        <thead><tr><th>""</th><th>"Done"</th><th>"In progress"</th><th>"Errors"</th><th>"Unknown"</th></tr></thead>
+                        <tbody>{content}{deployments}</tbody>
+                    </table></div>
+                }.into_any()
+            }
+        })
+    };
+    view! {
+        <section class="group">
+            <h3>"Status"</h3>
+            <p class="note gap-below">"The application as the site has it: the content on the distribution points and each deployment, as the console counts them."</p>
+            {body}
+            <div class="row-actions">
+                <button class="btn small" type="button" prop:disabled=move || reading.get() on:click=move |_| read()>
+                    {move || if reading.get() { "Reading…" } else { "Refresh status" }}</button>
+            </div>
+        </section>
+    }
+}
+
+/// What the tab of the deployment tool `tool` is called.
+pub fn tool_title(tool: &str) -> &'static str {
+    match tool {
+        "sccm" => "Configuration Manager",
+        "intune" => "Intune",
+        _ => "Workspace ONE",
+    }
+}
+
+/// The Configuration Manager tab: what the package gives the application, then the
+/// publish with the choices made for it alone.
+fn sccm_tab() -> impl IntoView {
+    let c = ctx();
     let info = c.release;
     let log = c.publish_log;
     let running = c.publishing;
-    c.load_release(false);
+    // The console folder: the company's for the package until the packager picks another.
+    let folder = RwSignal::new(String::new());
+    let folder_touched = RwSignal::new(false);
+    Effect::new(move |_| {
+        let default = info.with(|i| i.as_ref().and_then(|i| i.sccm_folder.clone()));
+        if !folder_touched.get_untracked() {
+            folder.set(default.unwrap_or_default());
+        }
+    });
+    let folders = RwSignal::new(Vec::<String>::new());
+    let folders_note = RwSignal::new(None::<Result<String, String>>);
+    let reading = RwSignal::new(false);
+    let read_folders = move |_| {
+        let Some(dir) = c.project_dir() else { return };
+        reading.set(true);
+        folders_note.set(None);
+        spawn_local(async move {
+            let r: Result<Vec<String>, String> =
+                api::call("sccm_folders", json!({ "project_dir": dir })).await;
+            reading.try_set(false);
+            folders_note.try_set(Some(match r {
+                Ok(list) => {
+                    let text = match list.len() {
+                        0 => "The site has no application folders yet.".to_string(),
+                        1 => "1 folder read from the site.".to_string(),
+                        n => format!("{n} folders read from the site."),
+                    };
+                    folders.try_set(list);
+                    Ok(text)
+                }
+                Err(e) => Err(e),
+            }));
+        });
+    };
+    // The distribution point groups: the company's, ticked, until the packager changes them;
+    // the site's others, read on request, unticked.
+    let groups = RwSignal::new(Vec::<(String, bool)>::new());
+    let groups_touched = RwSignal::new(false);
+    Effect::new(move |_| {
+        let company = info.with(|i| {
+            i.as_ref()
+                .map(|i| i.sccm_dp_groups.clone())
+                .unwrap_or_default()
+        });
+        if groups_touched.get_untracked() {
+            return;
+        }
+        groups.update(|list| {
+            let read: Vec<(String, bool)> = list
+                .iter()
+                .filter(|(g, _)| !company.contains(g))
+                .map(|(g, _)| (g.clone(), false))
+                .collect();
+            *list = company.into_iter().map(|g| (g, true)).chain(read).collect();
+        });
+    });
+    let groups_note = RwSignal::new(None::<Result<String, String>>);
+    let reading_groups = RwSignal::new(false);
+    let read_groups = move |_| {
+        let Some(dir) = c.project_dir() else { return };
+        reading_groups.set(true);
+        groups_note.set(None);
+        spawn_local(async move {
+            let r: Result<Vec<String>, String> =
+                api::call("sccm_dp_groups", json!({ "project_dir": dir })).await;
+            reading_groups.try_set(false);
+            groups_note.try_set(Some(r.map(|read| {
+                let text = match read.len() {
+                    0 => "The site has no distribution point groups.".to_string(),
+                    1 => "1 distribution point group read from the site.".to_string(),
+                    n => format!("{n} distribution point groups read from the site."),
+                };
+                groups.update(|list| {
+                    for g in read {
+                        if !list.iter().any(|(x, _)| *x == g) {
+                            list.push((g, false));
+                        }
+                    }
+                });
+                text
+            })));
+        });
+    };
+    let chosen = move || {
+        groups.with(|l| {
+            l.iter()
+                .filter(|(_, on)| *on)
+                .map(|(g, _)| g.clone())
+                .collect::<Vec<_>>()
+        })
+    };
+    let group_names = move || groups.with(|l| l.iter().map(|(g, _)| g.clone()).collect::<Vec<_>>());
+    let group_row = move |g: String| {
+        let (a, b) = (g.clone(), g.clone());
+        view! {
+            <label class="toggle">
+                <input type="checkbox" prop:disabled=move || running.get()
+                    prop:checked=move || groups.with(|l| l.iter().any(|(x, on)| *x == a && *on))
+                    on:change=move |ev| {
+                        let on = event_target_checked(&ev);
+                        groups_touched.set(true);
+                        groups.update(|l| if let Some(x) = l.iter_mut().find(|(x, _)| *x == b) { x.1 = on });
+                    } />
+                <span>{g}</span>
+            </label>
+        }
+    };
+    // The package's deployments, each as the question before a publish names it.
+    let deployments = move || {
+        c.project.with(|p| {
+            p.as_ref()
+                .map(|p| {
+                    p.configmgr
+                        .deployments
+                        .iter()
+                        .filter(|d| !d.collection.trim().is_empty())
+                        .map(|d| match d.purpose {
+                            adtwrap_types::CmPurpose::Available => {
+                                format!("Available to {}", d.collection.trim())
+                            }
+                            adtwrap_types::CmPurpose::Required => format!(
+                                "REQUIRED to {}, deadline {}",
+                                d.collection.trim(),
+                                match d.deadline_days.unwrap_or(0) {
+                                    0 => "as soon as possible".to_string(),
+                                    n => format!("in {n} day(s)"),
+                                }
+                            ),
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default()
+        })
+    };
+    let deploy = RwSignal::new(true);
+    // Bumped when a publish made the application, so Status reads it.
+    let published = RwSignal::new(0u64);
     let sccm = move |what_if: bool| {
         let Some(dir) = c.project_dir() else { return };
         running.set(true);
@@ -752,10 +1133,13 @@ pub fn view() -> impl IntoView {
         c.publish_target.set("sccm");
         c.publish_result.set(None);
         let name = c.package_name();
+        let folder = folder.get_untracked().trim().to_string();
+        let dp_groups = untrack(chosen);
+        let no_deployment = !deploy.get_untracked();
         spawn_local(async move {
             let r = api::run(
                 "publish_sccm",
-                json!({ "project_dir": dir.clone(), "what_if": what_if }),
+                json!({ "project_dir": dir.clone(), "what_if": what_if, "folder": folder, "dp_groups": dp_groups, "no_deployment": no_deployment }),
             )
             .await;
             let took = c.publish_timer.stop();
@@ -779,6 +1163,7 @@ pub fn view() -> impl IntoView {
                     c.check_index();
                     if here {
                         c.published.set(true);
+                        published.update(|n| *n += 1);
                     }
                     Ok(text)
                 }
@@ -804,10 +1189,21 @@ pub fn view() -> impl IntoView {
     };
     // Asked first: it creates the application and distributes it, where Undo does not reach.
     let sccm_publish = move || {
+        let distribution = match untrack(chosen).as_slice() {
+            [] => "It distributes the content to no distribution point group.".to_string(),
+            g => format!("It distributes the content to {}.", g.join(", ")),
+        };
+        let deployed = match untrack(deployments) {
+            list if list.is_empty() => String::new(),
+            _ if !deploy.get_untracked() => {
+                " It deploys it nowhere: Create the deployments is off.".to_string()
+            }
+            list => format!(" Then it deploys it:\n• {}", list.join("\n• ")),
+        };
         c.confirm_final(
             "Publish to Configuration Manager",
             format!(
-                "Publish-SCCM.ps1 copies {} to the company's content share, creates the application with its deployment type and detection script, and distributes it.\n\n{}",
+                "Publish-SCCM.ps1 copies {} to the company's content share and creates the application with its deployment type and detection script. {distribution}{deployed}\n\n{}",
                 c.package_name(),
                 open_checks(c)
             ),
@@ -815,17 +1211,105 @@ pub fn view() -> impl IntoView {
             move || sccm(false),
         );
     };
-    let show = move |path: Option<String>| {
-        move |_| {
-            if let Some(p) = path.clone() {
-                spawn_local(async move {
-                    if let Err(e) = api::run("show_in_explorer", json!({ "path": p })).await {
-                        c.say(e);
-                    }
-                });
-            }
-        }
+    let publish = move || {
+        info.get().map(|i| match i.sccm_script.clone() {
+            None => view! { <p class="note">"Build the package to create Release\\SCCM\\Publish-SCCM.ps1."</p> }.into_any(),
+            Some(script) => view! {
+                <p class="note gap-below">"Publish-SCCM.ps1 copies the content to the company's content share, creates the application with a PSADT deployment type and the detection script, and distributes it. What is chosen here is for this publish only."</p>
+                {(!i.console).then(|| view! { <p class="warn-text">"The Configuration Manager console is not installed on this machine; run the script where it is."</p> })}
+                <div class="field wide"><label for="cm-folder">"Console folder"</label>
+                    <div class="row-actions">
+                        <input id="cm-folder" type="text" placeholder="Applications root"
+                            prop:value=move || folder.get()
+                            prop:disabled=move || running.get()
+                            on:input=move |ev| { folder_touched.set(true); folder.set(event_target_value(&ev)); } />
+                        // Every folder of the site, whatever the field holds; picking one fills the field.
+                        {move || (!folders.with(Vec::is_empty)).then(|| view! {
+                            <select aria-label="Folders of the site" prop:disabled=move || running.get()
+                                prop:value=move || {
+                                    let f = folder.get();
+                                    if f.trim().is_empty() { "\u{0}root".to_string() }
+                                    else if folders.with(|l| l.contains(&f)) { f }
+                                    else { String::new() }
+                                }
+                                on:change=move |ev| {
+                                    let v = event_target_value(&ev);
+                                    if v.is_empty() { return; }
+                                    folder_touched.set(true);
+                                    folder.set(if v == "\u{0}root" { String::new() } else { v });
+                                }>
+                                <option value="" disabled=true>"Pick a folder…"</option>
+                                <option value="\u{0}root">"(Applications root)"</option>
+                                {folders.get().into_iter().map(|f| view! { <option value=f.clone()>{f.clone()}</option> }).collect_view()}
+                            </select>
+                        })}
+                        <button class="btn" type="button" title="Reads the folders under Software Library > Applications from the site"
+                            prop:disabled=move || reading.get() || running.get() on:click=read_folders>
+                            {move || if reading.get() { "Reading…" } else { "Read folders" }}</button>
+                    </div>
+                    {move || folders_note.get().map(|r| match r {
+                        Ok(t) => view! { <span class="inherit">{t}</span> }.into_any(),
+                        Err(e) => view! { <span class="field-error" role="alert">{e}</span> }.into_any(),
+                    })}
+                    <span class="inherit">"Under Software Library › Applications. Pick one of the site's folders after Read folders, or type a path; a new application lands in the root and is moved here after it is made, and missing folders are made. Empty leaves it in the root."</span>
+                </div>
+                <div class="field wide mt-10"><label>"Distribution point groups"</label>
+                    <div class="toggles">
+                        <For each=group_names key=|g| g.clone() children=group_row />
+                    </div>
+                    <div class="row-actions">
+                        <button class="btn small" type="button" title="Reads the distribution point groups of the site"
+                            prop:disabled=move || reading_groups.get() || running.get() on:click=read_groups>
+                            {move || if reading_groups.get() { "Reading…" } else { "Read DP groups" }}</button>
+                    </div>
+                    {move || groups_note.get().map(|r| match r {
+                        Ok(t) => view! { <span class="inherit">{t}</span> }.into_any(),
+                        Err(e) => view! { <span class="field-error" role="alert">{e}</span> }.into_any(),
+                    })}
+                    {move || chosen().is_empty().then(|| view! { <span class="warn-text">"None ticked: the content is not distributed; distribute it in the console."</span> })}
+                    <span class="inherit">"The company's groups are ticked; Read DP groups adds the site's others."</span>
+                </div>
+                {move || (!deployments().is_empty()).then(|| view! {
+                    <div class="toggles mt-10">
+                        <label class="toggle">
+                            <input type="checkbox" prop:checked=move || deploy.get() prop:disabled=move || running.get()
+                                on:change=move |ev| deploy.set(event_target_checked(&ev)) />
+                            <span>"Create the deployments"<small>{move || format!("{}. Off makes the application without them (-NoDeployment).", deployments().join("; "))}</small></span>
+                        </label>
+                    </div>
+                })}
+                <div class="row-actions">
+                    <button class="btn" type="button" prop:disabled=move || running.get() || !i.console on:click=move |_| sccm(true)>"Dry run (WhatIf)"</button>
+                    <button class="btn primary" type="button" prop:disabled=move || running.get() || !i.console || c.read_only() on:click=move |_| sccm_publish()>"Publish"</button>
+                    <button class="btn" type="button" title="Shows Publish-SCCM.ps1 in Explorer" on:click=show_in_explorer(c, script)>"Show in Explorer"</button>
+                    {move || (running.get() && c.publish_target.get() == "sccm").then(|| view! {
+                        <button class="btn" type="button" title="Stops Publish-SCCM.ps1; what it did so far stays in Configuration Manager"
+                            on:click=move |_| spawn_local(async move { let _ = api::run("cancel_run", json!({ "what": "sccm" })).await; })>"Cancel"</button>
+                    })}
+                    <span class="hint elapsed">{move || (c.publish_target.get() == "sccm").then(|| c.running_for(c.publish_timer).map(|t| format!("Publishing for {t}"))).flatten()}</span>
+                </div>
+            }.into_any(),
+        })
     };
+    view! {
+        {crate::delivery::configmgr_deployment_type()}
+        {crate::delivery::configmgr_supersedence()}
+        {crate::delivery::configmgr_deployments()}
+        <section class="group">
+            <h3>"Publish"</h3>
+            {publish}
+            <Show when=move || c.publish_target.get() == "sccm">{log_view(log, publish_line)}</Show>
+            {result("sccm")}
+        </section>
+        {sccm_status(published)}
+    }
+}
+
+/// The Intune tab: what Intune gets with the app, the upload, and the values for adding it
+/// by hand.
+fn intune_tab() -> impl IntoView {
+    let c = ctx();
+    let info = c.release;
     // None while the release is not read yet; Some(None) when it has no .intunewin.
     let intunewin = Memo::new(move |_| info.with(|i| i.as_ref().map(|i| i.intunewin.clone())));
     // Rebuilt when the values change, not with every reading of the release.
@@ -837,35 +1321,9 @@ pub fn view() -> impl IntoView {
         })
     });
     view! {
-        {head("Publish", "Hand the built package to the deployment tools. Build first; publishing uses what is in Release\\.")}
-        {checklist()}
-        {crate::delivery::shared_section()}
-        <section class="group" data-feature="sccm">
-            <h3>"Configuration Manager"</h3>
-            {move || info.get().map(|i| match i.sccm_script.clone() {
-                None => view! { <p class="note">"Build the package to create Release\\SCCM\\Publish-SCCM.ps1."</p> }.into_any(),
-                Some(script) => view! {
-                    <p class="note">"Publish-SCCM.ps1 copies the content to the company's content share, creates the application with a PSADT deployment type and the detection script, and distributes it."</p>
-                    {(!i.console).then(|| view! { <p class="warn-text">"The Configuration Manager console is not installed on this machine; run the script where it is."</p> })}
-                    <div class="row-actions">
-                        <button class="btn" type="button" prop:disabled=move || running.get() || !i.console on:click=move |_| sccm(true)>"Dry run (WhatIf)"</button>
-                        <button class="btn primary" type="button" prop:disabled=move || running.get() || !i.console || c.read_only() on:click=move |_| sccm_publish()>"Publish"</button>
-                        <button class="btn" type="button" title="Shows Publish-SCCM.ps1 in Explorer" on:click=show(Some(script))>"Show in Explorer"</button>
-                        {move || (running.get() && c.publish_target.get() == "sccm").then(|| view! {
-                            <button class="btn" type="button" title="Stops Publish-SCCM.ps1; what it did so far stays in Configuration Manager"
-                                on:click=move |_| spawn_local(async move { let _ = api::run("cancel_run", json!({ "what": "sccm" })).await; })>"Cancel"</button>
-                        })}
-                        <span class="hint elapsed">{move || (c.publish_target.get() == "sccm").then(|| c.running_for(c.publish_timer).map(|t| format!("Publishing for {t}"))).flatten()}</span>
-                    </div>
-                }.into_any(),
-            })}
-            <Show when=move || c.publish_target.get() == "sccm">{log_view(log, publish_line)}</Show>
-            {result("sccm")}
-        </section>
-        {crate::delivery::configmgr_section()}
         {crate::delivery::package_section()}
-        <section class="group" data-feature="intune">
-            <h3>"Intune"</h3>
+        <section class="group">
+            <h3>"Publish"</h3>
             // Keyed on the file: a new reading of the release must not rebuild the card, which
             // would ask Intune again and forget the supersedence chosen.
             {move || intunewin.get().map(|f| match f {
@@ -873,7 +1331,7 @@ pub fn view() -> impl IntoView {
                 Some(f) => view! {
                     {intune_card()}
                     <dl class="kv"><dt>"Package"</dt><dd class="mono">{f.clone()}</dd></dl>
-                    <div class="row-actions"><button class="btn" type="button" on:click=show(Some(f))>"Show in Explorer"</button></div>
+                    <div class="row-actions"><button class="btn" type="button" on:click=show_in_explorer(c, f)>"Show in Explorer"</button></div>
                 }.into_any(),
             })}
             {move || {
@@ -881,8 +1339,16 @@ pub fn view() -> impl IntoView {
                 (!v.is_empty()).then(|| intune_values(v))
             }}
         </section>
-        <section class="group" data-feature="workspaceone">
-            <h3>"Workspace ONE"</h3>
+    }
+}
+
+/// The Workspace ONE tab: the files to upload in the UEM console.
+fn workspaceone_tab() -> impl IntoView {
+    let c = ctx();
+    let info = c.release;
+    view! {
+        <section class="group">
+            <h3>"Upload"</h3>
             {move || info.get().map(|i| match i.workspaceone.clone() {
                 None => view! { <p class="note">"Build the package to create the zip and the detection script in Release\\WorkspaceONE."</p> }.into_any(),
                 Some(w) => view! {
@@ -894,10 +1360,74 @@ pub fn view() -> impl IntoView {
                         <p class="err-text">"This detection script is not the one adtwrap generates for the package: it was changed after the build, or the package changed since. The UEM console runs it as SYSTEM on every client, so build the package again before uploading it."</p>
                     })}
                     <p class="note">"Upload both in the UEM console as a Windows app; the Workspace ONE section of README-DEPLOY.md lists the commands and settings to enter."</p>
-                    <div class="row-actions"><button class="btn" type="button" on:click=show(Some(w.zip))>"Show in Explorer"</button></div>
+                    <div class="row-actions"><button class="btn" type="button" on:click=show_in_explorer(c, w.zip)>"Show in Explorer"</button></div>
                 }.into_any(),
             })}
         </section>
+    }
+}
+
+/// A tab per deployment tool in use, each panel built once and kept while its tool stays
+/// in use, so what was read or chosen in it stays when another tab is looked at. A tool
+/// not in use gets neither tab nor panel.
+fn tool_tabs() -> impl IntoView {
+    let c = ctx();
+    let tools = Memo::new(move |_| c.tools());
+    // The tab chosen, or the first tool in use when that tool is not.
+    let shown = Memo::new(move |_| {
+        let chosen = c.publish_tab.get();
+        tools.with(|t| {
+            if t.contains(&chosen) {
+                chosen
+            } else {
+                t.first().copied().unwrap_or("sccm")
+            }
+        })
+    });
+    let tab = move |t: &'static str| {
+        view! {
+            <button type="button" role="tab" id=format!("publish-tab-{t}") aria-controls=format!("publish-panel-{t}")
+                tabindex=move || if shown.get() == t { "0" } else { "-1" }
+                aria-selected=move || (shown.get() == t).to_string()
+                on:click=move |_| c.publish_tab.set(t)>
+                {tool_title(t)}
+                {move || (c.publishing.get() && c.publish_target.get() == t).then(|| view! {
+                    <span class="dot warn" title="Publishing" aria-label="publishing">" ●"</span>
+                })}
+            </button>
+        }
+    };
+    let panel = move |t: &'static str| {
+        let body = match t {
+            "sccm" => sccm_tab().into_any(),
+            "intune" => intune_tab().into_any(),
+            _ => workspaceone_tab().into_any(),
+        };
+        view! {
+            <div role="tabpanel" id=format!("publish-panel-{t}") aria-labelledby=format!("publish-tab-{t}")
+                data-tool=t prop:hidden=move || shown.get() != t>{body}</div>
+        }
+    };
+    view! {
+        <Show when=move || !tools.with(Vec::is_empty)>
+            <div class="tool-tabs" role="tablist" aria-label="Deployment tools" on:keydown=move |ev| menu::tab_keys(&ev)>
+                <For each=move || tools.get() key=|t| *t children=tab />
+            </div>
+            <For each=move || tools.get() key=|t| *t children=panel />
+        </Show>
+    }
+}
+
+pub fn view() -> impl IntoView {
+    let c = ctx();
+    c.span.set(None);
+    c.load_release(false);
+    view! {
+        {head("Publish", "Hand the built package to the deployment tools. Build first; publishing uses what is in Release\\.")}
+        {checklist()}
+        {approval()}
+        {crate::delivery::shared_section()}
+        {tool_tabs()}
     }
 }
 

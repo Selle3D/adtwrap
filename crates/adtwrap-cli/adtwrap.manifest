@@ -1,0 +1,5 @@
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <!-- advapi32 forwards RtlGenRandom to cryptbase.dll before main runs, and that load is
+       not covered by /DEPENDENTLOADFLAG. Take it from System32, never from the exe's folder. -->
+  <file name="cryptbase.dll" loadFrom="%SystemRoot%\System32\cryptbase.dll" />
+</assembly>

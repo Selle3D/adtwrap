@@ -174,7 +174,7 @@ impl Step {
             Step::Source => {
                 head == "source" || (head == "variants" && !location.contains(".detection"))
             }
-            Step::Actions => matches!(head, "install" | "uninstall" | "repair"),
+            Step::Actions => matches!(head, "install" | "uninstall" | "repair" | "prerequisites"),
             Step::Detection => {
                 head == "detection" || (head == "variants" && location.contains(".detection"))
             }
@@ -226,6 +226,11 @@ pub enum Modal {
         text: String,
         ok: String,
         undoable: bool,
+    },
+    /// The SignServer user name and password, asked before a build; `test`: build and test.
+    SignIn {
+        url: String,
+        test: bool,
     },
 }
 
@@ -288,6 +293,9 @@ pub struct TestChoices {
     /// A built earlier version to install first; empty for none. It belongs to the package
     /// open, so opening another one clears it.
     pub previous: RwSignal<String>,
+    /// Install the package's prerequisites before the first step, so an uninstall is judged
+    /// without them; off, the run shows the package install them.
+    pub prerequisites_first: RwSignal<bool>,
 }
 
 impl TestChoices {
@@ -301,6 +309,7 @@ impl TestChoices {
             checks: RwSignal::new(d.checks),
             keep_open: RwSignal::new(d.keep_open),
             previous: RwSignal::new(String::new()),
+            prerequisites_first: RwSignal::new(true),
         }
     }
 
@@ -310,6 +319,7 @@ impl TestChoices {
         self.sequence.set(d.sequence.clone());
         self.mode.set(d.mode.clone());
         self.network.set(d.network);
+        self.prerequisites_first.set(true);
         self.footprint.set(d.footprint);
         self.checks.set(d.checks.clone());
         self.keep_open.set(d.keep_open);
@@ -406,6 +416,8 @@ pub struct Ctx {
     pub undo_depth: RwSignal<(usize, usize)>,
     history: StoredValue<History>,
     confirm_action: StoredValue<Option<Action>>,
+    /// The SignServer sign-in for the next build only; taken when the build starts.
+    pub sign_in: StoredValue<Option<(String, String)>>,
     /// A file dropped on the step that takes it (a `.reg` on Actions or Per user).
     pub dropped: RwSignal<Option<String>>,
     /// Whether General shows its rarely changed fields; remembered in local storage.
@@ -462,6 +474,8 @@ pub struct Ctx {
     pub lsp: RwSignal<(String, String)>,
     /// The Settings tab shown; it stays when the view is left.
     pub settings_tab: RwSignal<crate::settings::Tab>,
+    /// The deployment tool whose tab the Publish step shows; it stays when the step is left.
+    pub publish_tab: RwSignal<&'static str>,
     /// The mark for the last refresh; read it when `flash_tick` changes.
     pub flash: StoredValue<Flash>,
     /// Bumped when `flash` is set or cleared, so the script pane applies it.
@@ -474,6 +488,9 @@ pub struct Ctx {
     generation: StoredValue<u64>,
     /// A save of the project is on its way to disk; the next one waits for it.
     saving: StoredValue<bool>,
+    /// The project as the file held it when last read or written: what a save compares
+    /// with, so a change made outside the window since is kept, not written over.
+    disk: StoredValue<Option<Project>>,
     notes_gen: StoredValue<u64>,
     /// NOTES.md text waiting to be saved, with the package it belongs to.
     notes_pending: StoredValue<Option<(String, String)>>,
@@ -532,6 +549,7 @@ impl Ctx {
             undo_depth: RwSignal::new((0, 0)),
             history: StoredValue::new(History::default()),
             confirm_action: StoredValue::new(None),
+            sign_in: StoredValue::new(None),
             dropped: RwSignal::new(None),
             general_more: RwSignal::new(stored_flag(GENERAL_MORE)),
             catalog: RwSignal::new(None),
@@ -565,12 +583,14 @@ impl Ctx {
             menu: RwSignal::new(None),
             lsp: RwSignal::new(("idle".to_string(), String::new())),
             settings_tab: RwSignal::new(crate::settings::Tab::App),
+            publish_tab: RwSignal::new("sccm"),
             flash: StoredValue::new(Flash::default()),
             flash_tick: RwSignal::new(0),
             pending_keys: StoredValue::new(Vec::new()),
             pending_unkeyed: StoredValue::new(false),
             generation: StoredValue::new(0),
             saving: StoredValue::new(false),
+            disk: StoredValue::new(None),
             notes_gen: StoredValue::new(0),
             notes_pending: StoredValue::new(None),
             docs: StoredValue::new(Vec::new()),
@@ -618,6 +638,15 @@ impl Ctx {
             .with(|i| i.as_ref().map(|i| i.settings.features))
             .unwrap_or_default();
         self.company_choices().features.over(own)
+    }
+
+    /// The deployment tools in use, in the order the Publish step shows them.
+    pub fn tools(&self) -> Vec<&'static str> {
+        let f = self.features();
+        ["sccm", "intune", "workspaceone"]
+            .into_iter()
+            .filter(|t| f.get(t))
+            .collect()
     }
 
     /// What the active company has decided for everyone, tracked.
@@ -1163,13 +1192,30 @@ impl Ctx {
             self.saving.set_value(true);
             let saved = api::call::<Project>(
                 "save_project",
-                json!({ "project_dir": dir, "project": project }),
+                json!({ "project_dir": dir, "project": project, "base": self.disk.get_value() }),
             )
             .await;
             self.saving.set_value(false);
             match saved {
-                Ok(_) => {
+                Ok(written) => {
+                    self.disk.set_value(Some(written.clone()));
+                    // The file had changes from outside the window: they were kept, and the
+                    // window shows them now, unless an edit came in meanwhile.
+                    if written != project
+                        && self
+                            .project
+                            .with_untracked(|p| p.as_ref() == Some(&project))
+                    {
+                        self.project.set(Some(written));
+                        self.note(
+                            "adtwrap.toml was changed outside the window; those changes are kept",
+                        );
+                    }
                     self.save.set(Save::Saved);
+                    // The admin center values on the Publish step are read from the file.
+                    if self.step.get_untracked() == Step::Publish {
+                        self.load_release(false);
+                    }
                     // A template chosen: its functions are the steps' now.
                     self.catalog_follows();
                 }
@@ -1582,6 +1628,11 @@ impl Ctx {
         if self.busy().is_some() || self.modal.get_untracked() != Modal::None || self.no_company() {
             return;
         }
+        // Files dropped into Files or SupportFiles meanwhile (a transform, a patch) are
+        // offered at once, without waiting for the refresh below.
+        if let Some(dir) = self.project_dir() {
+            spawn_local(self.refresh_files(dir));
+        }
         let now = js_sys::Date::now();
         if now - self.last_refresh.get_value() < REFRESH_MS {
             return;
@@ -1598,6 +1649,37 @@ impl Ctx {
             // After the tree, so a version that is gone is no longer asked about.
             self.refreshed.update(|n| *n += 1);
         });
+    }
+
+    /// Reads the open package's Files and SupportFiles again, the list the steps offer.
+    async fn refresh_files(self, dir: String) {
+        let mut all = Vec::new();
+        for folder in ["files", "support-files"] {
+            match api::call::<Vec<String>>(
+                "package_folder_files",
+                json!({ "project_dir": dir.clone(), "folder": folder }),
+            )
+            .await
+            {
+                Ok(v) => all.extend(v),
+                Err(_) => return,
+            }
+        }
+        all.sort();
+        if self.project_dir().as_deref() != Some(dir.as_str()) {
+            return;
+        }
+        let changed = self
+            .open
+            .with_untracked(|o| o.as_ref().is_some_and(|o| o.files != all));
+        if changed {
+            crate::editor::set_files(&all);
+            self.open.update(|o| {
+                if let Some(o) = o {
+                    o.files = all;
+                }
+            });
+        }
     }
 
     pub fn open_package(self, project_dir: String, mode: &'static str) {
@@ -1662,6 +1744,7 @@ impl Ctx {
                         ));
                     }
                     self.project.set(Some(o.project.clone()));
+                    self.disk.set_value(Some(o.project.clone()));
                     self.clear_history();
                     crate::editor::set_files(&o.files);
                     let dir = o.project_dir.clone();
@@ -1789,6 +1872,7 @@ impl Ctx {
                         self.record(before);
                     }
                     self.project.set(Some(o.project.clone()));
+                    self.disk.set_value(Some(o.project.clone()));
                     crate::editor::set_files(&o.files);
                     self.open.set(Some(o));
                     self.refresh_preview(Refresh::External).await;
@@ -1830,6 +1914,7 @@ impl Ctx {
                 && self.project_dir().as_deref() == Some(o.project_dir.as_str())
             {
                 self.project.set(Some(o.project.clone()));
+                self.disk.set_value(Some(o.project.clone()));
                 crate::editor::set_files(&o.files);
                 self.open.set(Some(o));
                 self.save.set(Save::Saved);
@@ -1925,6 +2010,9 @@ impl Ctx {
         // The step first, so a package that cannot be built still shows why.
         self.step.set(Step::Build);
         spawn_local(async move {
+            if self.ask_sign_in(false).await {
+                return;
+            }
             self.build_now().await;
         });
     }
@@ -1939,6 +2027,10 @@ impl Ctx {
         let dir = self.project_dir();
         self.test_after_build.set(true);
         spawn_local(async move {
+            if self.ask_sign_in(true).await {
+                self.test_after_build.set(false);
+                return;
+            }
             let built = self.build_now().await;
             // Cancelled while it was building: the build is kept, the test is not started.
             let test = self.test_after_build.get_untracked();
@@ -1951,6 +2043,26 @@ impl Ctx {
                 self.step.set(Step::Build);
             }
         });
+    }
+
+    /// Opens the SignServer sign-in dialog when the company signs with SignServer and no
+    /// sign-in is waiting; whether it did. Its OK starts the build (and test) again.
+    async fn ask_sign_in(self, test: bool) -> bool {
+        let Some(dir) = self.project_dir() else {
+            return false;
+        };
+        // A package with errors stops before signing: build it at once, so the errors show
+        // without asking for a password first.
+        if self.sign_in.with_value(Option::is_some) || self.counts().0 > 0 {
+            return false;
+        }
+        match api::call::<Option<String>>("sign_in_needed", json!({ "project_dir": dir })).await {
+            Ok(Some(url)) => {
+                self.modal.set(Modal::SignIn { url, test });
+                true
+            }
+            _ => false,
+        }
     }
 
     /// Saves what is waiting, then builds; whether it built. It never changes the step.
@@ -1985,9 +2097,16 @@ impl Ctx {
         let snapshot = self.project.get_untracked();
         let note = self.build_note.get_untracked();
         let name = self.package_name();
-        let r =
-            api::call::<BuildReport>("build", json!({ "project_dir": dir.clone(), "note": note }))
-                .await;
+        let sign_in = self
+            .sign_in
+            .try_update_value(Option::take)
+            .flatten()
+            .map(|(user, password)| json!({ "user": user, "password": password }));
+        let r = api::call::<BuildReport>(
+            "build",
+            json!({ "project_dir": dir.clone(), "note": note, "sign_in": sign_in }),
+        )
+        .await;
         let took = self.build_timer.stop();
         match &r {
             Ok(b) if b.warnings.is_empty() => {
@@ -2447,6 +2566,7 @@ mod tests {
             Step::Detection
         );
         assert_eq!(Step::owning("install[3].variant"), Step::Actions);
+        assert_eq!(Step::owning("prerequisites[0].detection[1]"), Step::Actions);
         assert_eq!(Step::owning("requirements"), Step::Publish);
         assert_eq!(Step::owning("dependencies[1].package"), Step::Publish);
         assert_eq!(Step::owning("configmgr.supersedes[0]"), Step::Publish);

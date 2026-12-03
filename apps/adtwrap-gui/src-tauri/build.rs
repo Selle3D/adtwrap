@@ -4,7 +4,16 @@ use sha2::{Digest, Sha256};
 
 fn main() {
     pses_manifest();
-    tauri_build::build()
+    // Windows looks for the window's own DLL imports in System32 only, never next to the
+    // exe, where a planted bcrypt.dll, dwmapi.dll or version.dll would otherwise be loaded.
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        println!("cargo:rustc-link-arg-bins=/DEPENDENTLOADFLAG:0x800");
+    }
+    println!("cargo:rerun-if-changed=adtwrap-gui.manifest");
+    let windows =
+        tauri_build::WindowsAttributes::new().app_manifest(include_str!("adtwrap-gui.manifest"));
+    tauri_build::try_build(tauri_build::Attributes::new().windows_attributes(windows))
+        .expect("tauri build")
 }
 
 /// Writes `pses_manifest.rs` to OUT_DIR: the SHA-256 of every file in the PSES folder

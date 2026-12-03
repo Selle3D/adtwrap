@@ -44,7 +44,12 @@ pub struct BuildOptions {
     pub change_note: Option<String>,
     /// Sign the generated scripts; `None` follows the company's code signing setting.
     pub sign: Option<bool>,
+    /// The SignServer sign-in for this build, when the company signs with SignServer.
+    pub sign_in: Option<crate::sign::Login>,
 }
+
+/// Logged when a build for Configuration Manager leaves the detection script unsigned.
+pub const UNSIGNED_SCCM_DETECTION: &str = "warning: the detection script is not signed, and Configuration Manager's default client settings only run signed PowerShell, so detection fails with 0x87d00327 and the install never starts; set up signing for the company, or set the PowerShell execution policy in the client settings (Computer Agent) to Bypass";
 
 #[derive(Debug, Clone, Serialize)]
 pub struct BuildReport {
@@ -66,6 +71,8 @@ struct Manifest<'a> {
     built: &'a str,
     built_at: &'a str,
     packager: &'a str,
+    /// The Windows account that built it, from the process token; what four eyes compare.
+    account: &'a str,
     machine: &'a str,
     package_name: &'a str,
     app: &'a adtwrap_types::App,
@@ -119,6 +126,10 @@ pub fn build(
     if !errors.is_empty() {
         return Err(Error::Invalid(errors.len(), errors));
     }
+    // Every installer that goes into the package, hashed and its signature checked.
+    let installers = crate::attest::installer_files(&pd.root)?;
+    diags.extend(crate::attest::checks(project, &installers));
+    diags.extend(crate::prereq::signer_checks(project, &installers));
 
     // 1. The toolkit.
     let source = match opts.source.unwrap_or(settings.psadt.source) {
@@ -181,6 +192,15 @@ pub fn build(
     )?;
     write_text(&script_path, &script.text)?;
     log("wrote Invoke-AppDeployToolkit.ps1");
+    // A script step the packager wrote can break the whole script: found here, it names
+    // the step instead of failing on every computer the package reaches.
+    let problems = parse_problems(&script_path, &script);
+    if !problems.is_empty() {
+        return Err(Error::Other(format!(
+            "Invoke-AppDeployToolkit.ps1 does not parse: {}",
+            problems.join("; ")
+        )));
+    }
 
     // 5. config.psd1 and strings.
     let changed = patch_config(company, project, &pd.root, &release, &mut diags)?;
@@ -240,6 +260,16 @@ pub fn build(
             &crate::publish::sccm_script(settings, company, project, env),
         )?;
         log("wrote SCCM\\Publish-SCCM.ps1");
+        // Configuration Manager's default client settings run PowerShell AllSigned, so an
+        // unsigned detection script fails with 0x87d00327 and the install never starts.
+        if !opts.sign.unwrap_or_else(|| crate::sign::enabled(company)) {
+            log(UNSIGNED_SCCM_DETECTION);
+        }
+        if let Err(why) = crate::publish::sccm_folder(company, project) {
+            log(&format!(
+                "warning: {why}, so the application stays in the Applications root; fix the console folder in the company's Configuration Manager settings"
+            ));
+        }
         for d in &project.dependencies {
             if d.configmgr_application().is_none()
                 && let Some(pkg) = d.package()
@@ -283,15 +313,27 @@ pub fn build(
                 files.push(script);
             }
         }
-        crate::sign::sign(company, &files, log)?;
+        crate::sign::sign(company, &files, opts.sign_in.as_ref(), log)?;
     }
     let warnings: Vec<String> = diags.iter().map(ToString::to_string).collect();
+    // The installers were hashed already; their copies in Files are not read again.
+    let known_hashes: std::collections::HashMap<String, (u64, String)> = installers
+        .iter()
+        .filter_map(|f| {
+            let size = std::fs::metadata(pd.files_dir().join(&f.file)).ok()?.len();
+            Some((
+                format!(r"{}\{}", adtwrap_core::FILES_DIR, f.file).to_ascii_lowercase(),
+                (size, f.sha256.clone()),
+            ))
+        })
+        .collect();
     let manifest = Manifest {
         schema: MANIFEST_SCHEMA,
         generator: &env.generator,
         built: &env.date,
         built_at: &env.datetime,
         packager: &env.user,
+        account: &env.account,
         machine: &env.machine,
         package_name: &package_name,
         app: &project.app,
@@ -309,7 +351,7 @@ pub fn build(
         detection: &project.detection,
         detection_script: &detect_name,
         warnings: warnings.clone(),
-        files: list_files(&release)?,
+        files: list_files(&release, &known_hashes)?,
     };
     let manifest_path = detection_dir.join(adtwrap_workspace::index::MANIFEST);
     std::fs::write(
@@ -355,7 +397,7 @@ pub fn build(
     }
 
     // 8. Documentation.
-    let info = docs_info(
+    let mut info = docs_info(
         settings,
         company,
         project,
@@ -365,6 +407,9 @@ pub fn build(
         &template_name,
         warnings.clone(),
     );
+    info.installers = installers;
+    info.changes = changes_since_previous(&package);
+    info.approval = Some(crate::approval::report_line(&package));
     let docs_dir = package.documentation();
     std::fs::create_dir_all(&docs_dir).map_err(io(&docs_dir))?;
     // What the report needs, so a test run can refresh it without a new build.
@@ -411,6 +456,43 @@ pub fn build(
 }
 
 /// Writes a file whole or not at all, so that nobody reading it sees half of it.
+/// What Windows PowerShell's parser finds wrong in the written script, each with the step
+/// whose lines it is on. Nothing when PowerShell cannot be started: the check is a help,
+/// and the toolkit's own run still says it.
+fn parse_problems(path: &Path, script: &adtwrap_gen::script::Script) -> Vec<String> {
+    const CHECK: &str = "$e = $null; [void][System.Management.Automation.Language.Parser]::ParseFile($env:ADTWRAP_PARSE, [ref]$null, [ref]$e); foreach ($x in $e) { '{0}|{1}' -f $x.Extent.StartLineNumber, $x.Message }";
+    let mut cmd = adtwrap_process::powershell_command();
+    cmd.env_remove("PSModulePath");
+    cmd.env("ADTWRAP_PARSE", path);
+    cmd.args([
+        "-NoProfile",
+        "-NonInteractive",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-EncodedCommand",
+        &adtwrap_psadt::encode_command(CHECK),
+    ]);
+    let Ok(out) = cmd.output() else {
+        return Vec::new();
+    };
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|l| {
+            let (line, message) = l.split_once('|')?;
+            let line: usize = line.trim().parse().ok()?;
+            // The narrowest field that wrote the line: the step, not the whole phase.
+            let step = script
+                .fields
+                .iter()
+                .filter(|f| (f.start..=f.end).contains(&line) && !f.key.contains('.'))
+                .min_by_key(|f| f.end - f.start)
+                .map(|f| format!("{} ", f.key))
+                .unwrap_or_default();
+            Some(format!("{step}line {line}: {}", message.trim()))
+        })
+        .collect()
+}
+
 pub(crate) fn write_text(path: &Path, text: &str) -> Result<()> {
     adtwrap_core::write_atomic(path, text.as_bytes()).map_err(io(path))
 }
@@ -658,7 +740,36 @@ pub(crate) fn docs_info(
             .unwrap_or_else(|| r"C:\Windows\Logs\Software".into()),
         warnings,
         tests: package.map(read_tests).unwrap_or_default(),
+        installers: Vec::new(),
+        approval: None,
+        // Read and compared when the report is written, not for every preview.
+        changes: None,
     }
+}
+
+/// How the project file differs from the one of the version before this one, if any.
+pub(crate) fn changes_since_previous(package: &PackagePath) -> Option<docs::VersionChanges> {
+    let mut all = package.siblings();
+    all.push(package.version.clone());
+    adtwrap_workspace::package::sort_versions_desc(&mut all);
+    let at = all.iter().position(|v| *v == package.version)?;
+    let from = all.get(at + 1)?.clone();
+    let previous = PackagePath {
+        version: from.clone(),
+        ..package.clone()
+    };
+    // Both as adtwrap writes them, so a file written by hand or by an earlier adtwrap
+    // shows what differs, not how it is spelled.
+    let read = |p: &PackagePath| {
+        ProjectDir::open(&p.project())
+            .ok()
+            .map(|pd| adtwrap_core::to_toml(&pd.project))
+    };
+    let (old, new) = (read(&previous)?, read(package)?);
+    Some(docs::VersionChanges {
+        from,
+        lines: docs::line_diff(&old, &new),
+    })
 }
 
 /// `Detect-<name>.ps1` in `Release\Detection`.
@@ -677,21 +788,32 @@ pub(crate) fn ws1_detect_script_name(project: &Project) -> String {
     )
 }
 
-fn list_files(root: &Path) -> Result<Vec<ManifestFile>> {
+/// Every file under `root` with its size and SHA-256. `known` gives the hash of a file
+/// (by its path in lower case) already read, used when the size is the same.
+fn list_files(
+    root: &Path,
+    known: &std::collections::HashMap<String, (u64, String)>,
+) -> Result<Vec<ManifestFile>> {
     let mut out = Vec::new();
     for e in walkdir::WalkDir::new(root)
         .into_iter()
         .filter_map(std::result::Result::ok)
         .filter(|e| e.file_type().is_file())
     {
+        let path = e
+            .path()
+            .strip_prefix(root)
+            .map(|p| p.display().to_string())
+            .unwrap_or_default();
+        let size = e.metadata().map_or(0, |m| m.len());
+        let sha256 = match known.get(&path.to_ascii_lowercase()) {
+            Some((s, hash)) if *s == size => hash.clone(),
+            _ => adtwrap_inspect::sha256_file(e.path()).map_err(io(e.path()))?,
+        };
         out.push(ManifestFile {
-            path: e
-                .path()
-                .strip_prefix(root)
-                .map(|p| p.display().to_string())
-                .unwrap_or_default(),
-            size: e.metadata().map_or(0, |m| m.len()),
-            sha256: Some(adtwrap_inspect::sha256_file(e.path()).map_err(io(e.path()))?),
+            path,
+            size,
+            sha256: Some(sha256),
         });
     }
     out.sort_by(|a, b| a.path.cmp(&b.path));
@@ -1059,6 +1181,47 @@ mod tests {
             files: Default::default(),
         };
         (tmp, toolkit, release, template)
+    }
+
+    /// A script that does not parse is said with the step its broken line belongs to.
+    #[test]
+    fn a_script_that_does_not_parse_names_the_step() {
+        if !cfg!(windows) {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("Invoke-AppDeployToolkit.ps1");
+        let text = "function Install-ADTDeployment\n{\n    Write-ADTLogEntry 'a'\n    if ($x -eq ) { }\n}\n";
+        std::fs::write(&path, text).unwrap();
+        let script = adtwrap_gen::script::Script {
+            text: text.into(),
+            spans: Vec::new(),
+            fields: vec![
+                adtwrap_gen::FieldSpan {
+                    key: "install[0]".into(),
+                    start: 3,
+                    end: 3,
+                },
+                adtwrap_gen::FieldSpan {
+                    key: "install[1]".into(),
+                    start: 4,
+                    end: 4,
+                },
+                adtwrap_gen::FieldSpan {
+                    key: "install[1].script".into(),
+                    start: 4,
+                    end: 4,
+                },
+            ],
+        };
+        let problems = parse_problems(&path, &script);
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(
+            problems[0].starts_with("install[1] line 4: "),
+            "{problems:?}"
+        );
+        std::fs::write(&path, "Write-ADTLogEntry 'fine'\n").unwrap();
+        assert!(parse_problems(&path, &script).is_empty());
     }
 
     /// A junction in SupportFiles pointing outside the package is refused, not followed.

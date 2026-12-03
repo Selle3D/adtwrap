@@ -71,9 +71,18 @@ enum Command {
     Company(CompanyCmd),
     /// Create a package from an installer and/or typed values.
     New {
-        /// MSI or EXE to read and copy into Files.
-        #[arg(long, value_name = "FILE")]
+        /// MSI, MSIX or EXE to read and copy into Files.
+        #[arg(long, value_name = "FILE", conflicts_with = "winget")]
         from: Option<PathBuf>,
+        /// A WinGet package id, such as 7zip.7zip: winget downloads its installer (checking
+        /// its SHA-256) and the manifest gives the publisher, name, version and silent
+        /// switches. --app-version picks its version; else the newest.
+        #[arg(long, value_name = "ID")]
+        winget: Option<String>,
+        /// With --winget: the installer type to take, such as msi, exe or nullsoft. Without
+        /// it an MSI is always taken when the package has one, else what winget picks.
+        #[arg(long, value_name = "TYPE", requires = "winget")]
+        installer_type: Option<String>,
         #[arg(long)]
         vendor: Option<String>,
         #[arg(long)]
@@ -92,6 +101,9 @@ enum Command {
         installer: PathBuf,
         #[arg(default_value = ".")]
         project: PathBuf,
+        /// Add it as a variant of its own: another architecture or language of the app.
+        #[arg(long)]
+        variant: bool,
     },
     /// Check a project; exits non-zero on errors (or warnings with --strict).
     Validate {
@@ -99,6 +111,19 @@ enum Command {
         project: PathBuf,
         #[arg(long)]
         strict: bool,
+    },
+    /// Approve the current build of a package, or with --status show who approved it.
+    /// A new build needs a new approval; where the company requires approval, publishing
+    /// waits for one by someone other than the packager who built it.
+    Approve {
+        #[arg(default_value = ".")]
+        project: PathBuf,
+        /// What was reviewed, kept with the approval.
+        #[arg(long, default_value = "")]
+        note: String,
+        /// Only show where the approval stands.
+        #[arg(long)]
+        status: bool,
     },
     /// Build Release\ for a project.
     Build {
@@ -144,6 +169,11 @@ enum Command {
         /// rule in place of the proposal's placeholder, and its name for the uninstall.
         #[arg(long)]
         apply_findings: bool,
+        /// Sandbox only: leave the package's prerequisites to the package, to see it
+        /// install them (an uninstall then counts them as left behind). By default they
+        /// are installed before the first step.
+        #[arg(long)]
+        prerequisites_missing: bool,
     },
     /// Start a new version of a package from the previous one.
     NewVersion {
@@ -166,6 +196,10 @@ enum Command {
     /// Work step by step in one Windows Sandbox that stays open between steps.
     #[command(subcommand)]
     Sandbox(SandboxCmd),
+    /// Software the app needs first, such as a Visual C++ or .NET runtime: the package
+    /// installs it before its steps where it is missing.
+    #[command(subcommand)]
+    Prerequisite(PrerequisiteCmd),
     /// The PSADT command catalog.
     #[command(subcommand)]
     Catalog(CatalogCmd),
@@ -204,6 +238,17 @@ enum Command {
         #[arg(long, value_enum)]
         workspaceone: Option<OnOff>,
     },
+    /// Packages in WinGet, to create one from with `new --winget`.
+    #[command(subcommand)]
+    Winget(WingetCmd),
+}
+
+#[derive(Subcommand)]
+enum WingetCmd {
+    /// Search the winget source.
+    Search { query: String },
+    /// The versions of a package, newest first.
+    Versions { id: String },
 }
 
 #[derive(Subcommand)]
@@ -229,6 +274,20 @@ enum SupersedeArg {
     Update,
     Replace,
     None,
+}
+
+#[derive(Subcommand)]
+enum PrerequisiteCmd {
+    /// Copy an offline installer (EXE or MSI) into Files and add it as a prerequisite,
+    /// with its silent arguments and detection rules where adtwrap knows them.
+    Add {
+        installer: PathBuf,
+        #[arg(default_value = ".")]
+        project: PathBuf,
+        /// Install it only where this variant applies.
+        #[arg(long)]
+        variant: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -373,6 +432,7 @@ enum OnOff {
 }
 
 fn main() -> ExitCode {
+    adtwrap_process::system32_only();
     match run(Cli::parse()) {
         Ok(code) => code,
         Err(e) => {
@@ -399,9 +459,36 @@ fn run(cli: Cli) -> Result<ExitCode> {
     match cli.command {
         Command::Company(cmd) => company_cmd(cmd, &mut settings, &settings_dir)?,
         Command::Sandbox(cmd) => return sandbox_cmd(cmd, &settings, cli.company.as_deref(), &env),
+        Command::Prerequisite(PrerequisiteCmd::Add {
+            installer,
+            project,
+            variant,
+        }) => {
+            let changes =
+                adtwrap_app::prereq::add_prerequisite(&project, &installer, variant.as_deref())?;
+            for change in changes {
+                println!("  - {change}");
+            }
+        }
         Command::Publish(cmd) => publish_cmd(cmd, &settings, cli.company.as_deref(), &env)?,
+        Command::Winget(WingetCmd::Search { query }) => {
+            let hits = adtwrap_app::winget::search(&query)?;
+            if hits.is_empty() {
+                println!("nothing in WinGet matches {query}");
+            }
+            for h in hits {
+                println!("{:<40} {:<40} {}", h.name, h.id, h.version);
+            }
+        }
+        Command::Winget(WingetCmd::Versions { id }) => {
+            for v in adtwrap_app::winget::versions(&id)? {
+                println!("{v}");
+            }
+        }
         Command::New {
             from,
+            winget,
+            installer_type,
             vendor,
             name,
             app_version,
@@ -425,7 +512,26 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 install_as: None,
                 personal: settings.package_defaults.clone(),
             };
-            let made = adtwrap_app::new_package(&company, &req, &env)?;
+            let made = match winget {
+                Some(id) => {
+                    println!("downloading {id} with winget...");
+                    // The version given is WinGet's; the package takes the manifest's.
+                    let version = req.version.clone();
+                    let req = NewRequest {
+                        version: None,
+                        ..req
+                    };
+                    adtwrap_app::winget::new_package(
+                        &company,
+                        &id,
+                        version.as_deref(),
+                        installer_type.as_deref(),
+                        req,
+                        &env,
+                    )?
+                }
+                None => adtwrap_app::new_package(&company, &req, &env)?,
+            };
             println!("created {}", made.project_dir.display());
             for (field, source) in &made.provenance {
                 println!("  {field:<30} from {source}");
@@ -434,9 +540,61 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 println!("  note: {note}");
             }
         }
-        Command::Import { installer, project } => {
-            for change in adtwrap_app::import_installer(&project, &installer)? {
+        Command::Import {
+            installer,
+            project,
+            variant,
+        } => {
+            let changes = if variant {
+                adtwrap_app::import_variant(&project, &installer)?
+            } else {
+                adtwrap_app::import_installer(&project, &installer)?
+            };
+            for change in changes {
                 println!("  - {change}");
+            }
+        }
+        Command::Approve {
+            project,
+            note,
+            status,
+        } => {
+            use adtwrap_app::approval::State;
+            let company = pick_company(&settings, cli.company.as_deref(), Some(&project))?;
+            if !status {
+                let a = adtwrap_app::approval::approve(&company, &project, &note, &env)?;
+                println!(
+                    "approved by {} (build of {} by {})",
+                    a.by, a.built_at, a.built_by
+                );
+                return Ok(ExitCode::SUCCESS);
+            }
+            match adtwrap_app::approval::state(&company, &project)? {
+                State::NotBuilt => println!("not built"),
+                State::NotApproved { built_by, .. } => {
+                    println!("not approved (built by {built_by})")
+                }
+                State::Approved { approval: a } => println!(
+                    "approved by {} at {}{}",
+                    a.by,
+                    a.at,
+                    if a.note.is_empty() {
+                        String::new()
+                    } else {
+                        format!(": {}", a.note)
+                    }
+                ),
+                State::Stale {
+                    approval: a,
+                    built_by,
+                    ..
+                } => println!(
+                    "not approved: {} approved an earlier build; this one was built by {built_by}",
+                    a.by
+                ),
+            }
+            if adtwrap_app::approval::required(&company) {
+                println!("the company requires an approval before publishing");
             }
         }
         Command::Validate { project, strict } => {
@@ -464,6 +622,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             no_footprint,
             check,
             apply_findings,
+            prerequisites_missing,
         } => {
             let company = pick_company(&settings, cli.company.as_deref(), Some(&project))?;
             let steps = steps
@@ -499,6 +658,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                         CheckArg::NewLogon => adtwrap_app::Check::NewLogon,
                     })
                     .collect(),
+                prerequisites_first: !prerequisites_missing,
             };
             let mut log = |line: &str| println!("  {line}");
             let runs = adtwrap_app::test(
@@ -512,11 +672,18 @@ fn run(cli: Cli) -> Result<ExitCode> {
             )?;
             let mut left_behind = false;
             let mut failed_checks = 0;
+            let framework = adtwrap_core::ProjectDir::open(&project)
+                .ok()
+                .and_then(|pd| pd.project.source.and_then(|s| s.framework));
             for r in &runs {
                 println!(
                     "{} {}: exit code {}, detection {}",
                     r.kind, r.mode, r.exit_code, r.detection
                 );
+                print_exit_code(r.exit_code, framework.as_deref());
+                if let Some(z) = &r.logs {
+                    println!("  logs: Documentation\\{}", z.replace('/', "\\"));
+                }
                 if let Some(c) = &r.check {
                     print_check(c);
                     failed_checks += usize::from(!c.passed);
@@ -558,6 +725,11 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 }),
                 change_note: note,
                 sign: None,
+                sign_in: if adtwrap_app::sign::needs_login(&company) {
+                    Some(ask_sign_in(&company)?)
+                } else {
+                    None
+                },
             };
             let mut log = |line: &str| println!("  {line}");
             match adtwrap_app::build(&settings, &company, &project, &opts, &env, &mut log) {
@@ -612,13 +784,18 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 }
             };
             let f = filter.map(|f| f.to_ascii_lowercase());
-            for e in index.entries.iter().filter(|e| {
-                f.as_ref().is_none_or(|f| {
-                    format!("{} {} {}", e.vendor, e.app, e.version)
-                        .to_ascii_lowercase()
-                        .contains(f)
+            let listed: Vec<_> = index
+                .entries
+                .iter()
+                .filter(|e| {
+                    f.as_ref().is_none_or(|f| {
+                        format!("{} {} {}", e.vendor, e.app, e.version)
+                            .to_ascii_lowercase()
+                            .contains(f)
+                    })
                 })
-            }) {
+                .collect();
+            for e in &listed {
                 println!(
                     "{:<6} {:<28} {:<32} {:<16} {}",
                     format!("{:?}", e.status).to_lowercase(),
@@ -628,11 +805,13 @@ fn run(cli: Cli) -> Result<ExitCode> {
                     e.built.as_deref().unwrap_or("-")
                 );
             }
-            println!(
-                "{} apps, {} versions",
-                index.app_count(),
-                index.entries.len()
-            );
+            let mut apps: Vec<(String, String)> = listed
+                .iter()
+                .map(|e| (e.vendor.to_ascii_lowercase(), e.app.to_ascii_lowercase()))
+                .collect();
+            apps.sort();
+            apps.dedup();
+            println!("{} apps, {} versions", apps.len(), listed.len());
         }
         Command::Catalog(cmd) => {
             let cat = adtwrap_catalog::get_or_latest(&settings.psadt.default_version);
@@ -760,6 +939,43 @@ fn run(cli: Cli) -> Result<ExitCode> {
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// Asks for the SignServer user name and password in the terminal. The password is read by
+/// PowerShell's `Read-Host -AsSecureString`, so it is not echoed; nothing is stored.
+fn ask_sign_in(company: &Company) -> Result<adtwrap_app::sign::Login> {
+    use std::io::Write as _;
+    let url = company
+        .config
+        .signing
+        .signserver_url
+        .as_deref()
+        .unwrap_or("SignServer");
+    eprint!("SignServer sign-in for {url}\n  user name: ");
+    std::io::stderr().flush().ok();
+    let mut user = String::new();
+    std::io::stdin().read_line(&mut user)?;
+    let user = user.trim().to_string();
+    if user.is_empty() {
+        bail!("signing: no user name was given");
+    }
+    let script = "$p = Read-Host '  password' -AsSecureString; \
+        $b = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($p); \
+        try { [Console]::Out.Write([Runtime.InteropServices.Marshal]::PtrToStringBSTR($b)) } \
+        finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($b) }";
+    let out = adtwrap_process::powershell_command()
+        .args(["-NoProfile", "-Command", script])
+        .stdin(std::process::Stdio::inherit())
+        .stderr(std::process::Stdio::inherit())
+        .output()
+        .context("signing: asking for the password")?;
+    if !out.status.success() {
+        bail!("signing: the password was not read");
+    }
+    Ok(adtwrap_app::sign::Login {
+        user,
+        password: String::from_utf8_lossy(&out.stdout).into_owned(),
+    })
 }
 
 fn company_cmd(cmd: CompanyCmd, settings: &mut Settings, dir: &Path) -> Result<()> {
@@ -911,6 +1127,8 @@ fn publish_cmd(
     // Ctrl+C ends the process; nothing else cancels here.
     let cancel = std::sync::atomic::AtomicBool::new(false);
     let sign_in = |company: &Company| -> Result<()> {
+        // No tenant or app registration: said before any browser is mentioned.
+        intune::client(company)?;
         println!(
             "Sign in to Intune for {} in the browser that opens…",
             company.name
@@ -1009,6 +1227,7 @@ fn sandbox_cmd(
             "{} {}: exit code {}, detection {}",
             r.kind, r.mode, r.exit_code, r.detection
         );
+        print_exit_code(r.exit_code, None);
         let mut code = ExitCode::SUCCESS;
         if let Some(c) = &r.check {
             print_check(c);
@@ -1097,6 +1316,16 @@ fn sandbox_cmd(
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// What an exit code other than success means, when adtwrap knows it.
+fn print_exit_code(code: i64, framework: Option<&str>) {
+    use adtwrap_types::exit_codes::{explain, is_success};
+    if !is_success(code)
+        && let Some(t) = explain(code, framework)
+    {
+        println!("  exit code {code}: {t}");
+    }
 }
 
 fn print_check(c: &adtwrap_app::CheckResult) {

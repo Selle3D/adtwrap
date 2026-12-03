@@ -54,6 +54,17 @@ pub fn cleanup_suggestions(
     else {
         return Ok(Cleanup::default());
     };
+    // An uninstall that failed left everything; that is not what to clean up after.
+    if !matches!(run.exit_code, 0 | 1605 | 1641 | 3010) {
+        return Ok(Cleanup {
+            when: run.when.clone(),
+            suggestions: Vec::new(),
+            notes: vec![format!(
+                "The last uninstall ended with exit code {}, so what it left is not cleanup: make the uninstall work first.",
+                run.exit_code
+            )],
+        });
+    }
     // Judged again with today's ignore lists: a run from before a noise pattern was added
     // would suggest removing Windows's own entries.
     let mut fp = run.footprint.clone().expect("checked");
@@ -69,6 +80,12 @@ pub fn cleanup_suggestions(
     // What the uninstall already does is not suggested again.
     out.suggestions
         .retain(|s| !pd.project.uninstall.iter().any(|a| same(a, &s.action)));
+    let mut seen: Vec<String> = Vec::new();
+    out.suggestions.retain(|s| {
+        let fresh = !seen.contains(&s.code);
+        seen.push(s.code.clone());
+        fresh
+    });
     out.when = run.when.clone();
     Ok(out)
 }
@@ -118,6 +135,9 @@ fn same(a: &Action, b: &Action) -> bool {
 
 fn suggest(project: &Project, lines: &[FootprintLine]) -> Cleanup {
     let tokens = name_tokens(project);
+    // A package installed for the user runs without administrator rights: it can clean
+    // only its own profile, which is also the only one it wrote to.
+    let for_user = !project.deployment.install_as.is_system();
     let mut out = Cleanup::default();
     // A service's own key goes with the service.
     let services: Vec<String> = lines
@@ -159,7 +179,19 @@ fn suggest(project: &Project, lines: &[FootprintLine]) -> Cleanup {
         match l.category {
             Category::Files | Category::Shortcuts => {
                 if let Some((profile_rest, leaf)) = in_profile(&l.item) {
-                    if own(leaf) || l.children == 0 && is_file(&l.item) {
+                    if (own(leaf) || l.children == 0 && is_file(&l.item)) && for_user {
+                        out.suggestions.push(CleanupSuggestion {
+                            code: String::new(),
+                            title: format!("Remove {profile_rest} from the user's profile"),
+                            action: script(
+                                &format!("Remove {profile_rest} from the user's profile"),
+                                &format!(
+                                    "Remove-ADTFile -LiteralPath (Join-Path -Path $env:USERPROFILE -ChildPath {}) -Recurse",
+                                    quote(&profile_rest)
+                                ),
+                            ),
+                        });
+                    } else if own(leaf) || l.children == 0 && is_file(&l.item) {
                         out.suggestions.push(CleanupSuggestion {
                             code: String::new(),
                             title: format!("Remove {profile_rest} from every user profile"),
@@ -225,6 +257,22 @@ fn suggest(project: &Project, lines: &[FootprintLine]) -> Cleanup {
                     continue;
                 }
                 match per_user(key) {
+                    Some(hkcu) if for_user => {
+                        let mut params = vec![("LiteralPath", ParamValue::String(hkcu.clone()))];
+                        match value {
+                            Some(v) => params.push(("Name", ParamValue::String(v.to_string()))),
+                            None => params.push(("Recurse", ParamValue::Bool(true))),
+                        }
+                        out.suggestions.push(CleanupSuggestion {
+                            code: String::new(),
+                            title: format!("Remove {} for the user", hkcu_title(&hkcu, value)),
+                            action: command(
+                                "Remove-ADTRegistryKey",
+                                &format!("Remove {} for the user", hkcu_title(&hkcu, value)),
+                                &params,
+                            ),
+                        });
+                    }
                     Some(hkcu) => {
                         let mut call =
                             format!("Remove-ADTRegistryKey -LiteralPath {}", quote(&hkcu));
@@ -571,6 +619,46 @@ mod tests {
         let script = c.suggestions[0].action.script.as_deref().unwrap();
         assert!(script.contains(r"Remove-ADTRegistryKey -LiteralPath 'HKCU\Software\Martin Prikryl' -Recurse -SID $_.SID"), "{script}");
         assert!(script.starts_with("Invoke-ADTAllUsersRegistryAction"));
+    }
+
+    /// Installed for the user, the package can only reach that user's profile and HKCU.
+    #[test]
+    fn a_package_installed_for_the_user_cleans_its_own_profile() {
+        let mut p = project("Microsoft", "Code");
+        p.deployment.install_as = adtwrap_types::InstallAs::User;
+        let lines = [
+            line(
+                Change::Added,
+                Category::Registry,
+                r"HKU\S-1-5-21-1\Software\Microsoft\Code",
+                5,
+            ),
+            line(
+                Change::Added,
+                Category::Files,
+                r"C:\Users\pat\AppData\Roaming\Code",
+                40,
+            ),
+        ];
+        let c = suggest(&p, &lines);
+        assert_eq!(c.suggestions.len(), 2, "{:#?}", c.suggestions);
+        let key = &c.suggestions[0].action;
+        assert_eq!(key.command.as_deref(), Some("Remove-ADTRegistryKey"));
+        assert_eq!(
+            key.params["LiteralPath"].as_str(),
+            Some(r"HKCU\Software\Microsoft\Code")
+        );
+        let files = c.suggestions[1].action.script.as_deref().unwrap();
+        assert!(
+            files.contains(r"Join-Path -Path $env:USERPROFILE -ChildPath 'AppData\Roaming\Code'"),
+            "{files}"
+        );
+        assert!(c.suggestions.iter().all(|s| {
+            s.action
+                .script
+                .as_deref()
+                .is_none_or(|t| !t.contains("AllUsers"))
+        }));
     }
 
     #[test]

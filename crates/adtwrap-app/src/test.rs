@@ -48,6 +48,11 @@ pub struct TestOptions {
     /// Sandbox only: scenarios to check besides the steps.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub checks: Vec<Check>,
+    /// Sandbox only: install the package's prerequisites before the first step (on unless
+    /// turned off). The package keeps them on purpose, so an uninstall is then judged
+    /// without them; off, the run shows the package install them itself.
+    #[serde(default = "yes")]
+    pub prerequisites_first: bool,
 }
 
 fn yes() -> bool {
@@ -385,6 +390,12 @@ pub(crate) fn to_run(r: StepResult, rec: &Recording<'_>, log: Log<'_>) -> TestRu
         r.kind
     };
     let detection = match &r.previous_detection {
+        // A rule that accepts the earlier version "or later" matches this version too:
+        // that says nothing about whether the earlier one is still there.
+        Some(d) if d == "installed" && r.detection == "installed" => format!(
+            "{}; {earlier}'s detection matches as well (a rule for that version or later does)",
+            r.detection
+        ),
         Some(d) => format!("{}; {earlier} {d}", r.detection),
         None => r.detection,
     };
@@ -404,6 +415,7 @@ pub(crate) fn to_run(r: StepResult, rec: &Recording<'_>, log: Log<'_>) -> TestRu
         screenshot,
         suggestions,
         uninstall_entries,
+        logs: None,
     }
 }
 
@@ -418,6 +430,68 @@ fn keep_screenshot(mut from: std::fs::File, rec: &Recording<'_>, number: u32) ->
     let mut to = std::fs::File::create(dir.join(&name)).ok()?;
     std::io::copy(&mut from, &mut to).ok()?;
     Some(format!("screenshots/{name}"))
+}
+
+/// The folder in `Documentation` that keeps each sandbox run's logs.
+pub const TEST_LOGS: &str = "test-logs";
+
+/// `test-logs/test-<stamp>.zip`, else `-2`, `-3`, ...: two runs in the same minute keep
+/// their own logs.
+fn free_log_name(docs: &Path, stamp: &str) -> String {
+    (1..)
+        .map(|n| {
+            if n == 1 {
+                format!("{TEST_LOGS}/test-{stamp}.zip")
+            } else {
+                format!("{TEST_LOGS}/test-{stamp}-{n}.zip")
+            }
+        })
+        .find(|rel| !docs.join(rel).exists())
+        .expect("unbounded")
+}
+
+/// Zips what a sandbox run logged (the toolkit's and Windows Installer's logs, the
+/// transcript and the step results) from its `out` folder to `dest`. The snapshots stay
+/// out. Returns how many files went in; with none, nothing is written.
+pub fn collect_logs(out: &Path, dest: &Path) -> Result<usize> {
+    use std::io::Write;
+    let mut files: Vec<PathBuf> = ["transcript.log", "results.json", "log-dirs.txt"]
+        .iter()
+        .map(|f| out.join(f))
+        .filter(|f| f.is_file())
+        .collect();
+    files.extend(
+        walkdir::WalkDir::new(out.join("logs"))
+            .into_iter()
+            .filter_map(std::result::Result::ok)
+            .filter(|e| e.file_type().is_file())
+            .map(walkdir::DirEntry::into_path),
+    );
+    if files.is_empty() {
+        return Ok(0);
+    }
+    files.sort();
+    let dir = dest.parent().expect("a file in a folder");
+    std::fs::create_dir_all(dir).map_err(io(dir))?;
+    let file = std::fs::File::create(dest).map_err(io(dest))?;
+    let mut z = zip::ZipWriter::new(std::io::BufWriter::new(file));
+    let opts = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated)
+        .large_file(true);
+    let zip_err = |e: zip::result::ZipError| Error::Other(format!("{}: {e}", dest.display()));
+    for f in &files {
+        let name = f
+            .strip_prefix(out)
+            .unwrap_or(f)
+            .to_string_lossy()
+            .replace('\\', "/");
+        // Streamed: a verbose MSI log can be hundreds of MB.
+        let mut from = std::fs::File::open(f).map_err(io(f))?;
+        z.start_file(name, opts).map_err(zip_err)?;
+        std::io::copy(&mut from, &mut z).map_err(io(f))?;
+    }
+    z.finish().map_err(zip_err)?.flush().map_err(io(dest))?;
+    Ok(files.len())
 }
 
 /// Runs the steps against `Release\PSADT`, records them and refreshes the report.
@@ -448,13 +522,32 @@ pub fn test(
                 config_value(company, &t.pd.project, "Toolkit", "LogPath")
                     .unwrap_or_else(|| r"C:\Windows\Logs\Software".into()),
             );
-            let r = adtwrap_runner::run_local(
-                &t.release,
-                t.detect.as_deref(),
-                &opts.steps,
-                &log_dir,
-                log,
-            )?;
+            // The share may be written by others: what runs elevated here is a private copy
+            // checked against the build's manifest, as a publish does.
+            let dir = crate::publish::private_dir("adtwrap-test-")?;
+            let (release, detect) = if t.detect.is_some() {
+                let c = crate::publish::checked_release(
+                    company,
+                    &t.pd.project,
+                    &t.package,
+                    env,
+                    dir.path(),
+                )?;
+                (c.content, Some(c.detection))
+            } else {
+                let content = dir.path().join("PSADT");
+                crate::publish::copy_checked(
+                    &t.release,
+                    &t.package
+                        .release_detection()
+                        .join(adtwrap_workspace::index::MANIFEST),
+                    &content,
+                    crate::sign::enabled(company),
+                )?;
+                (content, None)
+            };
+            let r =
+                adtwrap_runner::run_local(&release, detect.as_deref(), &opts.steps, &log_dir, log)?;
             (r, "this machine")
         }
         Place::Sandbox => {
@@ -486,6 +579,18 @@ pub fn test(
                 env,
                 log,
             )?;
+            if opts.prerequisites_first
+                && let Some(script) = adtwrap_gen::prereq::install_script(
+                    &t.pd.project,
+                    adtwrap_gen::prereq::SANDBOX_FILES,
+                )
+            {
+                let path = plan.run.join(adtwrap_runner::PREREQUISITES_PS1);
+                std::fs::write(&path, script).map_err(crate::io(&path))?;
+                log(
+                    "adtwrap: the prerequisites are installed before the first step, so an uninstall is judged without them",
+                );
+            }
             if cancel.load(std::sync::atomic::Ordering::Relaxed) {
                 return Err(Error::Other("cancelled".into()));
             }
@@ -527,10 +632,36 @@ pub fn test(
         ignore: &ignore,
         docs: &docs,
     };
-    let runs: Vec<TestRun> = results.into_iter().map(|r| to_run(r, &rec, log)).collect();
+    let mut runs: Vec<TestRun> = results.into_iter().map(|r| to_run(r, &rec, log)).collect();
+    // The logs go with the record: the sandbox folder is cleared out after a few runs.
+    if let Some(out) = out_dir.as_deref() {
+        let stamp: String = when.chars().filter(char::is_ascii_digit).collect();
+        let rel = free_log_name(&docs, &stamp);
+        match collect_logs(out, &docs.join(&rel)) {
+            Ok(0) => {}
+            Ok(n) => {
+                log(&format!(
+                    "adtwrap: {n} log(s) zipped to Documentation\\{}",
+                    rel.replace('/', "\\")
+                ));
+                for r in &mut runs {
+                    r.logs = Some(rel.clone());
+                }
+            }
+            Err(e) => log(&format!("adtwrap: the logs could not be zipped: {e}")),
+        }
+    }
     // The run may have taken an hour: the package may be a colleague's by now.
     lock.still_held()?;
     t.record(&runs)?;
+    // Last, where it is seen: the sandbox's state was logged before the results.
+    if matches!(opts.place, Place::Sandbox) {
+        log(if opts.keep_open {
+            "adtwrap: done; Windows Sandbox stays open (Close the open sandbox… or its window closes it)"
+        } else {
+            "adtwrap: done; Windows Sandbox is closed"
+        });
+    }
     Ok(runs)
 }
 
@@ -1070,7 +1201,7 @@ fn record(package: &PackagePath, runs: &[TestRun]) -> Result<()> {
 }
 
 /// Rewrites PACKAGING-REPORT.md with the recorded runs, from what the last build saved.
-fn refresh_report(pd: &ProjectDir, package: &PackagePath) -> Result<()> {
+pub(crate) fn refresh_report(pd: &ProjectDir, package: &PackagePath) -> Result<()> {
     let Ok(text) = std::fs::read_to_string(package.release().join(REPORT_INFO)) else {
         return Ok(());
     };
@@ -1078,6 +1209,7 @@ fn refresh_report(pd: &ProjectDir, package: &PackagePath) -> Result<()> {
         return Ok(());
     };
     info.tests = read_tests(package);
+    info.approval = Some(crate::approval::report_line(package));
     write_text(
         &package.documentation().join("PACKAGING-REPORT.md"),
         &docs::packaging_report(&pd.project, &info)?,
@@ -1105,6 +1237,40 @@ mod tests {
             check_detail: None,
             screenshot: None,
         }
+    }
+
+    #[test]
+    fn an_earlier_rule_that_also_matches_is_not_called_installed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ignore = Ignore::default();
+        let rec = Recording {
+            earlier: Some("1.0"),
+            when: "2026-11-19 18:50",
+            place: "Windows Sandbox",
+            out: None,
+            ignore: &ignore,
+            docs: tmp.path(),
+        };
+        let detection = |this: &str, earlier: &str| {
+            let r = StepResult {
+                detection: this.into(),
+                previous_detection: Some(earlier.into()),
+                ..step("Install", 2)
+            };
+            to_run(r, &rec, &mut |_| {}).detection
+        };
+        assert_eq!(
+            detection("installed", "installed"),
+            "installed; 1.0's detection matches as well (a rule for that version or later does)"
+        );
+        assert_eq!(
+            detection("installed", "not installed"),
+            "installed; 1.0 not installed"
+        );
+        assert_eq!(
+            detection("not installed", "installed"),
+            "not installed; 1.0 installed"
+        );
     }
 
     #[test]
@@ -1326,6 +1492,49 @@ mod tests {
     }
 
     #[test]
+    fn a_runs_logs_are_zipped_without_the_snapshots() {
+        let tmp = tempfile::tempdir().unwrap();
+        let out = tmp.path().join("out");
+        std::fs::create_dir_all(out.join("logs")).unwrap();
+        std::fs::create_dir_all(out.join("snap")).unwrap();
+        std::fs::write(out.join("transcript.log"), "transcript").unwrap();
+        std::fs::write(out.join("results.json"), "[]").unwrap();
+        std::fs::write(out.join("logs").join("App_Install.log"), "msi log").unwrap();
+        std::fs::write(out.join("snap").join("before.txt"), "big").unwrap();
+        let dest = tmp
+            .path()
+            .join("Documentation")
+            .join(TEST_LOGS)
+            .join("test-1.zip");
+        assert_eq!(collect_logs(&out, &dest).unwrap(), 3);
+        let mut z = zip::ZipArchive::new(std::fs::File::open(&dest).unwrap()).unwrap();
+        let mut names: Vec<String> = z.file_names().map(|n| n.unwrap().to_string()).collect();
+        names.sort();
+        assert_eq!(
+            names,
+            ["logs/App_Install.log", "results.json", "transcript.log"]
+        );
+        let mut text = String::new();
+        std::io::Read::read_to_string(&mut z.by_name("logs/App_Install.log").unwrap(), &mut text)
+            .unwrap();
+        assert_eq!(text, "msi log");
+
+        // A second run in the same minute does not overwrite the first one's logs.
+        let docs = tmp.path().join("Documentation");
+        assert_eq!(free_log_name(&docs, "1"), "test-logs/test-1-2.zip");
+        std::fs::write(docs.join("test-logs").join("test-1-2.zip"), "").unwrap();
+        assert_eq!(free_log_name(&docs, "1"), "test-logs/test-1-3.zip");
+        assert_eq!(free_log_name(&docs, "2"), "test-logs/test-2.zip");
+
+        // Nothing logged: no zip.
+        let empty = tmp.path().join("empty");
+        std::fs::create_dir_all(&empty).unwrap();
+        let none = tmp.path().join("none.zip");
+        assert_eq!(collect_logs(&empty, &none).unwrap(), 0);
+        assert!(!none.exists());
+    }
+
+    #[test]
     fn runs_are_appended_and_reach_the_report() {
         let tmp = tempfile::tempdir().unwrap();
         let company = Company::init("Contoso", &tmp.path().join("Contoso")).unwrap();
@@ -1352,6 +1561,9 @@ mod tests {
             log_path: r"C:\Windows\Logs\Software".into(),
             warnings: vec![],
             tests: vec![],
+            installers: vec![],
+            approval: None,
+            changes: None,
         };
         std::fs::create_dir_all(p.release()).unwrap();
         std::fs::write(
@@ -1372,6 +1584,7 @@ mod tests {
             screenshot: None,
             suggestions: Vec::new(),
             uninstall_entries: Vec::new(),
+            logs: None,
         };
         record(&p, std::slice::from_ref(&run)).unwrap();
         let left = "+\tF\tC:\\ProgramData\\Leftover\\x.txt\t1|2\n";

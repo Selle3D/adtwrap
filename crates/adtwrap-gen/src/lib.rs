@@ -7,6 +7,7 @@ pub mod commands;
 pub mod detect;
 pub mod docs;
 pub mod per_user;
+pub mod prereq;
 pub mod ps;
 pub mod psd1;
 pub mod reg;
@@ -27,6 +28,12 @@ pub enum Error {
 /// `{vendor}_{name}_{version}_{arch}_{lang}_{rev}`. Anything awkward in a folder or file
 /// name becomes `_`.
 pub fn package_name(pattern: &str, app: &adtwrap_types::App) -> String {
+    // An empty pattern would name every package nothing.
+    let pattern = if pattern.trim().is_empty() {
+        DEFAULT_PACKAGE_PATTERN
+    } else {
+        pattern
+    };
     let raw = pattern
         .replace("{vendor}", &app.vendor)
         .replace("{name}", &app.name)

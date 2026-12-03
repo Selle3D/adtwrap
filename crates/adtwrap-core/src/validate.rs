@@ -84,6 +84,31 @@ pub fn validate(
         for (i, action) in project.actions(kind).iter().enumerate() {
             let at = format!("{}[{i}]", kind.key());
             out.extend(validate_action(catalog, &at, action));
+            // Uninstall-ADTApplication -Name matches by Contains unless told otherwise.
+            if action.enabled
+                && action
+                    .command
+                    .as_deref()
+                    .is_some_and(|c| c.eq_ignore_ascii_case("Uninstall-ADTApplication"))
+                && let Some(ParamValue::String(name)) = action.params.get("Name")
+            {
+                let how = match action.params.get("NameMatch").and_then(|v| v.as_str()) {
+                    Some(m) if m.eq_ignore_ascii_case("Exact") => adtwrap_types::NameMatch::Exact,
+                    Some(m) if m.eq_ignore_ascii_case("Wildcard") => {
+                        adtwrap_types::NameMatch::Wildcard
+                    }
+                    Some(m) if m.eq_ignore_ascii_case("Regex") => adtwrap_types::NameMatch::Regex,
+                    _ => adtwrap_types::NameMatch::Contains,
+                };
+                if let Some(why) = broad_name(name, how, &project.app.vendor) {
+                    out.push(Diagnostic::warning(
+                        format!("{at}.params.Name"),
+                        format!(
+                            "{why}, so the step may remove other applications too; set NameMatch to Exact with the name Add/Remove Programs shows"
+                        ),
+                    ));
+                }
+            }
             let msi = action.command.as_deref().is_some_and(|c| {
                 [
                     "Start-ADTMsiProcess",
@@ -162,7 +187,173 @@ pub fn validate(
     validate_allusers(project, &mut out);
     validate_configmgr(project, &mut out);
     validate_requirements(project, &mut out);
+    validate_prerequisites(project, package_files, &mut out);
     out
+}
+
+/// Installers that download what they install while they run: a package must carry the
+/// offline one. By file name, lowercase, with what to use instead.
+const WEB_INSTALLERS: &[(&str, &str)] = &[
+    (
+        "microsoftedgewebview2setup.exe",
+        "is the WebView2 bootstrapper, which downloads the runtime while it installs; use the Evergreen Standalone Installer (MicrosoftEdgeWebView2RuntimeInstallerX64.exe and the like)",
+    ),
+    (
+        "microsoftedgesetup.exe",
+        "is Edge's online installer; use the offline installer for your channel",
+    ),
+];
+
+/// Parts of a file name that say the installer downloads the rest.
+const WEB_INSTALLER_WORDS: &[&str] = &[
+    "webinstall",
+    "web-install",
+    "web_install",
+    "websetup",
+    "web-setup",
+    "web_setup",
+    "netinstall",
+    "onlineinstall",
+    "online-install",
+    "online_install",
+    "bootstrapper",
+];
+
+/// Why `name` (a file name) looks like an installer that downloads what it installs.
+/// Known ones are errors; the rest are a warning.
+fn web_installer(name: &str) -> Option<(bool, String)> {
+    let lower = name.to_ascii_lowercase();
+    if let Some((_, why)) = WEB_INSTALLERS.iter().find(|(n, _)| *n == lower) {
+        return Some((true, (*why).to_string()));
+    }
+    // ndp48-web.exe, NDP481-Web.exe: .NET Framework's web installers.
+    if lower.starts_with("ndp") && lower.ends_with("-web.exe") {
+        return Some((
+            true,
+            "is the .NET Framework web installer, which downloads the framework while it installs; use the offline installer".into(),
+        ));
+    }
+    if lower.starts_with("javasetup") && lower.ends_with(".exe") {
+        return Some((
+            true,
+            "is Java's online installer; use the offline installer".into(),
+        ));
+    }
+    WEB_INSTALLER_WORDS
+        .iter()
+        .find(|w| lower.contains(*w))
+        .map(|w| {
+            (
+                false,
+                format!(
+                    "has `{w}` in its name, which usually means it downloads what it installs; the package must carry an offline installer"
+                ),
+            )
+        })
+}
+
+/// Each prerequisite needs an offline installer in the package and rules that find it, so
+/// it is installed once and not again at every installation.
+fn validate_prerequisites(project: &Project, package_files: &[String], out: &mut Vec<Diagnostic>) {
+    if project.prerequisites.is_empty() {
+        return;
+    }
+    if !project.deployment.install_as.is_system() {
+        out.push(Diagnostic::warning(
+            "prerequisites",
+            "a package that installs for the user runs without administrator rights, which most prerequisites need; deliver them as dependencies in Intune or Configuration Manager instead",
+        ));
+    }
+    let mut files: Vec<String> = Vec::new();
+    for (i, p) in project.prerequisites.iter().enumerate() {
+        let at = format!("prerequisites[{i}]");
+        if p.name.trim().is_empty() {
+            out.push(Diagnostic::warning(
+                format!("{at}.name"),
+                "has no name; the log and the documents name it by its file",
+            ));
+        }
+        let file = p.file.trim();
+        if file.is_empty() {
+            out.push(Diagnostic::error(
+                format!("{at}.file"),
+                "names no installer; add one in Files, such as Prereqs\\VC_redist.x64.exe",
+            ));
+        } else if let Some(why) = relative_path_problem(file) {
+            out.push(Diagnostic::error(
+                format!("{at}.file"),
+                format!("`{file}` {why}"),
+            ));
+        } else {
+            let lower = file.to_ascii_lowercase();
+            if !lower.ends_with(".exe") && !lower.ends_with(".msi") {
+                out.push(Diagnostic::error(
+                    format!("{at}.file"),
+                    format!("`{file}` is not an EXE or an MSI"),
+                ));
+            }
+            let normal = file.replace('/', "\\");
+            if !package_files
+                .iter()
+                .any(|f| f.eq_ignore_ascii_case(&normal))
+            {
+                out.push(Diagnostic::error(
+                    format!("{at}.file"),
+                    format!("`{file}` is not in Files"),
+                ));
+            }
+            if let Some((known, why)) = web_installer(p.file_name()) {
+                let d = if known {
+                    Diagnostic::error
+                } else {
+                    Diagnostic::warning
+                };
+                out.push(d(format!("{at}.file"), format!("{} {why}", p.file_name())));
+            }
+            if files.iter().any(|f| f.eq_ignore_ascii_case(&normal)) {
+                out.push(Diagnostic::warning(
+                    format!("{at}.file"),
+                    format!("another prerequisite installs `{file}` as well"),
+                ));
+            }
+            files.push(normal);
+        }
+        if !p.is_msi() && p.arguments().is_none() && !file.is_empty() {
+            out.push(Diagnostic::warning(
+                format!("{at}.arguments"),
+                "has no arguments; most EXE installers need some to install without a window (Visual C++: /install /quiet /norestart)",
+            ));
+        }
+        if let Some(v) = p.variant_name()
+            && project.variant(v).is_none()
+        {
+            out.push(Diagnostic::error(
+                format!("{at}.variant"),
+                format!("there is no variant named `{v}`"),
+            ));
+        }
+        if p.detection.is_empty() {
+            out.push(Diagnostic::error(
+                format!("{at}.detection"),
+                "has no detection rule, so it would be installed again at every installation; add a rule that finds it once it is installed",
+            ));
+        }
+        for (j, rule) in p.detection.iter().enumerate() {
+            let rat = format!("{at}.detection[{j}]");
+            // The deployment runs as SYSTEM: HKCU and the profile are SYSTEM's then.
+            if project.deployment.install_as.is_system()
+                && let Some(where_) = per_user_place(rule)
+            {
+                out.push(Diagnostic::warning(
+                    &rat,
+                    format!(
+                        "looks in {where_}, but the package runs as SYSTEM, whose own that is; look in HKLM or a machine folder"
+                    ),
+                ));
+            }
+            validate_rule(rule, &rat, None, out);
+        }
+    }
 }
 
 /// A deadline PowerShell can read in any culture: `yyyy-MM-dd`, optionally `THH:mm` or
@@ -189,6 +380,18 @@ fn is_iso_deadline(s: &str) -> bool {
 /// Welcome dialog settings PSADT would refuse or ignore.
 fn validate_behaviour(project: &Project, out: &mut Vec<Diagnostic>) {
     let b = &project.behaviour;
+    if !project.deployment.install_as.is_system()
+        && b.processes_to_close.is_empty()
+        && project
+            .uninstall
+            .iter()
+            .any(|a| a.enabled && a.command.is_some())
+    {
+        out.push(Diagnostic::warning(
+            "behaviour.processes_to_close",
+            "a setup installed for the user often starts the app when it is done, and its uninstaller then waits for the app or fails; name the app's process here so it is closed first",
+        ));
+    }
     if let Some(d) = b.defer_deadline.as_deref().map(str::trim)
         && !d.is_empty()
         && !is_iso_deadline(d)
@@ -273,6 +476,70 @@ fn validate_configmgr(project: &Project, out: &mut Vec<Diagnostic>) {
                         "supersedence"
                     }
                 ),
+            ));
+        }
+    }
+    let mut seen = std::collections::HashSet::new();
+    for (i, d) in cm.deployments.iter().enumerate() {
+        let at = format!("configmgr.deployments[{i}]");
+        let name = d.collection.trim();
+        if name.is_empty() {
+            out.push(Diagnostic::warning(
+                at,
+                "the deployment names no collection and is left out",
+            ));
+            continue;
+        }
+        if !seen.insert(name.to_lowercase()) {
+            out.push(Diagnostic::error(
+                at.clone(),
+                format!("{name} has a deployment above already; a collection gets one deployment of an application"),
+            ));
+        }
+        if let Some(new) = &d.create {
+            for (g, group) in new.ad_groups.iter().enumerate() {
+                let group = group.trim();
+                let at = format!("configmgr.deployments[{i}].create.ad_groups[{g}]");
+                let parts: Vec<&str> = group.split('\\').collect();
+                if group.is_empty() {
+                    out.push(Diagnostic::warning(
+                        at,
+                        "the AD group row is empty and is left out",
+                    ));
+                } else if parts.len() != 2
+                    || parts.iter().any(|p| p.trim().is_empty())
+                    || group.chars().any(|c| c == '"' || c.is_control())
+                {
+                    out.push(Diagnostic::error(
+                        at,
+                        format!("{group} is not an AD group as Configuration Manager names it: DOMAIN\\Group"),
+                    ));
+                }
+            }
+            if let Some(folder) = new.folder.as_deref() {
+                let bad = folder.split(['\\', '/']).map(str::trim).find(|p| {
+                    *p == "."
+                        || *p == ".."
+                        || p.chars().any(|c| {
+                            c.is_control() || matches!(c, '*' | '?' | '"' | '<' | '>' | '|' | ':')
+                        })
+                });
+                if let Some(part) = bad {
+                    out.push(Diagnostic::error(
+                        format!("configmgr.deployments[{i}].create.folder"),
+                        format!("the folder name {part} is one Configuration Manager refuses"),
+                    ));
+                }
+            }
+        }
+        if d.purpose == adtwrap_types::CmPurpose::Available
+            && (d.deadline_days.is_some()
+                || d.override_service_window
+                || d.reboot_outside_service_window)
+        {
+            out.push(Diagnostic::warning(
+                at,
+                "a deadline and the maintenance window settings are only for a required deployment",
             ));
         }
     }
@@ -442,6 +709,12 @@ fn validate_return_codes(project: &Project, out: &mut Vec<Diagnostic>) {
                 format!("{code} is not a restart code; add it to the restart codes too"),
             ));
         }
+    }
+    if !d.success_exit_codes.is_empty() && !d.success_exit_codes.contains(&0) {
+        out.push(Diagnostic::warning(
+            "deployment.success_exit_codes",
+            "0 is not a success code here, so an installer that ends normally is a failure; add 0",
+        ));
     }
     let lists: [(&str, &[i64]); 4] = [
         ("deployment.success_exit_codes", &d.success_exit_codes),
@@ -773,6 +1046,172 @@ fn file_names(value: &ParamValue) -> Vec<&str> {
     }
 }
 
+/// Words in many applications' names: a rule that only names one of them reaches far.
+const COMMON_WORDS: &[&str] = &[
+    "microsoft",
+    "adobe",
+    "google",
+    "oracle",
+    "apple",
+    "intel",
+    "amd",
+    "nvidia",
+    "dell",
+    "hp",
+    "lenovo",
+    "java",
+    "update",
+    "updater",
+    "runtime",
+    "redistributable",
+    "visual c++",
+    ".net",
+    "driver",
+    "drivers",
+    "tools",
+    "tool",
+    "client",
+    "service",
+    "services",
+    "app",
+    "application",
+    "software",
+    "setup",
+    "installer",
+    "plugin",
+    "plug-in",
+    "add-in",
+    "sdk",
+    "framework",
+    "library",
+    "office",
+    "windows",
+    "x64",
+    "x86",
+    "64-bit",
+    "32-bit",
+];
+
+/// What keeps .NET from reading `pattern` as a regular expression, for the mistakes that
+/// happen: brackets and parentheses that do not close, a quantifier with nothing before it,
+/// a backslash at the end. A pattern this passes can still be wrong in subtler ways, which
+/// Check on this computer shows.
+fn regex_problem(pattern: &str) -> Option<&'static str> {
+    let mut depth = 0usize;
+    // Whether a quantifier may follow: something to repeat came just before.
+    let mut atom = false;
+    let mut chars = pattern.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => {
+                if chars.next().is_none() {
+                    return Some("it ends with a lone backslash");
+                }
+                atom = true;
+            }
+            '[' => {
+                // A `]` first in the class, after an optional `^`, is a literal.
+                if chars.peek() == Some(&'^') {
+                    chars.next();
+                }
+                if chars.peek() == Some(&']') {
+                    chars.next();
+                }
+                loop {
+                    match chars.next() {
+                        None => return Some("a [ is never closed"),
+                        Some('\\') => {
+                            chars.next();
+                        }
+                        Some(']') => break,
+                        Some(_) => {}
+                    }
+                }
+                atom = true;
+            }
+            '(' => {
+                depth += 1;
+                // `(?:`, `(?<name>`, `(?i)` and the like.
+                if chars.peek() == Some(&'?') {
+                    chars.next();
+                }
+                atom = false;
+            }
+            ')' => {
+                if depth == 0 {
+                    return Some("a ) has no ( before it");
+                }
+                depth -= 1;
+                atom = true;
+            }
+            '|' => atom = false,
+            '*' | '+' | '?' => {
+                if !atom {
+                    return Some("a quantifier has nothing before it to repeat");
+                }
+                // A lazy or possessive quantifier such as `*?` is one.
+                if chars.peek() == Some(&'?') {
+                    chars.next();
+                }
+                atom = false;
+            }
+            '{' => {
+                // `{2}`, `{2,}`, `{2,5}` repeat; anything else is a literal brace.
+                let rest: String = chars.clone().take_while(|c| *c != '}').collect();
+                let counted = !rest.is_empty()
+                    && rest.chars().all(|c| c.is_ascii_digit() || c == ',')
+                    && rest.chars().next().is_some_and(|c| c.is_ascii_digit());
+                if counted {
+                    if !atom {
+                        return Some("a quantifier has nothing before it to repeat");
+                    }
+                    for _ in 0..=rest.len() {
+                        chars.next();
+                    }
+                    atom = false;
+                } else {
+                    atom = true;
+                }
+            }
+            _ => atom = true,
+        }
+    }
+    (depth > 0).then_some("a ( is never closed")
+}
+
+/// Why a name rule would match far more than one application, if it would.
+fn broad_name(name: &str, how: adtwrap_types::NameMatch, vendor: &str) -> Option<String> {
+    use adtwrap_types::NameMatch;
+    let name = name.trim();
+    // What is left of the pattern once its wildcards and regular-expression syntax are gone.
+    let letters: String = match how {
+        NameMatch::Contains | NameMatch::Exact => name.to_string(),
+        NameMatch::Wildcard => name.replace(['*', '?'], ""),
+        NameMatch::Regex => name
+            .replace("\\.", ".")
+            .chars()
+            .filter(|c| !"^$.*+?()[]{}|\\".contains(*c))
+            .collect(),
+    };
+    let letters = letters.trim();
+    if how == NameMatch::Exact {
+        return None;
+    }
+    if letters.chars().filter(|c| c.is_alphanumeric()).count() < 4 {
+        return Some(format!("`{name}` is very short"));
+    }
+    let lower = letters.to_ascii_lowercase();
+    if COMMON_WORDS.contains(&lower.as_str()) {
+        return Some(format!("`{name}` is in the names of many applications"));
+    }
+    if !vendor.trim().is_empty() && lower == vendor.trim().to_ascii_lowercase() {
+        return Some(format!(
+            "`{name}` is the vendor, whose other applications it matches"
+        ));
+    }
+    None
+}
+
 fn validate_upgrade(project: &Project, out: &mut Vec<Diagnostic>) {
     for (i, rule) in project.upgrade.iter().enumerate() {
         let at = format!("upgrade[{i}]");
@@ -787,6 +1226,7 @@ fn validate_upgrade(project: &Project, out: &mut Vec<Diagnostic>) {
             }
             UpgradeRule::Name {
                 name,
+                name_match,
                 application_type,
                 older_than,
                 exe_arguments,
@@ -795,6 +1235,24 @@ fn validate_upgrade(project: &Project, out: &mut Vec<Diagnostic>) {
                 if name.trim().is_empty() {
                     // An empty name with Contains would match every application.
                     out.push(Diagnostic::error(&at, "the name to remove is empty"));
+                } else if let Some(why) = (*name_match == adtwrap_types::NameMatch::Regex)
+                    .then(|| regex_problem(name))
+                    .flatten()
+                {
+                    out.push(Diagnostic::error(
+                        format!("{at}.name"),
+                        format!(
+                            "`{}` is not a regular expression: {why}; Uninstall-ADTApplication stops with an error and the deployment fails",
+                            name.trim()
+                        ),
+                    ));
+                } else if let Some(why) = broad_name(name, *name_match, &project.app.vendor) {
+                    out.push(Diagnostic::warning(
+                        format!("{at}.name"),
+                        format!(
+                            "{why}, so the rule may remove other applications too; make it narrower, and see what it matches with Check on this computer"
+                        ),
+                    ));
                 }
                 // [System.Version] needs two to four parts; anything else would match nothing.
                 if older_than
@@ -975,19 +1433,36 @@ fn validate_detection_rules(project: &Project, out: &mut Vec<Diagnostic>) {
         ));
     }
     for (i, rule) in project.detection.iter().enumerate() {
-        let at = format!("detection[{i}]");
-        match rule {
-            DetectionRule::Msi {
-                product_code,
-                version,
-                ..
-            } => {
-                if product_code.trim().is_empty() {
-                    out.push(Diagnostic::warning(&at, "the product code is empty"));
-                } else if !is_guid(product_code) {
-                    out.push(Diagnostic::warning(&at, format!("`{product_code}` is not a product code like {{XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX}}")));
-                }
-                match version.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+        validate_rule(
+            rule,
+            &format!("detection[{i}]"),
+            Some(project.app.version.trim()),
+            out,
+        );
+    }
+}
+
+/// What is wrong with one detection rule at `at`. With `app_version`, a rule for an MSI
+/// version is checked against the package's version as well.
+fn validate_rule(
+    rule: &DetectionRule,
+    at: &str,
+    app_version: Option<&str>,
+    out: &mut Vec<Diagnostic>,
+) {
+    let at = at.to_string();
+    match rule {
+        DetectionRule::Msi {
+            product_code,
+            version,
+            ..
+        } => {
+            if product_code.trim().is_empty() {
+                out.push(Diagnostic::warning(&at, "the product code is empty"));
+            } else if !is_guid(product_code) {
+                out.push(Diagnostic::warning(&at, format!("`{product_code}` is not a product code like {{XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX}}")));
+            }
+            match version.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
                     Some(v) if !is_version(v) => out.push(Diagnostic::warning(
                         &at,
                         "the version is not dotted numbers",
@@ -995,73 +1470,77 @@ fn validate_detection_rules(project: &Project, out: &mut Vec<Diagnostic>) {
                     // A new version started without its installer keeps the old rule, which
                     // the old version still passes: the new one would never install.
                     Some(v)
-                        if is_version(project.app.version.trim())
-                            && four_parts(v) != four_parts(project.app.version.trim()) =>
+                        if app_version
+                            .is_some_and(|a| is_version(a) && four_parts(v) != four_parts(a)) =>
                     {
                         out.push(Diagnostic::warning(
                             &at,
                             format!(
                                 "checks for version {v}, but the package is version {}; set the version (and product code) of the new installer",
-                                project.app.version.trim()
+                                app_version.unwrap_or_default()
                             ),
                         ))
                     }
                     _ => {}
                 }
+        }
+        DetectionRule::Registry {
+            key, check, data, ..
+        } => {
+            if matches!(check, RegistryCheck::Integer(_))
+                && data.as_deref().unwrap_or("").trim().parse::<i64>().is_err()
+            {
+                out.push(Diagnostic::error(
+                    &at,
+                    "the value to compare with must be a whole number",
+                ));
             }
-            DetectionRule::Registry {
-                key, check, data, ..
-            } => {
-                if matches!(check, RegistryCheck::Integer(_))
-                    && data.as_deref().unwrap_or("").trim().parse::<i64>().is_err()
-                {
-                    out.push(Diagnostic::error(
-                        &at,
-                        "the value to compare with must be a whole number",
-                    ));
-                }
-                if key.trim().is_empty() {
-                    out.push(Diagnostic::warning(&at, "the registry key is empty"));
-                } else if key.contains('<') {
-                    out.push(Diagnostic::warning(
+            if key.trim().is_empty() {
+                out.push(Diagnostic::warning(&at, "the registry key is empty"));
+            } else if key.to_ascii_uppercase().contains("{GUID}") {
+                out.push(Diagnostic::warning(
+                    &at,
+                    "replace {GUID} with the key of the app's uninstall entry (Add/Remove Programs), e.g. {5C6F8543-...}",
+                ));
+            } else if key.contains('<') {
+                out.push(Diagnostic::warning(
                         &at,
                         "the key is still the proposal's placeholder; test an install in Windows Sandbox and use what it found (Detection step)",
                     ));
-                }
             }
-            DetectionRule::File {
-                path,
-                file,
-                check,
-                value,
-                ..
-            } => {
-                if path.trim().is_empty() {
-                    out.push(Diagnostic::warning(&at, "the folder is empty"));
-                }
-                if file.trim().is_empty() && !matches!(check, FileCheck::Exists) {
-                    out.push(Diagnostic::warning(&at, "has no file name"));
-                }
-                if !matches!(check, FileCheck::Exists)
-                    && value.as_deref().is_none_or(|v| v.trim().is_empty())
-                {
-                    out.push(Diagnostic::warning(&at, "has nothing to compare with"));
-                } else if matches!(check, FileCheck::SizeMb(_))
-                    && !value
-                        .as_deref()
-                        .and_then(|v| v.trim().parse::<f64>().ok())
-                        .is_some_and(f64::is_finite)
-                {
-                    out.push(Diagnostic::error(
-                        &at,
-                        "the size to compare with must be a number of MB",
-                    ));
-                }
+        }
+        DetectionRule::File {
+            path,
+            file,
+            check,
+            value,
+            ..
+        } => {
+            if path.trim().is_empty() {
+                out.push(Diagnostic::warning(&at, "the folder is empty"));
             }
-            DetectionRule::Script { script } => {
-                if script.trim().is_empty() {
-                    out.push(Diagnostic::warning(&at, "the script is empty"));
-                }
+            if file.trim().is_empty() && !matches!(check, FileCheck::Exists) {
+                out.push(Diagnostic::warning(&at, "has no file name"));
+            }
+            if !matches!(check, FileCheck::Exists)
+                && value.as_deref().is_none_or(|v| v.trim().is_empty())
+            {
+                out.push(Diagnostic::warning(&at, "has nothing to compare with"));
+            } else if matches!(check, FileCheck::SizeMb(_))
+                && !value
+                    .as_deref()
+                    .and_then(|v| v.trim().parse::<f64>().ok())
+                    .is_some_and(f64::is_finite)
+            {
+                out.push(Diagnostic::error(
+                    &at,
+                    "the size to compare with must be a number of MB",
+                ));
+            }
+        }
+        DetectionRule::Script { script } => {
+            if script.trim().is_empty() {
+                out.push(Diagnostic::warning(&at, "the script is empty"));
             }
         }
     }
@@ -1228,6 +1707,149 @@ mod tests {
             Path::new("."),
             &files,
         )
+    }
+
+    #[test]
+    fn a_prerequisite_needs_an_offline_installer_and_rules_that_find_it() {
+        use adtwrap_types::{Prerequisite, RegistryCheck};
+        let files = [
+            "7z.msi",
+            r"Prereqs\VC_redist.x64.exe",
+            r"Prereqs\MicrosoftEdgeWebview2Setup.exe",
+        ];
+        let found = |p: &Project| {
+            run(p, &files)
+                .into_iter()
+                .filter(|d| d.location.starts_with("prerequisites"))
+                .map(|d| {
+                    (
+                        d.location,
+                        d.severity == adtwrap_types::Severity::Error,
+                        d.message,
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        let vc = Prerequisite {
+            name: "Visual C++".into(),
+            file: r"Prereqs\VC_redist.x64.exe".into(),
+            arguments: Some("/install /quiet /norestart".into()),
+            detection: vec![DetectionRule::Registry {
+                hive: "HKLM".into(),
+                key: r"SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64".into(),
+                value: Some("Version".into()),
+                check: RegistryCheck::Version(VersionOp::GreaterThanOrEqual),
+                data: Some("14.44.35211.0".into()),
+                wow6432: false,
+            }],
+            ..Default::default()
+        };
+        let mut p = project();
+        p.prerequisites.push(vc.clone());
+        assert_eq!(found(&p), vec![]);
+
+        // Missing rules, a missing file, a bootstrapper, an unknown variant, no arguments.
+        p.prerequisites[0].detection.clear();
+        p.prerequisites.push(Prerequisite {
+            file: r"Prereqs\MicrosoftEdgeWebview2Setup.exe".into(),
+            variant: Some("arm".into()),
+            ..vc.clone()
+        });
+        p.prerequisites.push(Prerequisite {
+            file: r"Prereqs\gone.msi".into(),
+            ..vc.clone()
+        });
+        p.prerequisites.push(Prerequisite {
+            arguments: None,
+            ..vc.clone()
+        });
+        let f = found(&p);
+        let has = |loc: &str, error: bool, text: &str| {
+            f.iter()
+                .any(|(l, e, m)| l == loc && *e == error && m.contains(text))
+        };
+        assert!(
+            has(
+                "prerequisites[0].detection",
+                true,
+                "installed again at every installation"
+            ),
+            "{f:#?}"
+        );
+        assert!(
+            has("prerequisites[1].file", true, "WebView2 bootstrapper"),
+            "{f:#?}"
+        );
+        assert!(
+            has("prerequisites[1].variant", true, "no variant named `arm`"),
+            "{f:#?}"
+        );
+        assert!(
+            has("prerequisites[2].file", true, "is not in Files"),
+            "{f:#?}"
+        );
+        assert!(
+            has("prerequisites[3].arguments", false, "has no arguments"),
+            "{f:#?}"
+        );
+        assert!(
+            has("prerequisites[3].file", false, "another prerequisite"),
+            "{f:#?}"
+        );
+        // An MSI gets the toolkit's silent options: no arguments needed.
+        assert!(!has(
+            "prerequisites[2].arguments",
+            false,
+            "has no arguments"
+        ));
+
+        // A rule in HKCU finds SYSTEM's; a user package cannot install most of them.
+        let mut p = project();
+        let mut hkcu = vc.clone();
+        if let DetectionRule::Registry { hive, .. } = &mut hkcu.detection[0] {
+            *hive = "HKCU".into();
+        }
+        p.prerequisites.push(hkcu);
+        assert!(
+            found(&p)
+                .iter()
+                .any(|(l, e, _)| l == "prerequisites[0].detection[0]" && !e)
+        );
+        p.deployment.install_as = adtwrap_types::InstallAs::User;
+        p.deployment.require_admin = false;
+        let f = found(&p);
+        assert!(
+            f.iter()
+                .any(|(l, _, m)| l == "prerequisites" && m.contains("dependencies"))
+        );
+        assert!(
+            !f.iter()
+                .any(|(l, _, _)| l == "prerequisites[0].detection[0]")
+        );
+
+        assert!(web_installer("ndp481-web.exe").is_some_and(|(k, _)| k));
+        assert!(web_installer("Tool-WebSetup.exe").is_some_and(|(k, _)| !k));
+        assert!(web_installer("MicrosoftEdgeWebView2RuntimeInstallerX64.exe").is_none());
+        assert!(web_installer("VC_redist.x64.exe").is_none());
+    }
+
+    #[test]
+    fn an_uninstall_entry_rule_still_naming_guid_is_warned_about() {
+        let mut p = project();
+        p.detection = vec![DetectionRule::Registry {
+            hive: "HKLM".into(),
+            key: r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{GUID}".into(),
+            value: Some("DisplayVersion".into()),
+            check: RegistryCheck::Version(VersionOp::GreaterThanOrEqual),
+            data: Some("24.09".into()),
+            wow6432: false,
+        }];
+        let d = run(&p, &["7z.msi"]);
+        assert!(
+            d.iter()
+                .any(|d| d.location == "detection[0]" && d.message.contains("replace {GUID}")),
+            "{d:?}"
+        );
     }
 
     #[test]
@@ -1573,6 +2195,127 @@ mod tests {
     }
 
     #[test]
+    fn a_regular_expression_that_does_not_parse_is_an_error() {
+        for bad in [
+            "([", "(abc", "abc)", "*abc", "a|+b", "abc\\", "[a-z", "(?:x", "{2}x",
+        ] {
+            assert!(regex_problem(bad).is_some(), "{bad}");
+        }
+        for good in [
+            "^7-Zip \\d+",
+            "^Microsoft \\.NET (Host|Runtime) - 8\\.",
+            "[]a]",
+            "[^]]+",
+            "a{2,5}b",
+            "(?i)zip",
+            "(?<n>x)+?",
+            "a{x}",
+            "\\(x\\)",
+            "x*?",
+        ] {
+            assert_eq!(regex_problem(good), None, "{good}");
+        }
+        let mut p = project();
+        p.upgrade.push(UpgradeRule::Name {
+            name: "7-Zip ([".into(),
+            name_match: adtwrap_types::NameMatch::Regex,
+            application_type: ApplicationType::Msi,
+            older_than: None,
+            exe_arguments: None,
+            description: None,
+        });
+        let d = run(&p, &["7z.msi"]);
+        assert!(d.iter().any(|d| d.location == "upgrade[0].name"
+            && d.severity == adtwrap_types::Severity::Error
+            && d.message.contains("never closed")));
+    }
+
+    #[test]
+    fn a_per_user_setup_names_the_app_to_close() {
+        let mut p = project();
+        let warned = |p: &Project| {
+            run(p, &["7z.msi"])
+                .iter()
+                .any(|d| d.location == "behaviour.processes_to_close")
+        };
+        assert!(!warned(&p));
+        p.deployment.install_as = adtwrap_types::InstallAs::User;
+        assert!(warned(&p));
+        p.behaviour.processes_to_close = vec![ProcessToClose::Name("Code".into())];
+        assert!(!warned(&p));
+    }
+
+    #[test]
+    fn success_codes_without_zero_are_pointed_out() {
+        let mut p = project();
+        let warned = |p: &Project| {
+            run(p, &["7z.msi"]).iter().any(|d| {
+                d.location == "deployment.success_exit_codes" && d.message.contains("add 0")
+            })
+        };
+        assert!(!warned(&p));
+        p.deployment.success_exit_codes = vec![42];
+        assert!(warned(&p));
+    }
+
+    #[test]
+    fn a_broad_uninstall_by_name_is_pointed_out() {
+        let mut p = project();
+        p.uninstall[0] = Action::command(Phase::Main, "Uninstall-ADTApplication", "x")
+            .with("Name", "Git")
+            .with("ApplicationType", "EXE");
+        let warned = |p: &Project| {
+            run(p, &["7z.msi"])
+                .iter()
+                .any(|d| d.location == "uninstall[0].params.Name")
+        };
+        assert!(warned(&p));
+        p.uninstall[0] = p.uninstall[0].clone().with("NameMatch", "Exact");
+        assert!(!warned(&p));
+    }
+
+    #[test]
+    fn a_broad_upgrade_rule_is_pointed_out() {
+        use adtwrap_types::NameMatch::{Contains, Exact, Regex, Wildcard};
+        let v = "Igor Pavlov";
+        for (name, how) in [
+            ("7z", Contains),
+            ("Microsoft", Contains),
+            ("visual C++", Contains),
+            ("Igor Pavlov", Contains),
+            ("*Update*", Wildcard),
+            ("a*", Wildcard),
+            ("^.*$", Regex),
+            ("^Java", Regex),
+        ] {
+            assert!(broad_name(name, how, v).is_some(), "{name}");
+        }
+        for (name, how) in [
+            ("7-Zip", Contains),
+            ("7z", Exact),
+            ("Microsoft", Exact),
+            ("7-Zip *(x64*", Wildcard),
+            ("^7-Zip \\d", Regex),
+        ] {
+            assert!(broad_name(name, how, v).is_none(), "{name}");
+        }
+        let mut p = project();
+        p.upgrade.push(UpgradeRule::Name {
+            name: "Microsoft".into(),
+            name_match: Contains,
+            application_type: ApplicationType::Msi,
+            older_than: None,
+            exe_arguments: None,
+            description: None,
+        });
+        assert!(
+            run(&p, &["7z.msi"])
+                .iter()
+                .any(|d| d.location == "upgrade[0].name" && d.message.contains("many applications"))
+        );
+    }
+
+    #[test]
     fn shared_dependencies_name_something_both_tools_can_use() {
         let at = |p: &Project| {
             let mut v: Vec<String> = run(p, &["7z.msi"])
@@ -1746,5 +2489,69 @@ mod tests {
             .supersedes
             .push(adtwrap_types::CmSupersedence::default());
         assert_eq!(at(&p), ["configmgr.supersedes[0]"]);
+    }
+
+    #[test]
+    fn configmgr_deployments() {
+        use adtwrap_types::{CmDeployment, CmPurpose, Severity};
+        let mut p = project();
+        let to = |name: &str| CmDeployment {
+            collection: name.into(),
+            ..Default::default()
+        };
+        p.configmgr.deployments = vec![to("Pilot"), to(" "), to("pilot")];
+        p.configmgr.deployments[0].deadline_days = Some(2);
+        let d: Vec<_> = run(&p, &["7z.msi"])
+            .into_iter()
+            .filter(|d| d.location.starts_with("configmgr.deployments"))
+            .map(|d| (d.location, d.severity))
+            .collect();
+        assert_eq!(
+            d,
+            [
+                ("configmgr.deployments[0]".to_string(), Severity::Warning),
+                ("configmgr.deployments[1]".to_string(), Severity::Warning),
+                ("configmgr.deployments[2]".to_string(), Severity::Error),
+            ]
+        );
+        p.configmgr.deployments.truncate(1);
+        p.configmgr.deployments[0].purpose = CmPurpose::Required;
+        p.configmgr.deployments[0].create = Some(adtwrap_types::CmNewCollection {
+            ad_groups: vec!["CORP\\App-Pilot".into(), "App-Pilot".into(), " ".into()],
+            folder: Some("Apps\\..".into()),
+            ..Default::default()
+        });
+        let d: Vec<_> = run(&p, &["7z.msi"])
+            .into_iter()
+            .filter(|d| d.location.starts_with("configmgr.deployments"))
+            .map(|d| (d.location, d.severity))
+            .collect();
+        assert_eq!(
+            d,
+            [
+                (
+                    "configmgr.deployments[0].create.ad_groups[1]".to_string(),
+                    Severity::Error
+                ),
+                (
+                    "configmgr.deployments[0].create.ad_groups[2]".to_string(),
+                    Severity::Warning
+                ),
+                (
+                    "configmgr.deployments[0].create.folder".to_string(),
+                    Severity::Error
+                ),
+            ]
+        );
+        p.configmgr.deployments[0].create = Some(adtwrap_types::CmNewCollection {
+            ad_groups: vec!["CORP\\App-Pilot".into()],
+            folder: Some("Apps\\Pilot".into()),
+            ..Default::default()
+        });
+        assert!(
+            run(&p, &["7z.msi"])
+                .iter()
+                .all(|d| !d.location.starts_with("configmgr.deployments"))
+        );
     }
 }

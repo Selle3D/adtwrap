@@ -320,6 +320,14 @@ pub struct LockInfo {
     pub since: String,
 }
 
+impl LockInfo {
+    /// When it was taken, to the minute: `2026-11-18 20:00` from the stored RFC 3339 time.
+    pub fn since_short(&self) -> String {
+        let s = self.since.get(..16).unwrap_or(&self.since);
+        s.replace('T', " ")
+    }
+}
+
 /// The `lock-lost` event: someone took over the package this window had open.
 #[derive(Debug, Clone, Deserialize)]
 pub struct LockLost {
@@ -346,6 +354,9 @@ pub struct PackageView {
     pub project: Vec<String>,
     pub release: Vec<String>,
     pub versions: Vec<String>,
+    /// The architectures it installs for: its own and its variants'.
+    #[serde(default)]
+    pub archs: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -528,6 +539,9 @@ pub struct TestRun {
     pub suggestions: Vec<adtwrap_types::footprint::DetectionSuggestion>,
     #[serde(default)]
     pub uninstall_entries: Vec<adtwrap_types::footprint::UninstallEntry>,
+    /// The run's logs zipped, relative to the package's Documentation folder.
+    #[serde(default)]
+    pub logs: Option<String>,
 }
 
 /// Cleanup the last sandbox uninstall that left something behind suggests.
@@ -619,6 +633,10 @@ pub struct PublishInfo {
     pub release_current: Option<bool>,
     #[serde(default)]
     pub intune_values: Vec<IntuneValue>,
+    #[serde(default)]
+    pub sccm_folder: Option<String>,
+    #[serde(default)]
+    pub sccm_dp_groups: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -684,4 +702,39 @@ pub struct LogLine {
 pub struct UploadProgress {
     pub done: u64,
     pub total: u64,
+}
+
+/// The content of an application on its distribution points (`sccm_status`).
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default)]
+pub struct ContentStatus {
+    pub targeted: i64,
+    pub success: i64,
+    pub in_progress: i64,
+    pub errors: i64,
+    pub unknown: i64,
+}
+
+/// A deployment of an application, as the site last summarized it (`sccm_status`).
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default)]
+pub struct DeploymentStatus {
+    pub collection: String,
+    pub required: bool,
+    pub summarized: bool,
+    pub targeted: i64,
+    pub success: i64,
+    pub in_progress: i64,
+    pub errors: i64,
+    pub unknown: i64,
+    pub other: i64,
+}
+
+/// How the package's application stands in the site (`sccm_status`).
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default)]
+pub struct SccmStatus {
+    pub found: bool,
+    pub content: Option<ContentStatus>,
+    pub deployments: Vec<DeploymentStatus>,
 }

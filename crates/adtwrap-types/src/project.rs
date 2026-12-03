@@ -52,6 +52,9 @@ pub struct Project {
     /// Apps that must be on the device first, for every deployment tool.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dependencies: Vec<Dependency>,
+    /// Runtimes the app needs, installed by the package itself where they are missing.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub prerequisites: Vec<Prerequisite>,
     /// Installers for one architecture or language each, in the same package. A step names
     /// the variant it belongs to; a variant's detection rules count only where it applies.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -90,6 +93,7 @@ impl Project {
             variants: Vec::new(),
             requirements: Requirements::default(),
             dependencies: Vec::new(),
+            prerequisites: Vec::new(),
             upgrade: Vec::new(),
             per_user: PerUser::default(),
             test: TestConfig::default(),
@@ -842,6 +846,143 @@ fn given(s: &Option<String>) -> Option<String> {
         .map(str::to_string)
 }
 
+/// The exit codes a prerequisite's installer ends with when it is in place: done, or a
+/// newer version there already (1638). A restart code counts as well, as the package's own.
+pub const PREREQUISITE_SUCCESS: [i32; 2] = [0, 1638];
+
+/// Where a prerequisite's installer is kept, inside `Files`.
+pub const PREREQUISITES_DIR: &str = "Prereqs";
+
+/// Software the app needs on the computer first, such as a Visual C++ or .NET runtime: an
+/// offline installer the package carries in `Files`, run before the install steps where
+/// its detection rules do not find it. The package never removes it again: other apps may
+/// need it too.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Prerequisite {
+    /// What it is, for the log and the documents, e.g. `Microsoft Visual C++ 2015-2022
+    /// Redistributable (x64)`.
+    pub name: String,
+    /// The installer, an EXE or an MSI, relative to `Files`: `Prereqs\VC_redist.x64.exe`.
+    pub file: String,
+    /// What makes it install silently: an EXE's arguments, or properties an MSI gets
+    /// beside the toolkit's own silent options.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub arguments: Option<String>,
+    /// Installed only on Windows of this architecture.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub only_on: Option<VariantArch>,
+    /// Installed only where this variant applies.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub variant: Option<String>,
+    /// Exit codes of the installer that mean it is in place.
+    #[serde(skip_serializing_if = "is_prerequisite_success")]
+    pub success_exit_codes: Vec<i32>,
+    /// Rules that all match when it is installed: checked before it is installed, so it is
+    /// not installed again, and after, to be sure it is there.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub detection: Vec<DetectionRule>,
+}
+
+impl Default for Prerequisite {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            file: String::new(),
+            arguments: None,
+            only_on: None,
+            variant: None,
+            success_exit_codes: PREREQUISITE_SUCCESS.to_vec(),
+            detection: Vec::new(),
+        }
+    }
+}
+
+fn is_prerequisite_success(codes: &[i32]) -> bool {
+    codes == PREREQUISITE_SUCCESS
+}
+
+impl Prerequisite {
+    /// Whether the installer is an MSI (by its name); otherwise it is an EXE.
+    pub fn is_msi(&self) -> bool {
+        self.file.trim().to_ascii_lowercase().ends_with(".msi")
+    }
+
+    /// The installer's file name, without the folders in `Files`.
+    pub fn file_name(&self) -> &str {
+        let f = self.file.trim();
+        f.rsplit(['\\', '/']).next().unwrap_or(f)
+    }
+
+    /// Its arguments, when there are any.
+    pub fn arguments(&self) -> Option<&str> {
+        self.arguments
+            .as_deref()
+            .map(str::trim)
+            .filter(|a| !a.is_empty())
+    }
+
+    /// The variant it belongs to, by name, when it names one.
+    pub fn variant_name(&self) -> Option<&str> {
+        self.variant
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+    }
+
+    /// Where it is installed, in the deployment script (the toolkit's variables). `None`
+    /// when it is installed everywhere.
+    pub fn deploy_condition(&self, project: &Project) -> Option<String> {
+        let mut parts = Vec::new();
+        if let Some(a) = self.only_on {
+            parts.push(format!("$envOSArchitecture -eq '{}'", a.os_architecture()));
+        }
+        if let Some(c) = self
+            .variant_name()
+            .and_then(|v| project.variant(v))
+            .and_then(Variant::deploy_condition)
+        {
+            parts.push(c);
+        }
+        (!parts.is_empty()).then(|| parts.join(" -and "))
+    }
+
+    /// Where it is installed, in a script that runs without the toolkit.
+    pub fn detect_condition(&self, project: &Project) -> Option<String> {
+        let only_on = self.only_on.map(|a| Variant {
+            arch: Some(a),
+            ..Default::default()
+        });
+        let parts: Vec<String> = only_on
+            .as_ref()
+            .and_then(Variant::detect_condition)
+            .into_iter()
+            .chain(
+                self.variant_name()
+                    .and_then(|v| project.variant(v))
+                    .and_then(Variant::detect_condition),
+            )
+            .collect();
+        (!parts.is_empty()).then(|| parts.join(" -and "))
+    }
+
+    /// Where it is installed, for people: `on x64 Windows`, `where the variant x64
+    /// applies`, both, or `on every computer`.
+    pub fn describe_where(&self) -> String {
+        let arch = self.only_on.map(|a| match a {
+            VariantArch::X64 => "on x64 Windows",
+            VariantArch::X86 => "on 32-bit Windows",
+            VariantArch::Arm64 => "on Arm64 Windows",
+        });
+        match (arch, self.variant_name()) {
+            (Some(a), Some(v)) => format!("{a}, where the variant `{v}` applies"),
+            (Some(a), None) => a.to_string(),
+            (None, Some(v)) => format!("where the variant `{v}` applies"),
+            (None, None) => "on every computer".into(),
+        }
+    }
+}
+
 impl Dependency {
     pub fn package(&self) -> Option<String> {
         given(&self.package)
@@ -961,8 +1102,8 @@ impl Project {
 }
 
 /// How Configuration Manager delivers the app: the script deployment type's run time, user
-/// experience, restart, requirements, dependencies and the applications it supersedes.
-/// Nothing here deploys the app to a collection: that is done in the console.
+/// experience, restart, content, requirements, dependencies, the applications it supersedes
+/// and the collections Publish-SCCM.ps1 deploys it to.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct ConfigMgrDelivery {
@@ -994,6 +1135,140 @@ pub struct ConfigMgrDelivery {
     /// Applications this one supersedes, by their name in Configuration Manager.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub supersedes: Vec<CmSupersedence>,
+    /// What a client on a slow or unreliable network does; nothing when not set.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub slow_network: Option<CmSlowNetwork>,
+    /// "Allow clients to use a fallback source location for content".
+    #[serde(skip_serializing_if = "is_false")]
+    pub content_fallback: bool,
+    /// "Allow clients to share content with other clients on the same subnet" (BranchCache).
+    #[serde(skip_serializing_if = "is_false")]
+    pub branch_cache: bool,
+    /// The collections the application is deployed to once it is made.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub deployments: Vec<CmDeployment>,
+}
+
+/// A deployment of the application to a collection. Its times count from the publish, as
+/// the package is published more than once (another revision, another site).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CmDeployment {
+    /// The collection's name in Configuration Manager, of devices or users.
+    pub collection: String,
+    #[serde(default)]
+    pub purpose: CmPurpose,
+    /// For a required deployment: the deadline, in days after the publish; 0 or none is
+    /// as soon as possible.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deadline_days: Option<u32>,
+    #[serde(default)]
+    pub notification: CmNotification,
+    /// For a required deployment: install outside the maintenance windows.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub override_service_window: bool,
+    /// For a required deployment: restart outside the maintenance windows.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub reboot_outside_service_window: bool,
+    /// The collection to make when the site has none of that name; none: it must be there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub create: Option<CmNewCollection>,
+}
+
+/// A collection Publish-SCCM.ps1 makes for a deployment when it is missing. One that is
+/// there already is used as it is.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CmNewCollection {
+    #[serde(default)]
+    pub kind: CmCollectionKind,
+    /// The console folder under Device Collections or User Collections, such as
+    /// `Applications\{vendor}`; missing folders are made. None: the root.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+    /// The collection it is limited to; All Systems or All Users when not set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limiting: Option<String>,
+    /// Active Directory groups, as `DOMAIN\Group`, whose members join it through a query
+    /// rule each: users by `SecurityGroupName`, devices by `SystemGroupName`. Configuration
+    /// Manager must have discovered the groups' members.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ad_groups: Vec<String>,
+}
+
+impl CmNewCollection {
+    /// The collection it is limited to, or the kind's whole: All Systems, All Users.
+    pub fn limiting(&self) -> &str {
+        match self.limiting.as_deref().map(str::trim) {
+            Some(l) if !l.is_empty() => l,
+            _ => match self.kind {
+                CmCollectionKind::Device => "All Systems",
+                CmCollectionKind::User => "All Users",
+            },
+        }
+    }
+}
+
+/// Devices or users.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CmCollectionKind {
+    #[default]
+    Device,
+    User,
+}
+
+impl CmCollectionKind {
+    /// As the cmdlets and the site drive name it: `Device`, `User`.
+    pub fn cmdlet(self) -> &'static str {
+        match self {
+            Self::Device => "Device",
+            Self::User => "User",
+        }
+    }
+}
+
+/// Whether the user installs it or it is installed (`-DeployPurpose`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CmPurpose {
+    /// In Software Center for the user to install.
+    #[default]
+    Available,
+    /// Installed by the deadline.
+    Required,
+}
+
+impl CmPurpose {
+    pub fn cmdlet(self) -> &'static str {
+        match self {
+            Self::Available => "Available",
+            Self::Required => "Required",
+        }
+    }
+}
+
+/// What the user is shown (`-UserNotification`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CmNotification {
+    /// "Display in Software Center and show all notifications".
+    #[default]
+    DisplayAll,
+    /// "Display in Software Center, and only show notifications for computer restarts".
+    DisplaySoftwareCenterOnly,
+    /// "Hide in Software Center and all notifications".
+    HideAll,
+}
+
+impl CmNotification {
+    pub fn cmdlet(self) -> &'static str {
+        match self {
+            Self::DisplayAll => "DisplayAll",
+            Self::DisplaySoftwareCenterOnly => "DisplaySoftwareCenterOnly",
+            Self::HideAll => "HideAll",
+        }
+    }
 }
 
 impl ConfigMgrDelivery {
@@ -1020,6 +1295,27 @@ impl CmVisibility {
             Self::Normal => "Normal",
             Self::Minimized => "Minimized",
             Self::Maximized => "Maximized",
+        }
+    }
+}
+
+/// What a client on a slow or unreliable network does with the content
+/// (`-SlowNetworkDeploymentMode`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CmSlowNetwork {
+    /// "Do not download content".
+    #[default]
+    DoNothing,
+    /// "Download content from distribution point and run locally".
+    Download,
+}
+
+impl CmSlowNetwork {
+    pub fn cmdlet(self) -> &'static str {
+        match self {
+            Self::DoNothing => "DoNothing",
+            Self::Download => "Download",
         }
     }
 }
@@ -1207,6 +1503,10 @@ pub struct Behaviour {
     pub required_disk_mb: Option<u32>,
     pub persist_prompt: bool,
     pub check_disk_space: bool,
+    /// Stop an install with exit code 1618 (try again later) while Windows waits for a
+    /// restart from servicing, Windows Update or Configuration Manager.
+    #[serde(skip_serializing_if = "is_false")]
+    pub block_on_pending_reboot: bool,
     pub minimize_windows: bool,
     pub block_execution: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1237,6 +1537,7 @@ impl Default for Behaviour {
             required_disk_mb: None,
             persist_prompt: true,
             check_disk_space: true,
+            block_on_pending_reboot: false,
             minimize_windows: false,
             block_execution: false,
             custom_message: None,
@@ -1671,6 +1972,33 @@ impl Variant {
 }
 
 impl Project {
+    /// The Windows architectures the package can be offered on, as `x86`, `x64`, `arm64`:
+    /// what its variants are for, else what the app's own architecture runs on (a 32-bit
+    /// app runs on 64-bit Windows too).
+    pub fn os_architectures(&self) -> Vec<&'static str> {
+        let mut out: Vec<&'static str> = self
+            .variants
+            .iter()
+            .filter_map(|v| v.arch)
+            .map(|a| match a {
+                VariantArch::X86 => "x86",
+                VariantArch::X64 => "x64",
+                VariantArch::Arm64 => "arm64",
+            })
+            .collect();
+        if out.is_empty() || self.variants.iter().any(|v| v.arch.is_none()) {
+            out.extend(match self.app.arch {
+                Arch::X86 => &["x86", "x64"][..],
+                Arch::X64 => &["x64"][..],
+                Arch::Arm64 => &["arm64"][..],
+            });
+        }
+        let order = |a: &&str| ["x86", "x64", "arm64"].iter().position(|x| x == a);
+        out.sort_by_key(order);
+        out.dedup();
+        out
+    }
+
     /// Whether a variant has detection rules of its own, which only a script can apply.
     pub fn has_variant_detection(&self) -> bool {
         self.variants
@@ -1813,6 +2141,35 @@ impl DetectionRule {
 #[cfg(test)]
 mod requirement_tests {
     use super::*;
+
+    #[test]
+    fn a_package_is_offered_where_its_variants_run() {
+        let mut p = Project::new(App::new("V", "A", "1.0"));
+        assert_eq!(p.os_architectures(), ["x64"]);
+        p.app.arch = Arch::X86;
+        assert_eq!(p.os_architectures(), ["x86", "x64"]);
+        p.app.arch = Arch::X64;
+        p.variants = vec![
+            Variant {
+                name: "x64".into(),
+                arch: Some(VariantArch::X64),
+                ..Default::default()
+            },
+            Variant {
+                name: "x86".into(),
+                arch: Some(VariantArch::X86),
+                ..Default::default()
+            },
+        ];
+        assert_eq!(p.os_architectures(), ["x86", "x64"]);
+        // A variant for a language only runs on the app's own architecture.
+        p.variants = vec![Variant {
+            name: "sv".into(),
+            language: Some("SV".into()),
+            ..Default::default()
+        }];
+        assert_eq!(p.os_architectures(), ["x64"]);
+    }
 
     #[test]
     fn shared_requirements_win_and_older_ones_still_count() {

@@ -86,8 +86,385 @@ pub fn sccm_script(settings: &Settings, company: &Company, project: &Project, en
             dp_groups: &s.dp_groups,
             detect_script: &detect_name,
             generator: &env.generator,
+            folder: sccm_folder(company, project).ok().flatten().as_deref(),
         },
     )
+}
+
+/// The console folder the company's `sccm.app_folder` names for `project`, or why it
+/// cannot be used; `Ok(None)` when there is none.
+pub fn sccm_folder(
+    company: &Company,
+    project: &Project,
+) -> std::result::Result<Option<String>, String> {
+    let template = company
+        .config
+        .sccm
+        .app_folder
+        .as_deref()
+        .unwrap_or_default();
+    adtwrap_gen::sccm::folder_path(template, &project.app.vendor, &project.app.name)
+}
+
+/// Opens a DCOM session to the site, as the console does, as the current user, and runs
+/// the rest of the script with `$session` and `$namespace` set. The site server and code
+/// reach it as environment variables, never as script text.
+const SITE_SESSION: &str = r#"
+$ErrorActionPreference = 'Stop'
+$namespace = 'root\sms\site_' + $env:ADTWRAP_SITE_CODE
+$session = New-CimSession -ComputerName $env:ADTWRAP_SITE_SERVER -SessionOption (New-CimSessionOption -Protocol Dcom)
+try {
+"#;
+const SITE_SESSION_END: &str = r#"
+}
+finally {
+    Remove-CimSession $session
+}
+"#;
+
+/// The console folders of one kind: `SMS_ObjectContainerNode` with the object type
+/// `ADTWRAP_FOLDER_TYPE` (6000 applications, 5000 device and 5001 user collections).
+const FOLDERS_QUERY: &str = r#"
+    $nodes = Get-CimInstance -CimSession $session -Namespace $namespace `
+        -ClassName SMS_ObjectContainerNode -Filter ('ObjectType = ' + [int]$env:ADTWRAP_FOLDER_TYPE)
+    ConvertTo-Json -Compress -InputObject @($nodes | ForEach-Object {
+        @{ id = [int64]$_.ContainerNodeID; parent = [int64]$_.ParentContainerNodeID; name = [string]$_.Name }
+    })
+"#;
+
+/// The applications, newest revision of each, as the console lists them.
+const APPLICATIONS_QUERY: &str = r#"
+    $apps = Get-CimInstance -CimSession $session -Namespace $namespace `
+        -ClassName SMS_ApplicationLatest -Filter 'IsHidden = 0' -Property LocalizedDisplayName, IsExpired
+    ConvertTo-Json -Compress -InputObject @($apps | ForEach-Object {
+        @{ name = [string]$_.LocalizedDisplayName; retired = [bool]$_.IsExpired }
+    })
+"#;
+
+/// The Active Directory groups the site has discovered, as `DOMAIN\Group`.
+const AD_GROUPS_QUERY: &str = r#"
+    $groups = Get-CimInstance -CimSession $session -Namespace $namespace `
+        -ClassName SMS_R_UserGroup -Property UniqueUsergroupName
+    ConvertTo-Json -Compress -InputObject @($groups | ForEach-Object { [string]$_.UniqueUsergroupName })
+"#;
+
+/// The distribution point groups, by name.
+const DP_GROUPS_QUERY: &str = r#"
+    $groups = Get-CimInstance -CimSession $session -Namespace $namespace `
+        -ClassName SMS_DistributionPointGroup -Property Name
+    ConvertTo-Json -Compress -InputObject @($groups | ForEach-Object { [string]$_.Name })
+"#;
+
+/// The collections, devices' and users', with their member counts.
+const COLLECTIONS_QUERY: &str = r#"
+    $all = Get-CimInstance -CimSession $session -Namespace $namespace `
+        -ClassName SMS_Collection -Property Name, CollectionType, MemberCount
+    ConvertTo-Json -Compress -InputObject @($all | ForEach-Object {
+        @{ name = [string]$_.Name; kind = $(if ($_.CollectionType -eq 1) { 'user' } else { 'device' }); members = [int64]$_.MemberCount }
+    })
+"#;
+
+/// A collection of the site, to deploy to.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SiteCollection {
+    pub name: String,
+    /// `device` or `user`.
+    pub kind: String,
+    pub members: i64,
+}
+
+/// How the application named `ADTWRAP_APP_NAME` stands in the site: whether it is there,
+/// its content on the distribution points, and each deployment as the site last
+/// summarized it. The name reaches WQL escaped as WQL escapes a string.
+const STATUS_QUERY: &str = r#"
+    $name = $env:ADTWRAP_APP_NAME.Replace('\', '\\').Replace("'", "\'")
+    $app = @(Get-CimInstance -CimSession $session -Namespace $namespace `
+        -ClassName SMS_ApplicationLatest -Filter "LocalizedDisplayName = '$name'" -Property LocalizedDisplayName)
+    $content = @(Get-CimInstance -CimSession $session -Namespace $namespace `
+        -ClassName SMS_ObjectContentExtraInfo -Filter "SoftwareName = '$name'")
+    $deployments = @(Get-CimInstance -CimSession $session -Namespace $namespace `
+        -ClassName SMS_DeploymentSummary -Filter "SoftwareName = '$name' AND FeatureType = 1")
+    $counts = $null
+    if ($content.Count) {
+        $c = $content[0]
+        $counts = @{ targeted = [int64]$c.Targeted; success = [int64]$c.NumberSuccess; in_progress = [int64]$c.NumberInProgress; errors = [int64]$c.NumberErrors; unknown = [int64]$c.NumberUnknown }
+    }
+    ConvertTo-Json -Compress -Depth 4 -InputObject @{
+        found = [bool]$app.Count
+        content = $counts
+        deployments = @($deployments | ForEach-Object {
+            @{
+                collection = [string]$_.CollectionName
+                required = ($_.DeploymentIntent -eq 1)
+                summarized = [bool]$_.SummarizationTime
+                targeted = [int64]$_.NumberTargeted; success = [int64]$_.NumberSuccess
+                in_progress = [int64]$_.NumberInProgress; errors = [int64]$_.NumberErrors
+                unknown = [int64]$_.NumberUnknown; other = [int64]$_.NumberOther
+            }
+        })
+    }
+"#;
+
+/// The content of an application on its distribution points, as the console counts them.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ContentStatus {
+    pub targeted: i64,
+    pub success: i64,
+    pub in_progress: i64,
+    pub errors: i64,
+    pub unknown: i64,
+}
+
+/// A deployment of an application, as the site last summarized it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct DeploymentStatus {
+    pub collection: String,
+    pub required: bool,
+    /// False until the site has summarized it once; the counts are 0 until then.
+    pub summarized: bool,
+    pub targeted: i64,
+    pub success: i64,
+    pub in_progress: i64,
+    pub errors: i64,
+    pub unknown: i64,
+    pub other: i64,
+}
+
+/// How an application stands in the site.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SccmStatus {
+    /// Whether the site has an application of that name.
+    pub found: bool,
+    pub content: Option<ContentStatus>,
+    pub deployments: Vec<DeploymentStatus>,
+}
+
+#[derive(serde::Deserialize)]
+struct FolderNode {
+    id: i64,
+    parent: i64,
+    name: String,
+}
+
+/// An application of the site, by the name supersedence and dependencies use.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SiteApplication {
+    pub name: String,
+    /// Retired in the console; it can still be superseded.
+    pub retired: bool,
+}
+
+/// Runs `query` against the company's site and returns what it printed.
+fn site_query(company: &Company, query: &str, what: &str) -> Result<String> {
+    site_query_with(company, query, what, &[])
+}
+
+/// [`site_query`] with `vars` set in the script's environment, for values it must never
+/// take as script text.
+fn site_query_with(
+    company: &Company,
+    query: &str,
+    what: &str,
+    vars: &[(&str, &str)],
+) -> Result<String> {
+    let s = &company.config.sccm;
+    let server = s.site_server.as_deref().map(str::trim).unwrap_or_default();
+    let code = s.site_code.as_deref().map(str::trim).unwrap_or_default();
+    if server.is_empty() || code.is_empty() {
+        return Err(Error::Other(
+            "set the site server and site code in the company's Configuration Manager settings"
+                .into(),
+        ));
+    }
+    if code.len() != 3 || !code.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return Err(Error::Other(format!(
+            "the site code {code} is not three letters or digits"
+        )));
+    }
+    let mut cmd = adtwrap_process::powershell_command();
+    cmd.env_remove("PSModulePath");
+    cmd.env("ADTWRAP_SITE_SERVER", server);
+    cmd.env("ADTWRAP_SITE_CODE", code);
+    for (k, v) in vars {
+        cmd.env(k, v);
+    }
+    let script = format!("{SITE_SESSION}{query}{SITE_SESSION_END}");
+    cmd.args([
+        "-NoProfile",
+        "-NonInteractive",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-EncodedCommand",
+        &adtwrap_psadt::encode_command(&script),
+    ]);
+    let out = cmd
+        .output()
+        .map_err(|e| Error::Other(format!("could not start PowerShell: {e}")))?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        let first = err.lines().map(str::trim).find(|l| !l.is_empty());
+        return Err(Error::Other(format!(
+            "could not read the {what} of site {code} on {server}: {}",
+            first.unwrap_or("PowerShell failed")
+        )));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+/// The application folders under Software Library › Applications of the company's site,
+/// as `A\B` paths sorted by name, read as the user adtwrap runs as.
+pub fn sccm_folders(company: &Company) -> Result<Vec<String>> {
+    sccm_folders_of(company, FolderKind::Applications)
+}
+
+/// What a console folder holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum FolderKind {
+    Applications,
+    DeviceCollections,
+    UserCollections,
+}
+
+impl FolderKind {
+    fn object_type(self) -> &'static str {
+        match self {
+            Self::Applications => "6000",
+            Self::DeviceCollections => "5000",
+            Self::UserCollections => "5001",
+        }
+    }
+}
+
+/// The console folders of `kind` of the company's site, as `A\B` paths sorted by name,
+/// read as the user adtwrap runs as.
+pub fn sccm_folders_of(company: &Company, kind: FolderKind) -> Result<Vec<String>> {
+    let text = site_query_with(
+        company,
+        FOLDERS_QUERY,
+        "folders",
+        &[("ADTWRAP_FOLDER_TYPE", kind.object_type())],
+    )?;
+    let nodes: Vec<FolderNode> = serde_json::from_str(&text)
+        .map_err(|e| Error::Other(format!("the folder list could not be read: {e}")))?;
+    Ok(folder_paths(&nodes))
+}
+
+/// The applications of the company's site, sorted by name, read as the user adtwrap runs
+/// as.
+pub fn sccm_applications(company: &Company) -> Result<Vec<SiteApplication>> {
+    let text = site_query(company, APPLICATIONS_QUERY, "applications")?;
+    let mut apps: Vec<SiteApplication> = serde_json::from_str(&text)
+        .map_err(|e| Error::Other(format!("the application list could not be read: {e}")))?;
+    apps.retain(|a| !a.name.trim().is_empty());
+    apps.sort_by_key(|a| a.name.to_lowercase());
+    apps.dedup_by(|a, b| a.name == b.name);
+    Ok(apps)
+}
+
+/// How the application Publish-SCCM.ps1 makes for `project` stands in the company's site,
+/// read as the user adtwrap runs as.
+pub fn sccm_status(
+    settings: &Settings,
+    company: &Company,
+    project: &Project,
+) -> Result<SccmStatus> {
+    let name = adtwrap_gen::package_name(&settings.package_pattern, &project.app);
+    let text = site_query_with(
+        company,
+        STATUS_QUERY,
+        "application status",
+        &[("ADTWRAP_APP_NAME", &name)],
+    )?;
+    let mut status: SccmStatus = serde_json::from_str(&text)
+        .map_err(|e| Error::Other(format!("the application status could not be read: {e}")))?;
+    status
+        .deployments
+        .sort_by_key(|d| d.collection.to_lowercase());
+    Ok(status)
+}
+
+/// The collections of the company's site, devices' first, each sorted by name, read as
+/// the user adtwrap runs as.
+pub fn sccm_collections(company: &Company) -> Result<Vec<SiteCollection>> {
+    let text = site_query(company, COLLECTIONS_QUERY, "collections")?;
+    let mut all: Vec<SiteCollection> = serde_json::from_str(&text)
+        .map_err(|e| Error::Other(format!("the collection list could not be read: {e}")))?;
+    all.retain(|c| !c.name.trim().is_empty());
+    all.sort_by_key(|c| (c.kind != "device", c.name.to_lowercase()));
+    Ok(all)
+}
+
+/// The Active Directory groups the company's site has discovered, as `DOMAIN\Group`
+/// sorted by name, read as the user adtwrap runs as.
+pub fn sccm_ad_groups(company: &Company) -> Result<Vec<String>> {
+    let text = site_query(company, AD_GROUPS_QUERY, "AD groups")?;
+    let mut groups: Vec<String> = serde_json::from_str(&text)
+        .map_err(|e| Error::Other(format!("the AD group list could not be read: {e}")))?;
+    groups.retain(|g| !g.trim().is_empty());
+    groups.sort_by_key(|g| g.to_lowercase());
+    groups.dedup();
+    Ok(groups)
+}
+
+/// The distribution point groups of the company's site, sorted by name, read as the user
+/// adtwrap runs as.
+pub fn sccm_dp_groups(company: &Company) -> Result<Vec<String>> {
+    let text = site_query(company, DP_GROUPS_QUERY, "distribution point groups")?;
+    let mut groups: Vec<String> = serde_json::from_str(&text).map_err(|e| {
+        Error::Other(format!(
+            "the distribution point group list could not be read: {e}"
+        ))
+    })?;
+    groups.retain(|g| !g.trim().is_empty());
+    groups.sort_by_key(|g| g.to_lowercase());
+    groups.dedup();
+    Ok(groups)
+}
+
+/// `groups` as the one value Publish-SCCM.ps1 takes in `-DistributionPointGroupList`:
+/// names separated by `;`. A name holding `;` or a control character is refused, as it
+/// would be read as two names or none.
+pub fn dp_group_list(groups: &[String]) -> Result<String> {
+    let mut names = Vec::new();
+    for g in groups {
+        let g = g.trim();
+        if g.is_empty() {
+            continue;
+        }
+        if g.chars().any(|c| c == ';' || c.is_control()) {
+            return Err(Error::Other(format!(
+                "the distribution point group name {g:?} has a ; or a control character"
+            )));
+        }
+        names.push(g);
+    }
+    Ok(names.join(";"))
+}
+
+/// `A\B` for every node whose parents reach the root (0); a node in a loop or under a
+/// missing parent is left out.
+fn folder_paths(nodes: &[FolderNode]) -> Vec<String> {
+    let by_id: HashMap<i64, &FolderNode> = nodes.iter().map(|n| (n.id, n)).collect();
+    let mut paths: Vec<String> = nodes
+        .iter()
+        .filter_map(|n| {
+            let mut parts = vec![n.name.as_str()];
+            let mut parent = n.parent;
+            while parent != 0 {
+                let p = by_id.get(&parent)?;
+                if parts.len() > nodes.len() {
+                    return None;
+                }
+                parts.push(p.name.as_str());
+                parent = p.parent;
+            }
+            parts.reverse();
+            Some(parts.join("\\"))
+        })
+        .collect();
+    paths.sort_by_key(|p| p.to_lowercase());
+    paths
 }
 
 /// The values to enter in the Intune admin center for `project`, with the file names a
@@ -206,6 +583,19 @@ pub(crate) fn checked_copy(
     env: &Env,
     dir: &Path,
 ) -> Result<Checked> {
+    crate::approval::check_publish(company, package)?;
+    checked_release(company, project, package, env, dir)
+}
+
+/// [`checked_copy`] without the approval check, for a test on this machine: the release
+/// is run elevated there, so it too must be exactly what the build made.
+pub(crate) fn checked_release(
+    company: &Company,
+    project: &Project,
+    package: &PackagePath,
+    env: &Env,
+    dir: &Path,
+) -> Result<Checked> {
     let release = package.release();
     let detect_name = crate::build::detect_script_name(project);
     let detection = release.join("Detection").join(&detect_name);
@@ -213,7 +603,7 @@ pub(crate) fn checked_copy(
     if without_signature(&detect) != adtwrap_gen::detect::render(project, &env.generator) {
         return Err(Error::Other(format!(
             "{} is not the detection script adtwrap generates for this package. Build the \
-             package again before publishing.",
+             package again first.",
             detection.display()
         )));
     }
@@ -233,6 +623,130 @@ pub(crate) fn checked_copy(
         detection: private_detection,
         detection_text: detect,
     })
+}
+
+/// The Configuration Manager console's `bin\i386` folder, as `SMS_ADMIN_UI_PATH` names it,
+/// when its PowerShell module is there. The process's own environment is asked first, then
+/// the machine's as the registry holds it now, so a console installed while adtwrap (or
+/// what started it) was running is found without signing out.
+pub fn console_path() -> Option<String> {
+    let from_process = std::env::var("SMS_ADMIN_UI_PATH").ok();
+    [from_process, machine_env("SMS_ADMIN_UI_PATH")]
+        .into_iter()
+        .flatten()
+        .map(|p| p.trim().to_string())
+        .find(|p| {
+            !p.is_empty()
+                && Path::new(p)
+                    .parent()
+                    .is_some_and(|bin| bin.join("ConfigurationManager.psd1").is_file())
+        })
+}
+
+/// A variable of the machine's environment, read from the registry as Windows holds it.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn machine_env(name: &str) -> Option<String> {
+    use windows::Win32::System::Registry::{
+        HKEY_LOCAL_MACHINE, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ, RegGetValueW,
+    };
+    use windows::core::HSTRING;
+    let key = HSTRING::from(r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment");
+    let value = HSTRING::from(name);
+    let mut buf = vec![0u16; 1024];
+    let mut size = (buf.len() * 2) as u32;
+    // SAFETY: the buffer and its size in bytes are passed together; RegGetValueW writes at
+    // most `size` bytes and sets `size` to what it wrote.
+    let ok = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            &key,
+            &value,
+            RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ,
+            None,
+            Some(buf.as_mut_ptr().cast()),
+            Some(&mut size),
+        )
+    };
+    if ok.is_err() {
+        return None;
+    }
+    // An expanded value's size is the unexpanded one's, which can be longer: the text ends at
+    // its first NUL, whatever the size says.
+    let len = (size as usize / 2).min(buf.len());
+    let end = buf[..len].iter().position(|&c| c == 0).unwrap_or(len);
+    Some(String::from_utf16_lossy(&buf[..end])).filter(|s| !s.is_empty())
+}
+
+#[cfg(not(windows))]
+fn machine_env(_: &str) -> Option<String> {
+    None
+}
+
+/// Where publish logs are kept: `Documentation\PublishLogs`, which a build leaves alone and
+/// a new version does not copy.
+pub const PUBLISH_LOGS: &str = "PublishLogs";
+
+/// A new log file for a publish to `to` (`ConfigMgr`), named by the time it started, with
+/// `-dryrun` for a dry run, made in `Documentation\PublishLogs`. A link where the folder or
+/// the file should be is refused, so a log is never written somewhere else.
+pub fn new_publish_log(
+    package: &PackagePath,
+    to: &str,
+    what_if: bool,
+    env: &Env,
+) -> Result<(PathBuf, std::fs::File)> {
+    let dir = package.documentation().join(PUBLISH_LOGS);
+    for d in [package.documentation(), dir.clone()] {
+        if std::fs::symlink_metadata(&d)
+            .is_ok_and(|m| m.file_type().is_symlink() || is_junction(&m))
+        {
+            return Err(Error::Other(format!("{} is a link", d.display())));
+        }
+    }
+    std::fs::create_dir_all(&dir).map_err(io(&dir))?;
+    let stamp: String = env
+        .datetime
+        .get(..16)
+        .unwrap_or(&env.date)
+        .chars()
+        .map(|c| match c {
+            'T' => '_',
+            ':' => '-',
+            c => c,
+        })
+        .collect();
+    let base = format!("{to}-{stamp}{}", if what_if { "-dryrun" } else { "" });
+    // A second publish in the same minute gets a number rather than overwriting the first.
+    for n in 1..100 {
+        let name = if n == 1 {
+            format!("{base}.log")
+        } else {
+            format!("{base}-{n}.log")
+        };
+        let path = dir.join(name);
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(f) => return Ok((path, f)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(io(&path)(e)),
+        }
+    }
+    Err(Error::Other(format!("too many publish logs named {base}")))
+}
+
+#[cfg(windows)]
+fn is_junction(m: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+}
+#[cfg(not(windows))]
+fn is_junction(_: &std::fs::Metadata) -> bool {
+    false
 }
 
 /// Notes a publication in the package's `published.json` and the company index. Failing to
@@ -283,12 +797,13 @@ fn manifest_key(rel: &str) -> String {
 /// against `manifest` from the bytes it copies, so the copy is exactly what was checked.
 /// The files must be those the build listed, no more and no fewer, and no links. With
 /// `signed`, every PowerShell file of the copy must carry a valid Authenticode signature.
-fn copy_checked(source: &Path, manifest: &Path, dest: &Path, signed: bool) -> Result<()> {
-    let again = |what: String| {
-        Error::Other(format!(
-            "{what}. Build the package again before publishing."
-        ))
-    };
+pub(crate) fn copy_checked(
+    source: &Path,
+    manifest: &Path,
+    dest: &Path,
+    signed: bool,
+) -> Result<()> {
+    let again = |what: String| Error::Other(format!("{what}. Build the package again first."));
     let built: BuiltFiles = std::fs::read_to_string(manifest)
         .ok()
         .and_then(|t| serde_json::from_str(&t).ok())
@@ -411,7 +926,7 @@ fn copy_hashed(from: &Path, to: &Path) -> Result<String> {
 /// `# SIG # Begin signature block` to `# SIG # End signature block` at the very end, when
 /// every line between is `# ` and base64. Anything else (code, `#Requires`, a lone line
 /// break) leaves the script as it is, so it is compared, and refused.
-fn without_signature(script: &str) -> &str {
+pub(crate) fn without_signature(script: &str) -> &str {
     const BEGIN: &str = "# SIG # Begin signature block\r\n";
     const END: &str = "# SIG # End signature block\r\n";
     let Some(i) = script.rfind(BEGIN) else {
@@ -445,7 +960,116 @@ fn without_signature(script: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_status_reads_as_the_query_writes_it() {
+        let text = r#"{"found":true,"content":{"targeted":1,"success":1,"in_progress":0,"errors":0,"unknown":0},"deployments":[{"collection":"Pilot","required":false,"summarized":false,"targeted":0,"success":0,"in_progress":0,"errors":0,"unknown":0,"other":0}]}"#;
+        let s: SccmStatus = serde_json::from_str(text).unwrap();
+        assert!(s.found && s.content.unwrap().success == 1);
+        assert_eq!(s.deployments[0].collection, "Pilot");
+        let none: SccmStatus =
+            serde_json::from_str(r#"{"found":false,"content":null,"deployments":[]}"#).unwrap();
+        assert!(!none.found && none.content.is_none());
+    }
+
+    #[test]
+    fn dp_groups_join_into_one_value_and_a_semicolon_is_refused() {
+        let g = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            dp_group_list(&g(&["Corp DPs", " Branch ", ""])).unwrap(),
+            "Corp DPs;Branch"
+        );
+        assert_eq!(dp_group_list(&[]).unwrap(), "");
+        assert!(dp_group_list(&g(&["A;B"])).is_err());
+        assert!(dp_group_list(&g(&["A\nB"])).is_err());
+    }
     use crate::{NewRequest, new_package};
+
+    #[cfg(windows)]
+    #[test]
+    fn the_machine_environment_is_read_from_the_registry() {
+        // Every Windows has these in the machine's environment.
+        assert!(machine_env("OS").is_some_and(|v| v == "Windows_NT"));
+        let comspec = machine_env("ComSpec");
+        assert!(
+            comspec
+                .as_deref()
+                .is_some_and(|v| v.to_lowercase().ends_with("cmd.exe")),
+            "{comspec:?}"
+        );
+        assert_eq!(machine_env("ADTWRAP_SURELY_NOT_SET"), None);
+    }
+
+    #[test]
+    fn publish_logs_are_named_by_time_and_never_overwritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = PackagePath::new(dir.path(), "Igor Pavlov", "7-Zip", "23.01").unwrap();
+        let mut env = Env::fixed("tester", "2026-11-27");
+        env.datetime = "2026-11-27T13:07:42+01:00".into();
+        let (a, _) = new_publish_log(&p, "ConfigMgr", false, &env).unwrap();
+        let (b, _) = new_publish_log(&p, "ConfigMgr", false, &env).unwrap();
+        let (c, _) = new_publish_log(&p, "ConfigMgr", true, &env).unwrap();
+        let name = |f: &Path| f.file_name().unwrap().to_string_lossy().into_owned();
+        assert_eq!(name(&a), "ConfigMgr-2026-11-27_13-07.log");
+        assert_eq!(name(&b), "ConfigMgr-2026-11-27_13-07-2.log");
+        assert_eq!(name(&c), "ConfigMgr-2026-11-27_13-07-dryrun.log");
+        assert_eq!(a.parent().unwrap(), p.documentation().join(PUBLISH_LOGS));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_publish_log_is_not_written_through_a_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = dir.path().join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        let p = PackagePath::new(dir.path(), "V", "A", "1.0").unwrap();
+        std::fs::create_dir_all(p.documentation()).unwrap();
+        let link = p.documentation().join(PUBLISH_LOGS);
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&link)
+            .arg(&outside)
+            .output()
+            .unwrap();
+        assert!(made.status.success());
+        let e = new_publish_log(&p, "ConfigMgr", false, &Env::fixed("tester", "2026-11-27"))
+            .unwrap_err();
+        assert!(e.to_string().contains("is a link"), "{e}");
+        assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn folders_become_paths_from_the_root() {
+        let n = |id, parent, name: &str| FolderNode {
+            id,
+            parent,
+            name: name.into(),
+        };
+        let nodes = vec![
+            n(3, 2, "Igor Pavlov"),
+            n(2, 0, "Vendors"),
+            n(4, 0, "adtwrap test"),
+            // Under a parent that is not in the list, and in a loop: both left out.
+            n(5, 99, "Orphan"),
+            n(6, 7, "Loop A"),
+            n(7, 6, "Loop B"),
+        ];
+        assert_eq!(
+            folder_paths(&nodes),
+            vec!["adtwrap test", "Vendors", r"Vendors\Igor Pavlov"]
+        );
+    }
+
+    #[test]
+    fn folders_need_a_site_and_a_plain_site_code() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut c = Company::init("C", dir.path()).unwrap();
+        assert!(sccm_folders(&c).is_err());
+        c.config.sccm.site_server = Some("cm01".into());
+        c.config.sccm.site_code = Some("C';x".into());
+        let e = sccm_folders(&c).unwrap_err().to_string();
+        assert!(e.contains("three letters or digits"), "{e}");
+    }
 
     /// `Release\PSADT` with `files`, and a manifest that lists them as a build does.
     fn write_built(release: &Path, files: &[(&str, &str)]) {

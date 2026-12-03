@@ -231,9 +231,12 @@ fn copy_version(previous: &PackagePath, next: &PackagePath, version: &str) -> Re
     std::fs::create_dir_all(next.release()).map_err(io(next.release()))?;
 
     let housekeeping = |p: &Path| adtwrap_core::is_housekeeping(p);
+    // The app's installers stay behind; the prerequisites' come along, as their entries do.
+    let files = previous.project().join(FILES_DIR);
+    let prerequisites = files.join(adtwrap_types::PREREQUISITES_DIR);
     copy_tree(&previous.project(), &next.project(), &|p| {
         housekeeping(p)
-            || (p.starts_with(previous.project().join(FILES_DIR)) && is_installer_media(p))
+            || (p.starts_with(&files) && !p.starts_with(&prerequisites) && is_installer_media(p))
     })?;
     for dir in [FILES_DIR, SUPPORT_FILES_DIR, ASSETS_DIR] {
         std::fs::create_dir_all(next.project().join(dir)).map_err(io(next.project()))?;
@@ -354,6 +357,8 @@ mod tests {
 
         std::fs::write(p.project().join("Files/7z2409-x64.msi"), "msi").unwrap();
         std::fs::write(p.project().join("Files/settings.ini"), "ini").unwrap();
+        std::fs::create_dir_all(p.project().join("Files/Prereqs")).unwrap();
+        std::fs::write(p.project().join("Files/Prereqs/VC_redist.x64.exe"), "vc").unwrap();
         std::fs::write(p.project().join("SupportFiles/assoc.reg"), "reg").unwrap();
         std::fs::write(p.documentation().join(CHANGELOG), "# Changelog — 7-Zip\n").unwrap();
         std::fs::write(p.release().join("old.txt"), "x").unwrap();
@@ -368,6 +373,12 @@ mod tests {
             "old installer stays behind"
         );
         assert!(next.project().join("Files/settings.ini").is_file());
+        assert!(
+            next.project()
+                .join("Files/Prereqs/VC_redist.x64.exe")
+                .is_file(),
+            "prerequisites come along"
+        );
         assert!(next.project().join("SupportFiles/assoc.reg").is_file());
         assert!(
             std::fs::read_to_string(next.documentation().join(NOTES))

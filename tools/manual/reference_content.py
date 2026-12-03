@@ -54,6 +54,11 @@ CHAPTERS = [
                     ("Deployment type", "Install, Uninstall or Repair: the three things a PSADT package does."),
                     ("Detection", "The rules that tell a deployment tool whether the app is installed."),
                     ("Footprint", "What a test step changed on the sandbox. An uninstall that leaves anything behind fails."),
+                    ("Variant", "One installer of several in the same package, for an architecture (x64, x86, Arm64) or a "
+                                "Windows display language. A step or detection rule that belongs to a variant is used "
+                                "only on the computers it applies to."),
+                    ("Approval", "A reviewer's sign-off on one build, tied to the SHA-256 of the build's manifest. A new "
+                                 "build needs a new approval. A company can require one before publishing."),
                 ],
             },
         ],
@@ -136,7 +141,7 @@ CHAPTERS = [
                 "fields": [
                     ("Open package / Open read-only", "Open for editing, or only to look while someone else holds the lock."),
                     ("New version from this…", "Opens the New version dialog."),
-                    ("Build / Test in Windows Sandbox", "Build or test the version without opening it."),
+                    ("Build / Run test in Windows Sandbox", "Build or test the version without opening it."),
                     ("Show in Explorer", "Opens the version's folder or one of its subfolders, from a submenu."),
                     ("Open NOTES.md / Open packaging report", "Opens the document in the viewer (the report exists after a build)."),
                     ("Copy path / Copy name", "Copies the version's folder or its package name."),
@@ -153,8 +158,10 @@ CHAPTERS = [
                 "shot": "r05_dialog_new_package",
                 "caption": "New package: from an installer, or empty.",
                 "fields": [
-                    ("Choose installer…", "Picks an MSI or EXE. You can also drop it on the window. adtwrap reads vendor, "
-                                          "name, version, architecture and, for an MSI, the product code."),
+                    ("Choose installer…", "Picks an MSI, MSIX, APPX or EXE (bundles too). You can also drop it on the window, "
+                                          "or start empty and import an installer later under Source. adtwrap reads vendor, "
+                                          "name, version and architecture; for an MSI also the product code, for an MSIX "
+                                          "the package family name, for an EXE the installer framework and its silent switches."),
                     ("Vendor, Application, Version", "Where the package goes: <i>Vendor\\Application\\Version</i>."),
                     ("Architecture, Language", "Part of the package name, e.g. x64 and EN."),
                     ("Template", "The company template the package starts with; the company default is preselected."),
@@ -171,20 +178,24 @@ CHAPTERS = [
                 "fields": [
                     ("New version", "The version number, e.g. 25.01."),
                     ("New installer (optional)", "The new version's installer; adtwrap updates the steps and detection from it. "
-                                                 "Installer media is never copied from the old version."),
+                                                 "Installer media is never copied from the old version. A package with variants "
+                                                 "keeps them; a new installer replaces the matching one. adtwrap says when the "
+                                                 "new installer is signed by someone else than the previous one."),
                 ],
             },
             {
                 "heading": "Create a new company",
                 "shot": "r07_dialog_add_company",
-                "caption": "Create a new company: a name and its root folder.",
+                "caption": "Create a new company: a name and its folder. Opened from Settings → Company.",
                 "fields": [
                     ("Name", "How the company is shown in the switcher, for every packager who joins it."),
-                    ("Root folder", "The folder that holds its packages; created if it does not exist. A shared "
-                                    "folder lets a team work from the same packages and templates."),
-                    ("Find companies in a folder…", "For a company a colleague has set up: point at the folder the "
-                                    "team's companies live in and tick the ones to work with. Nothing is created, "
-                                    "and each company comes with its settings and templates."),
+                    ("Folder", "The folder that holds its packages (<b>Browse…</b>); created if it does not exist. "
+                               "adtwrap keeps the company's settings and templates in .adtwrap inside it. A shared "
+                               "folder lets a team work from the same packages and templates."),
+                    ("Find companies in a folder…", "Next to <b>Create a new company…</b> in Settings → Company, for a company "
+                                    "a colleague has set up: point at the folder the team's companies live in and tick "
+                                    "the ones to work with. Nothing is created, and each company comes with its settings "
+                                    "and templates."),
                 ],
             },
             {
@@ -224,7 +235,11 @@ CHAPTERS = [
                                     "It sets Intune's Install behavior and SCCM's installation behavior."),
                     ("Require administrator", "Stops the run when it is not elevated."),
                     ("Report 3010 as success", "SuppressRebootPassThru: a pending restart is not reported as a failure."),
-                    ("More options", "Author, script version, install name and title, success and restart exit codes, and "
+                    ("More options", "Author, script version, install name and title, and the exit codes by type: "
+                                     "<b>Success exit codes</b>, <b>Restart exit codes</b>, <b>Hard restart codes</b> (the "
+                                     "deployment tools restart at once; the other restart codes are soft), <b>Retry codes</b> "
+                                     "(the install did not run and is tried again later) and <b>Failure codes</b>; any code "
+                                     "not listed fails. Intune and Configuration Manager get each code with its type. Then "
                                      "the session switches: <b>OOBE detection</b> (silent while Windows setup runs), "
                                      "<b>Session detection</b>, <b>Terminal Server mode</b> and <b>Mount WIM</b>. Below them, "
                                      "<b>Toolkit config (config.psd1)</b> holds this package's config.psd1 values (<b>+ Key</b>)."),
@@ -239,12 +254,21 @@ CHAPTERS = [
         "sections": [
             {
                 "shot": "r11_source",
-                "caption": "Source: the files and what adtwrap read from the installer.",
+                "caption": "Source: the files, what adtwrap read from the installer, variants and the MSI's shortcuts.",
                 "fields": [
                     ("Files", "The files in Files\\. <b>Import installer…</b> reads another installer into this package; "
                               "<b>Open Files folder</b> and <b>Open SupportFiles folder</b> open them, e.g. to add a transform or a configuration file."),
-                    ("Installer", "What adtwrap read: file, framework (Windows Installer, Inno Setup, NSIS, …), product "
-                                  "and upgrade code, product version and the SHA-256 for the record."),
+                    ("Installer", "What adtwrap read: file, framework (Windows Installer, MSIX, Inno Setup, NSIS, "
+                                  "InstallShield, WiX Burn, Advanced Installer, …), product and upgrade code or package "
+                                  "family name, product version, the signature and its signer, and the SHA-256. A build "
+                                  "warns when the signature is not valid or the file is no longer the one read here."),
+                    ("Variants", "One package can carry an installer per architecture or Windows display language. "
+                                 "<b>Import installer as variant…</b> adds a second installer with its own steps and "
+                                 "detection rules, and makes the first one a variant too; <b>+ Variant</b> adds one by hand."),
+                    ("Shortcuts", "The shortcuts the MSI creates. Advertised ones get a warning, as they can start a "
+                                  "repair as the user, unless DISABLEADVTSHORTCUTS=1 is set."),
+                    ("File types", "<i>For an MSI that registers them.</i> The extensions and their programs, with a "
+                                   "note for advertised ones."),
                 ],
             },
         ],
@@ -258,28 +282,91 @@ CHAPTERS = [
         "sections": [
             {
                 "shot": "r12_actions",
-                "caption": "Actions: the Install deployment type with the MSI install in Main.",
+                "caption": "Actions: the Install deployment type, with the example prerequisite above Pre and the MSI install in Main.",
                 "fields": [
                     ("Install / Uninstall / Repair", "The deployment type to edit; the number counts its steps."),
-                    ("Insert snippet…", "Adds a ready-made group of steps, e.g. for a shortcut or a registry setting."),
+                    ("Insert snippet…", "Adds ready-made steps, grouped: <b>Files</b>, <b>Registry</b>, <b>Windows</b> (machine "
+                                        "PATH, an app's own updater, a scheduled task, a certificate), <b>Config files</b> (a value "
+                                        "in an INI file, an XML attribute by XPath, a value in a JSON file), <b>File types</b>, "
+                                        "<b>Services and drivers</b>, <b>Licences</b> and <b>Stubborn uninstalls</b> (every version, "
+                                        "an MSI whose cached copy is gone, an uninstall entry without an uninstaller), each with its "
+                                        "removal where there is one. The company's own snippets and functions are listed too."),
                     ("Import .reg…", "Turns an exported .reg file into registry steps."),
                     ("Pre, Main, Post", "The phases. Main holds the install itself; Pre and Post run before and after it. "
                                         "<b>+ Step</b> adds a step; <b>Clear</b> (with more than one step) removes every step of the lane."),
+                    ("Prerequisites", "<i>On the Install and Repair tabs.</i> Runtimes the app needs, above Pre; see below."),
+                ],
+            },
+            {
+                "heading": "Prerequisites",
+                "shot": "r12b_prerequisites",
+                "caption": "Actions with a prerequisite picked: the Visual C++ runtime, added as an example, and the rules that find it.",
+                "text": [
+                    "Runtimes the app needs, such as Visual C++, .NET or WebView2, can travel in the package. Each "
+                    "is an offline installer in Files\\Prereqs, installed at the start of Pre-Install and Pre-Repair, "
+                    "before earlier versions are removed, wherever its rules do not find it. The rules are checked "
+                    "again afterwards: a prerequisite that is still not found stops the install with an error (exit "
+                    "code 60001), unless it asked for a restart. The package never removes a prerequisite, as other "
+                    "applications may need it, and it needs no dependency in Intune or Configuration Manager.",
+                    "Validation stops a prerequisite without a rule, an installer that is not in Files and a known web "
+                    "installer (the WebView2 bootstrapper MicrosoftEdgeWebview2Setup.exe, .NET Framework's "
+                    "ndp…-web.exe). It warns about an EXE so small that it likely downloads what it installs, an EXE "
+                    "without arguments, a rule in HKCU or the user's profile and, at build, a Microsoft runtime that "
+                    "Microsoft did not sign.",
+                ],
+                "fields": [
+                    ("Prerequisites lane", "A card per prerequisite, with where it is installed (x64, a variant) and "
+                                           "<b>no rule</b> while it has none. Pick one to edit it below the lanes."),
+                    ("Add prerequisite…", "Picks an offline EXE or MSI and copies it into Files\\Prereqs. For the Visual C++ "
+                                          "2015 and later runtime (VC_redist.x64.exe and the like), the .NET runtimes "
+                                          "(windowsdesktop-runtime-…, dotnet-runtime-…, aspnetcore-runtime-…) and the "
+                                          "WebView2 Evergreen Standalone Installer, the name, silent arguments, architecture "
+                                          "and rules are filled in, and a rule accepts a newer version, so a computer that has "
+                                          "one is left alone. An MSI gets a rule from its product code; an EXE gets its "
+                                          "framework's silent switches and needs a rule from you. Dropping an installer on the "
+                                          "window offers <b>Add to … as a prerequisite</b> as well."),
+                    ("Name", "For the log and the documents."),
+                    ("Installer in Files", "The file, relative to Files."),
+                    ("Arguments", "An EXE's silent arguments; for an MSI, properties beside the toolkit's own silent options."),
+                    ("Only on", "Installed only on Windows of this architecture, e.g. the x64 runtime on x64 Windows."),
+                    ("Variant", "<i>In a package with variants.</i> Installed only where the variant applies."),
+                    ("Exit codes that mean it is in place", "0 and 1638 (a newer version is there already) by default. A "
+                                                            "restart code counts as well, and is kept as the package's own "
+                                                            "request for a restart."),
+                    ("Found by", "Detection rules, as on the Detection step: every rule must match. They are checked "
+                                 "before installing and again after."),
+                    ("Move up / Remove", "Prerequisites install in the order listed."),
                 ],
             },
             {
                 "heading": "Editing a step",
                 "shot": "r13_action_editor",
-                "caption": "The MSI install step opened in the step editor.",
+                "caption": "The MSI install step opened in the step editor, with the MSI's options.",
                 "fields": [
                     ("Description", "Shown on the card and as a comment in the script."),
                     ("Phase", "Moves the step to Pre, Main or Post."),
                     ("Only when (PowerShell condition)", "The step runs only when this condition is true, e.g. a Test-Path."),
                     ("Enabled", "A disabled step stays in the project but is not written."),
                     ("Continue on error", "Logs the failure and carries on."),
+                    ("Hide the arguments", "For a licence key or password: SecureArgumentList keeps the arguments out of "
+                                           "the toolkit log, and adtwrap leaves them out of the documents. They are still in "
+                                           "the script, and Windows Installer's own log of an MSI shows them. Validation warns "
+                                           "about an argument that looks like a secret and is not hidden."),
                     ("Inline PowerShell", "Write the step yourself instead of picking a command."),
                     ("Command", "A PSADT command; the field completes from the PSADT catalog and shows its synopsis. "
                                 "Its parameters follow as fields."),
+                    ("MSI options", "<i>On an MSI step.</i> The MSI's own public properties with their values (a value "
+                                    "goes into AdditionalArgumentList; empty keeps the MSI's own), the transforms in Files in "
+                                    "the order they apply, patches and the log file name. Validation warns when the MSI does "
+                                    "not set ALLUSERS, and when a transform changes the ProductCode."),
+                    ("Installer framework options", "<i>On an EXE install step.</i> Install folder, log, components, tasks, "
+                                                    "answer and response files where the framework takes them (Inno Setup, "
+                                                    "NSIS, InstallShield, WiX Burn, Advanced Installer, install4j, InstallBuilder). "
+                                                    "<b>Unpack in Windows Sandbox</b> takes out the MSI an Advanced Installer or "
+                                                    "InstallShield setup carries; <b>Record setup.iss in Windows Sandbox</b> opens an "
+                                                    "InstallShield setup on the sandbox desktop and brings its answer file back. "
+                                                    "The vendor's setup never runs on your computer."),
+                    ("Variant", "<i>In a package with variants.</i> The variant the step belongs to; it runs only there."),
                     ("Move up / Move down / Delete step", "Reorder or remove the step."),
                 ],
             },
@@ -310,6 +397,10 @@ CHAPTERS = [
                 "fields": [
                     ("MSI product", "Product code, optional version and operator, e.g. greater than or equal to 24.09.00.0."),
                     ("+ MSI / + Registry / + File / + Script", "Add a rule of that kind."),
+                    ("+ Uninstall entry", "A registry rule on the app's entry under SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall "
+                                          "and its DisplayVersion, at least the package's version: the product code when the package "
+                                          "has one, else {GUID} to replace (validation warns while it is there), and the 32-bit view "
+                                          "for a 32-bit app."),
                     ("Remove", "Removes the rule."),
                 ],
             },
@@ -325,7 +416,10 @@ CHAPTERS = [
                     ("Script", "PowerShell that writes output and exits 0 when the app is installed. Intune cannot combine a script rule with other rules."),
                     ("Suggested by the last test", "<i>Appears after a test.</i> The uninstall entry and the main program's "
                                                    "file version the install added. <b>Use what the test found</b> puts them in place."),
+                    ("Variant", "<i>In a package with variants.</i> A rule can belong to one variant; it then counts only there."),
                 ],
+                "note": "Validation warns when a package that installs as SYSTEM detects through HKCU or a user's profile: "
+                        "detection runs as SYSTEM too and never finds it there.",
             },
         ],
     },
@@ -346,7 +440,12 @@ CHAPTERS = [
                     ("EXE uninstaller arguments", "Silent switches for an EXE uninstaller."),
                     ("Description", "Shown as a comment in the script."),
                     ("+ Older versions of this app / + By name / + Product code", "Add a rule for this app, for any name, or for one MSI product code."),
+                    ("Check on this computer", "Lists the installed applications each rule matches and whether the toolkit would "
+                                               "remove them, with the reason when it would not, read from the registry as "
+                                               "Uninstall-ADTApplication reads it. Nothing is removed."),
                 ],
+                "warn": "Validation warns about a name rule that reaches far: a very short name, a word in many applications' "
+                        "names (Microsoft, Update, Runtime, …) or the vendor's name. A regular expression that does not parse is an error.",
             },
         ],
     },
@@ -359,12 +458,19 @@ CHAPTERS = [
                 "caption": "Behaviour at full height.",
                 "fields": [
                     ("Show the welcome dialog", "Asks before installing and closes the apps in the list."),
-                    ("Allow deferral, Deferrals allowed, Defer for at most (days)", "Lets the user postpone, how often and for how long."),
+                    ("Allow deferral", "Lets the user postpone. <b>Deferrals allowed</b>, <b>Defer for at most (days)</b> and "
+                                       "<b>Defer until (yyyy-MM-dd)</b> combine: the first one reached ends deferral. <b>Ask again "
+                                       "after deferral (minutes)</b> is the pause before the next prompt."),
+                    ("Defer only while the apps run", "No deferral when none of the apps to close is open."),
                     ("Keep the prompt on top", "PersistPrompt: the dialog comes back if it is moved aside."),
-                    ("Check disk space", "Stops when there is not enough room."),
+                    ("Check disk space, Disk space needed (MB)", "Stops when there is not enough room; empty space needed means what the package's files take."),
+                    ("Wait for a pending restart", "Does not install while Windows waits for a restart from servicing, Windows Update "
+                                                   "or Configuration Manager: exit code 1618, which has Intune and Configuration Manager try again later."),
                     ("Minimise other windows", "Minimises other windows while the dialog shows."),
                     ("Block the apps while installing", "BlockExecution: the listed apps cannot start during the install."),
-                    ("Close-apps countdown (s)", "Seconds before running apps are closed."),
+                    ("Ask to save documents", "Before the apps close. Only for a user, not in the system context."),
+                    ("Countdown (s), When the countdown runs out", "Seconds before the dialog acts, and what it then does: close the "
+                                                                   "apps, close them even while deferral is possible, or go on installing."),
                     ("Custom message in the dialog", "Your own text in the welcome dialog."),
                     ("Processes to close", "Process names without .exe, as PSADT expects them, with the name shown in the dialog. <b>+ Process</b> adds one."),
                     ("Progress and the end of the run", "<b>Show progress</b>, <b>Show a completion message</b> (with its text) and "
@@ -410,17 +516,20 @@ CHAPTERS = [
                 "fields": [
                     ("Validation", "Every problem in the package, or <i>No problems found</i>. A problem links to its field."),
                     ("Changelog line", "A line for CHANGELOG.md, e.g. what changed in this build."),
-                    ("Build release", "Builds now (Ctrl+B). <b>Build and test</b> builds and then tests."),
+                    ("Build", "Builds now (Ctrl+B). <b>Build and test</b> builds and then tests."),
+                    ("Next", "The next thing the package needs, e.g. a test that installs and uninstalls, with a button to go there."),
                 ],
+                "note": "Every build hashes each installer in Files and checks its signature for the security review in the "
+                        "packaging report. It warns when a signature is not valid, or when an installer is not the file read at import.",
             },
             {
                 "shot": "r19_build_done",
                 "caption": "After a build: the log and the release.",
                 "fields": [
                     ("Build log", "Which toolkit was used and its signature, and every file written: script, config.psd1, "
-                                  "detection script, SCCM script, .intunewin, Workspace ONE zip and the documents."),
+                                  "detection script and manifest, SCCM script, .intunewin, Workspace ONE zip and the documents."),
                     ("UP TO DATE / Changed since the last build", "Whether the release matches the package as it is now."),
-                    ("Release", "Package name, folder, PSADT version, template and warnings. <b>Show in Explorer</b> and <b>Test it</b>."),
+                    ("Release built", "Package name, folder, PSADT version, template and warnings. <b>Show in Explorer</b> and <b>Run test</b>."),
                     ("The build failed", "<i>Appears when a build fails:</i> the reason and the log."),
                 ],
             },
@@ -442,13 +551,28 @@ CHAPTERS = [
                     ("Where", "Windows Sandbox, or this machine (it really installs here)."),
                     ("Steps", "The deployment types in order, e.g. install, then uninstall."),
                     ("Deploy mode", "Silent, or a mode with dialogs to see them."),
-                    ("Keep the sandbox open", "Look around after the run; close it before the next test."),
+                    ("Keep the sandbox open", "Look around after the run; close it before the next test. The last line "
+                                              "of the log says whether the sandbox is closed."),
+                    ("Close the open sandbox…", "Closes a Windows Sandbox that is still open, after asking; Windows runs "
+                                                "one at a time."),
                     ("Check for leftovers", "Records what every step changes; an uninstall that leaves something behind fails."),
+                    ("Install the prerequisites first", "<i>In a package with prerequisites.</i> Installs them before the first "
+                                                        "step, so an uninstall is judged without them: the package keeps them on "
+                                                        "purpose. Off, the run shows the package install them itself, and an "
+                                                        "uninstall counts them as left behind."),
                     ("Also check", "Uninstall when nothing is installed, install twice, repair, start the app (with a "
                                    "screenshot) and install while the app runs."),
-                    ("Install an earlier version first", "Installs a built earlier version, to see this one replace it."),
-                    ("Run test", "Starts the run; its log follows below."),
-                    ("Runs", "<i>Appears after a test.</i> Every run with its steps, results, logs and what each step changed."),
+                    ("Install an earlier version first", "Installs a built earlier version, to see this one replace it. After "
+                                                         "each step the result says whether the earlier one is still detected; the "
+                                                         "final uninstall is judged against the machine before the earlier version, "
+                                                         "so what the earlier version left counts as left behind."),
+                    ("Run test", "Starts the run; its log follows below. A package that installs for the signed-in user runs "
+                                 "as that user in the sandbox, without administrator rights, as Intune runs it."),
+                    ("Runs", "<i>Appears after a test.</i> Every run with its steps, results and what each step changed. An "
+                             "exit code with a known meaning (the toolkit's, Windows Installer's, Inno Setup's, NSIS's, Windows "
+                             "errors) is a button: click it for what it means. Each sandbox run's logs (the toolkit's and Windows "
+                             "Installer's logs, the transcript and the step results) are zipped to Documentation\\test-logs; "
+                             "<b>Open the logs folder</b> shows them."),
                     ("Ignored by this package", "<i>Appears after a test.</i> Footprint entries this package does not count as leftovers."),
                     ("Clean up what the uninstall left", "<i>Appears after a test.</i> Post-Uninstall steps for what the uninstall "
                                                          "left behind that belongs to the package."),
@@ -471,7 +595,12 @@ CHAPTERS = [
                     ("NOTES.md", "Markdown on the left, the result on the right, saved as you type. It starts with the "
                                  "sections Overview, Prerequisites, Installer quirks, Known issues, Test results and Handover to next version."),
                     ("Documentation folder", "CHANGELOG.md, NOTES.md, PACKAGING-REPORT.md and README-DEPLOY.md, plus "
-                                             "screenshots and other files you put there. The generated ones are written at every build."),
+                                             "screenshots, test-logs\\ and other files you put there. The generated ones are written at every build."),
+                    ("PACKAGING-REPORT.md", "What was built and how it was tested, for a reviewer: the changes since the previous "
+                                            "version (the lines of adtwrap.toml that differ), the review and approval, the "
+                                            "security review (each installer's SHA-256, signature and signer, and the services, "
+                                            "scheduled tasks and firewall rules the last tested install added), every test run "
+                                            "and what its exit codes mean."),
                     ("Changelog", "The entries of CHANGELOG.md: version, revision, date and packager."),
                 ],
             },
@@ -483,16 +612,36 @@ CHAPTERS = [
         "sections": [
             {
                 "shot": "r22b_publish_values",
-                "caption": "Publish with Configuration Manager, Intune (values open) and Workspace ONE.",
+                "caption": "Publish with every deployment tool on, and Intune's values for the admin center open.",
                 "fields": [
                     ("Ready to publish", "A checklist: no errors or warnings, a detection rule, a current build, a sandbox "
                                          "test that installed and uninstalled cleanly, detection confirmed by a test, and notes "
                                          "in NOTES.md. Each open item links to where it is settled. A reminder, not a gate."),
+                    ("Review and approval", "Who built the current build and whether it is approved. A reviewer writes what they "
+                                            "reviewed (optional) and clicks <b>Approve as &lt;name&gt;</b>. The approval holds the "
+                                            "SHA-256 of the build's manifest, which lists every file of the release, so a new build "
+                                            "or a changed file is no longer approved. Where the company requires it (Settings → "
+                                            "Publishing → Review), publishing to Intune and Configuration Manager waits for an "
+                                            "approval by someone other than the packager who built it."),
+                    ("Requirements and dependencies", "For every deployment tool: minimum free disk space, physical memory, "
+                                                      "processors and CPU speed (Intune only), and <b>+ Dependency</b> for apps "
+                                                      "that must be there first: another package of the company, an Intune app id "
+                                                      "or a Configuration Manager application."),
                     ("Configuration Manager", "<b>Dry run (WhatIf)</b> shows what Publish-SCCM.ps1 would do; <b>Publish</b> copies the "
-                                              "content, creates the application and distributes it; <b>Show script</b>. Needs the "
-                                              "ConfigMgr console on this computer."),
-                    ("Intune", "The .intunewin file and <b>Show in Explorer</b>. <b>Values for the admin center</b> lists every field "
-                               "of the Win32 app with <b>Copy</b> buttons (<b>Copy all</b> for everything). You upload it in the Intune admin center."),
+                                              "content, creates the application and distributes it. Needs the ConfigMgr console "
+                                              "on this computer; otherwise run the script where it is."),
+                    ("Configuration Manager delivery", "Max and estimated run time, installation program visibility, device restart, "
+                                                       "whether users may interact with the installation, and <b>+ Superseded "
+                                                       "application</b>. Publish-SCCM.ps1 checks that every named application is in the "
+                                                       "site before it copies anything."),
+                    ("Intune delivery", "Max run time, device restart, <b>+ Requirement script</b> (the device may have the app "
+                                        "when the script writes True) and <b>Use Intune's own detection rules when possible</b>, "
+                                        "which sends MSI, file and registry rules readable in the admin center."),
+                    ("Intune", "<b>Publish to Intune</b> checks the release against the build's manifest, packs that copy and "
+                               "uploads it through Microsoft Graph, superseding the previous version published from adtwrap. It "
+                               "needs the tenant and app registration in Settings → Publishing (<b>Open Settings</b>). The app is "
+                               "still assigned in the admin center. <b>Values for the admin center</b> lists every field with "
+                               "<b>Copy</b> buttons, to add it by hand instead."),
                     ("Workspace ONE", "The zip and detection script to upload in the UEM console, with the values for each field."),
                 ],
                 "note": "A deployment tool that is switched off in Settings → Publishing is hidden here and skipped at build.",
@@ -526,6 +675,8 @@ CHAPTERS = [
                                   "<b>Find companies in a folder…</b> adds those a colleague has set up and "
                                   "<b>Create a new company…</b> sets one up. Without write access to a company's "
                                   ".adtwrap folder its settings and templates are read-only here."),
+                    ("Name in adtwrap", "The name every packager who joins this folder gets for the company. It does not "
+                                        "rename the company for packagers who already added it."),
                     ("Footprint ignore list", "Patterns a test does not count as leftovers for any package of this company, "
                                               "e.g. registry:HKLM\\SOFTWARE\\Microsoft\\Windows Defender\\*. <b>+ Pattern</b> adds one."),
                 ],
@@ -549,7 +700,8 @@ CHAPTERS = [
                 "caption": "Settings → Toolkit.",
                 "fields": [
                     ("Source", "<b>Auto</b> (cache, local module, then verified download), <b>Local module only (offline)</b> or <b>Verified download</b>."),
-                    ("Default version", "The PSADT version new builds use. <b>Fetch the default version now</b> fills the cache."),
+                    ("Default version", "The PSADT version new builds use. <b>For the company</b> sets one version for every "
+                                        "packager's builds; otherwise each packager chooses. <b>Fetch the default version now</b> fills the cache."),
                     ("PSADT cache", "Where verified toolkit versions are kept."),
                 ],
             },
@@ -559,11 +711,15 @@ CHAPTERS = [
                 "caption": "Settings → Publishing.",
                 "fields": [
                     ("Deployment tools", "Switch Microsoft Intune, Configuration Manager (SCCM) and Workspace ONE on or off. "
-                                         "With all three off the Publish step is hidden."),
-                    ("Intune", "Tenant ID and app registration."),
+                                         "<b>For the company</b> decides it for every packager. With all three off the Publish step is hidden."),
+                    ("Intune", "Tenant ID, app registration (client ID) and <b>Remember the Intune sign-in</b> (kept in Windows "
+                               "Credential Manager for each packager; off keeps it in memory only). <b>Sign-in</b> shows who is signed in."),
                     ("Configuration Manager", "Site server, site code, content source share and distribution point groups."),
+                    ("Review", "<b>Require an approval before publishing</b>: publishing to Intune and Configuration Manager waits "
+                               "until someone other than the packager who built the package approves the build in the Publish step."),
                     ("Code signing", "Signs the generated scripts: <b>Not signed</b>, <b>Certificate thumbprint</b>, <b>PFX file</b> "
-                                     "(its password is asked for, never stored) or Azure Trusted Signing (not yet), with a timestamp server."),
+                                     "(its password is asked for, never stored), <b>Keyfactor SignServer</b> (server address and worker; "
+                                     "every build asks for your user name and password, never stored) or Azure Trusted Signing (not yet), with a timestamp server."),
                 ],
             },
         ],
@@ -579,6 +735,9 @@ CHAPTERS = [
                 "shot": "r32_settings_templates",
                 "caption": "Settings → Templates before the first template.",
                 "fields": [
+                    ("Company functions", "A PSAppDeployToolkit.Extensions module every package of the company gets: each "
+                                          "build lays it over the toolkit's, and each function can be used as a step. "
+                                          "<b>Start from the toolkit's example…</b> creates it."),
                     ("+ Empty", "A new template with nothing set."),
                     ("+ Copy", "A copy of the selected template."),
                     ("+ From the open package", "A template with the open package's settings."),
@@ -595,12 +754,16 @@ CHAPTERS = [
                                    "OOBE and session detection, Terminal Server mode and Mount WIM."),
                     ("Behaviour", "Every setting of the Behaviour step, and processes every package closes."),
                     ("Company Portal", "Information URL and categories."),
+                    ("Intune delivery", "Max run time, device restart and whether Intune's own detection rules are used."),
+                    ("Requirements and dependencies", "Minimum disk space, memory, processors and CPU speed, requirement scripts "
+                                                      "(Intune only) and dependencies every package of the template gets."),
                     ("Toolkit config (config.psd1)", "Section, key and value; the toolkit's own keys, defaults and comments are offered as you type."),
                     ("Standard steps", "Pre and Post steps for Install, Uninstall and Repair: from a snippet, a line of PowerShell "
                                        "(<b>+ PowerShell step</b>) or the open package (<b>Take from the open package</b>)."),
                     ("Branding", "CompanyName in the dialogs, the Fluent accent colour, logo, dark-mode logo and Classic banner."),
                     ("Files", "Anything else in the template folder is laid over Release\\PSADT at build. <b>Customise the "
-                              "script…</b> gives the template its own Invoke-AppDeployToolkit.ps1 skeleton."),
+                              "script…</b> gives the template its own Invoke-AppDeployToolkit.ps1 skeleton; <b>Functions for "
+                              "this template</b> are laid over the company's for its packages."),
                 ],
             },
             {
@@ -624,17 +787,21 @@ CHAPTERS = [
                 "heading": "A package version",
                 "text": ["<font face='Courier' size='8.5'>"
                          "&lt;company&gt;\\Igor Pavlov\\7-Zip\\24.09\\<br/>"
-                         "+-- Documentation\\  NOTES.md, CHANGELOG.md, PACKAGING-REPORT.md, README-DEPLOY.md, screenshots\\<br/>"
+                         "+-- Documentation\\  NOTES.md, CHANGELOG.md, PACKAGING-REPORT.md, README-DEPLOY.md, test-logs\\, screenshots\\<br/>"
                          "+-- Project\\  adtwrap.toml, Files\\, SupportFiles\\, Assets\\<br/>"
                          "+-- Release\\  PSADT\\, Detection\\, Intune\\, SCCM\\, WorkspaceONE\\</font>"],
                 "fields": [
                     ("adtwrap.toml", "Every setting of the package. The window edits it; it can be read and compared like any text file."),
+                    ("Project\\Files\\Prereqs", "The offline installers of the package's prerequisites. A new version keeps them, "
+                                                "while the app's own installers stay with the old version."),
                     ("Release\\PSADT", "The PSADT package: Invoke-AppDeployToolkit.exe and .ps1, the toolkit module, Config, Strings, Assets and Files."),
                     ("Release\\Detection", "The detection script and the manifest."),
                     ("Release\\Intune", "The .intunewin file (while Intune is on)."),
                     ("Release\\SCCM", "Publish-SCCM.ps1 (while Configuration Manager is on)."),
                     ("Release\\WorkspaceONE", "The zip and its detection script (while Workspace ONE is on)."),
                     ("published.json", "In Documentation\\: which versions were published, shown in the Packages view."),
+                    ("approval.json", "In Documentation\\: who approved which build, with the SHA-256 of its manifest and the note."),
+                    ("test-runs.json, test-logs\\", "In Documentation\\: every recorded test run, and each sandbox run's logs as one zip."),
                 ],
             },
             {
@@ -706,13 +873,17 @@ CHAPTERS = [
                 "commands": [
                     ("company add / list / use / remove", "Register, list, activate or forget a company. remove leaves the folder alone."),
                     ("new [--from file] [--vendor --name --app-version --arch --lang --template]", "Create a package from an installer and/or typed values."),
-                    ("import &lt;installer&gt; [project]", "Read an installer into an existing project."),
+                    ("import &lt;installer&gt; [project] [--variant]", "Read an installer into an existing project; --variant adds it as a variant of its own."),
+                    ("prerequisite add &lt;installer&gt; [project] [--variant]", "Copy an offline installer into Files\\Prereqs and add it as a prerequisite."),
                     ("inspect &lt;installer&gt;", "Show what adtwrap reads from an installer."),
                     ("validate [project] [--strict]", "Check a project; non-zero on errors (on warnings too with --strict)."),
+                    ("approve [project] [--note] [--status]", "Approve the current build, or show who approved it."),
                     ("build [project] [--psadt-version] [--source] [--note]", "Build Release\\; --note adds a changelog line."),
-                    ("test [project] [--place sandbox|local] [--steps] [--previous] [--check] [--apply-findings] [--network] [--keep-open] [--no-footprint]", "Run the built package."),
+                    ("test [project] [--place sandbox|local] [--steps] [--previous] [--check] [--apply-findings] [--network] [--keep-open] [--no-footprint] [--prerequisites-missing]", "Run the built package; --prerequisites-missing leaves the prerequisites to the package."),
                     ("new-version &lt;project&gt; &lt;version&gt; [--from file]", "Start a new version from the previous one."),
                     ("sandbox start / step / changes / update / connect / status / end", "One sandbox that stays open between steps."),
+                    ("sandbox unpack / record", "Unpack the MSI an EXE setup carries, or record an InstallShield setup.iss, in a sandbox of its own."),
+                    ("publish intune / sign-in / sign-out", "Add the built package to Intune through Microsoft Graph, and manage the company's Intune sign-in."),
                     ("cleanup [project] [--apply]", "Post-Uninstall steps for what the last uninstall left behind."),
                     ("footprint &lt;file.tsv&gt; [--judge] [--builtin]", "What a sandbox difference file leaves after the ignore lists."),
                     ("index [filter] [--rescan]", "List the company's packages."),
@@ -734,6 +905,9 @@ GLOSSARY = [
     (".intunewin", "The packaged format Intune expects for a Win32 app."),
     ("Leftover", "Something still on the machine after an uninstall that was not there before the install."),
     ("Monaco", "The code editor used for PowerShell in the window."),
+    ("MSIX", "Windows' app package format; adtwrap provisions it for every user and detects it by the provisioned package."),
+    ("Manifest", "Release\\Detection's list of every file of the release with its SHA-256; an approval is tied to it."),
+    ("Prerequisite", "A runtime the app needs, carried as an offline installer and installed first where it is missing."),
     ("Product code", "The GUID that identifies one MSI product version."),
     ("Upgrade code", "The GUID shared by all versions of an MSI product."),
     ("SuppressRebootPassThru", "Reports a pending restart (3010) as success."),

@@ -9,12 +9,15 @@ use std::path::{Path, PathBuf};
 
 pub use adtwrap_types::Diagnostic;
 
+pub mod approval;
+pub mod attest;
 mod build;
 pub mod cleanup;
 mod env;
 pub mod intune;
 pub mod msi_checks;
 mod new;
+pub mod prereq;
 pub mod project;
 pub mod publish;
 pub mod session;
@@ -22,16 +25,17 @@ pub mod sign;
 pub mod test;
 pub mod tools;
 pub mod upgrade_preview;
+pub mod winget;
 
 pub use adtwrap_gen::docs::{CheckResult, TestRun};
 pub use adtwrap_runner::Step;
-pub use build::{BuildOptions, BuildReport, build};
+pub use build::{BuildOptions, BuildReport, UNSIGNED_SCCM_DETECTION, build};
 pub use env::Env;
 pub use new::{NewPackage, NewRequest, import_installer, import_variant, new_package, new_version};
-pub use project::{Preview, PreviewFile, preview, save_project};
+pub use project::{Preview, PreviewFile, preview, save_project, save_project_since};
 pub use session::{
     SessionOptions, SessionStatus, SessionStep, session_connect, session_end, session_start,
-    session_status, session_step, session_update_package,
+    session_status, session_step, session_update_package, stop_sandboxes,
 };
 pub use test::{
     Check, FOOTPRINT_IGNORE, Place, TestOptions, apply_test_findings, built_versions,

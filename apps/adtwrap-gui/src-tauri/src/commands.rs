@@ -41,7 +41,16 @@ pub struct State {
     app: OnceLock<AppHandle>,
     /// The package the window has open and the step each was left on (`recent.toml`).
     recent: Mutex<Recent>,
+    /// Files the packager chose outside the company folders, newest last: from the file
+    /// picker or dropped on the window. See [`State::chosen`].
+    handed: Mutex<Vec<String>>,
+    /// Installers winget downloaded for the packager, with their manifests, newest last;
+    /// a package made from one takes the manifest's values, switches and source.
+    winget: Mutex<Vec<adtwrap_app::winget::Download>>,
 }
+
+/// How many chosen files [`State::chosen`] remembers.
+const HANDED_MAX: usize = 64;
 
 impl State {
     pub fn load() -> Self {
@@ -59,7 +68,46 @@ impl State {
             load_error,
             open: Mutex::new(None),
             app: OnceLock::new(),
+            handed: Mutex::new(Vec::new()),
+            winget: Mutex::new(Vec::new()),
         }
+    }
+
+    /// Remembers files the packager chose (the file picker, a drop on the window), so
+    /// [`State::chosen`] lets them through.
+    pub fn hand(&self, paths: impl IntoIterator<Item = String>) {
+        let mut handed = self.handed.lock().expect("handed lock");
+        for p in paths {
+            handed.retain(|h| *h != p);
+            handed.push(p);
+        }
+        let over = handed.len().saturating_sub(HANDED_MAX);
+        handed.drain(..over);
+    }
+
+    /// A file outside the project to read: one the packager chose (exactly as the picker
+    /// or the drop gave it), or one inside a registered company folder. Anything else is
+    /// refused before it is touched, so a path the page made up, such as `\\host\share\x`,
+    /// never reaches out to another computer.
+    fn chosen(&self, path: &str) -> R<PathBuf> {
+        if self
+            .handed
+            .lock()
+            .expect("handed lock")
+            .iter()
+            .any(|h| h == path)
+        {
+            return Ok(PathBuf::from(path));
+        }
+        if lexically_inside(
+            path,
+            self.settings().companies.iter().map(|c| c.root.as_path()),
+        ) {
+            return Ok(self.guard(path)?.1);
+        }
+        Err(format!(
+            "{path}: adtwrap reads only a file you picked or dropped on the window, or one in a company folder"
+        ))
     }
 
     fn settings(&self) -> Settings {
@@ -694,9 +742,7 @@ pub async fn template_pick_image(
 ) -> R<Option<String>> {
     let c = state.named(&company)?;
     c.template(&name).map_err(e)?;
-    let picked = app
-        .dialog()
-        .file()
+    let picked = file_dialog(&app)
         .add_filter("Images", &["png", "jpg", "jpeg"])
         .blocking_pick_file();
     let Some(f) = picked else { return Ok(None) };
@@ -1054,6 +1100,8 @@ pub struct PackageView {
     project: Vec<String>,
     release: Vec<String>,
     versions: Vec<String>,
+    /// The architectures the package installs for: its own and its variants', lowercase.
+    archs: Vec<String>,
 }
 
 /// The text under the first heading that mentions "handover", up to the next heading.
@@ -1136,6 +1184,17 @@ pub async fn package(
         project: project_files,
         release,
         versions: p.siblings(),
+        archs: project.as_ref().map_or_else(Vec::new, |pd| {
+            let own = &pd.project;
+            let mut all = vec![own.app.arch.as_str().to_string()];
+            all.extend(
+                own.variants
+                    .iter()
+                    .filter_map(|v| v.arch)
+                    .map(|a| a.os_architecture().to_ascii_lowercase()),
+            );
+            all
+        }),
     })
 }
 
@@ -1197,6 +1256,30 @@ pub(crate) fn display(p: &Path) -> String {
         .map(|r| format!(r"\\{r}"))
         .or_else(|| s.strip_prefix(r"\\?\").map(str::to_string))
         .unwrap_or(s)
+}
+
+/// Whether `path` names something under one of `roots`, judged from the text alone (no
+/// file is touched): an absolute path, no `.` or `..` part, and one of the roots in front,
+/// whole parts and either case.
+fn lexically_inside<'a>(path: &str, roots: impl IntoIterator<Item = &'a Path>) -> bool {
+    use std::path::Component;
+    let p = Path::new(path);
+    if !p.is_absolute()
+        || p.components()
+            .any(|c| matches!(c, Component::CurDir | Component::ParentDir))
+    {
+        return false;
+    }
+    let parts = |p: &Path| -> Vec<String> {
+        p.components()
+            .map(|c| c.as_os_str().to_string_lossy().to_lowercase())
+            .collect()
+    };
+    let have = parts(p);
+    roots.into_iter().any(|root| {
+        let want = parts(root);
+        !want.is_empty() && have.len() > want.len() && have[..want.len()] == want[..]
+    })
 }
 
 // ---------------------------------------------------------------- the open project
@@ -1301,6 +1384,31 @@ pub fn quit(window: tauri::Window) -> R<()> {
     window.destroy().map_err(|e| e.to_string())
 }
 
+/// The SignServer sign-in typed into the Build dialog; it lives for one build.
+#[derive(serde::Deserialize)]
+pub struct SignInDto {
+    user: String,
+    password: String,
+}
+
+/// The SignServer address when the package's company signs with SignServer, so the window
+/// asks for the user name and password before it builds.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn sign_in_needed(
+    state: tauri::State<'_, State>,
+    project_dir: String,
+) -> R<Option<String>> {
+    let (company, _) = state.guard(&project_dir)?;
+    Ok(adtwrap_app::sign::needs_login(&company).then(|| {
+        company
+            .config
+            .signing
+            .signserver_url
+            .clone()
+            .unwrap_or_default()
+    }))
+}
+
 fn writable(state: &State, project_dir: &str) -> R<(Company, PathBuf)> {
     let (c, dir) = state.guard(project_dir)?;
     if !state.holds(&dir) {
@@ -1315,9 +1423,13 @@ pub async fn save_project(
     state: tauri::State<'_, State>,
     project_dir: String,
     project: Project,
+    base: Option<Project>,
 ) -> R<Project> {
     let (_, dir) = writable(&state, &project_dir)?;
-    adtwrap_app::save_project(&dir, &project).map_err(e)
+    match base {
+        Some(base) => adtwrap_app::save_project_since(&dir, &base, &project).map_err(e),
+        None => adtwrap_app::save_project(&dir, &project).map_err(e),
+    }
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -1343,12 +1455,17 @@ pub async fn build(
     state: tauri::State<'_, State>,
     project_dir: String,
     note: Option<String>,
+    sign_in: Option<SignInDto>,
 ) -> R<BuildReport> {
     let (company, dir) = writable(&state, &project_dir)?;
     let settings = state.settings();
     let mut log = |line: &str| emit_line(&app, "build-log", &project_dir, line);
     let opts = BuildOptions {
         change_note: note.filter(|n| !n.trim().is_empty()),
+        sign_in: sign_in.map(|s| adtwrap_app::sign::Login {
+            user: s.user,
+            password: s.password,
+        }),
         ..Default::default()
     };
     adtwrap_app::build(&settings, &company, &dir, &opts, &Env::current(), &mut log).map_err(|err| {
@@ -1364,9 +1481,23 @@ pub async fn build(
 
 // ---------------------------------------------------------------- installers
 
-#[tauri::command(rename_all = "snake_case")]
-pub async fn pick_file(app: AppHandle, kind: String) -> R<Option<String>> {
+/// A file dialog owned by the main window, so the window waits for it: a second click on
+/// a Browse button does not open a second dialog.
+fn file_dialog(app: &AppHandle) -> tauri_plugin_dialog::FileDialogBuilder<tauri::Wry> {
     let d = app.dialog().file();
+    match app.get_webview_window("main") {
+        Some(w) => d.set_parent(&w),
+        None => d,
+    }
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn pick_file(
+    app: AppHandle,
+    state: tauri::State<'_, State>,
+    kind: String,
+) -> R<Option<String>> {
+    let d = file_dialog(&app);
     let d = match kind.as_str() {
         "installer" => d.add_filter(
             "Installers",
@@ -1374,17 +1505,22 @@ pub async fn pick_file(app: AppHandle, kind: String) -> R<Option<String>> {
         ),
         "icon" => d.add_filter("Icons", &["png", "ico", "exe", "msi"]),
         "reg" => d.add_filter("Registry files", &["reg"]),
+        "prerequisite" => d.add_filter("Offline installers", &["exe", "msi"]),
         _ => d,
     };
     match d.blocking_pick_file() {
-        Some(f) => Ok(Some(f.into_path().map_err(e)?.display().to_string())),
+        Some(f) => {
+            let p = f.into_path().map_err(e)?.display().to_string();
+            state.hand([p.clone()]);
+            Ok(Some(p))
+        }
         None => Ok(None),
     }
 }
 
 #[tauri::command(rename_all = "snake_case")]
 pub async fn pick_folder(app: AppHandle) -> R<Option<String>> {
-    match app.dialog().file().blocking_pick_folder() {
+    match file_dialog(&app).blocking_pick_folder() {
         Some(f) => Ok(Some(f.into_path().map_err(e)?.display().to_string())),
         None => Ok(None),
     }
@@ -1405,8 +1541,8 @@ pub struct InspectView {
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn inspect(path: String) -> R<InspectView> {
-    let p = PathBuf::from(&path);
+pub async fn inspect(state: tauri::State<'_, State>, path: String) -> R<InspectView> {
+    let p = state.chosen(&path)?;
     let info = adtwrap_inspect::inspect(&p).map_err(e)?;
     let s = adtwrap_inspect::suggest(&info);
     let app = &s.project.app;
@@ -1442,22 +1578,97 @@ pub async fn new_package(state: tauri::State<'_, State>, req: NewReq) -> R<NewPa
     let company = state.active()?;
     let personal = state.settings().package_defaults;
     let some = |s: String| Some(s).filter(|s| !s.trim().is_empty());
-    adtwrap_app::new_package(
-        &company,
-        &NewRequest {
-            installer: req.installer.map(PathBuf::from),
-            vendor: some(req.vendor),
-            name: some(req.name),
-            version: some(req.version),
-            arch: Some(req.arch),
-            lang: some(req.lang),
-            template: req.template.filter(|t| t != "builtin" && !t.is_empty()),
-            install_as: req.install_as,
-            personal,
-        },
-        &Env::current(),
-    )
-    .map_err(e)
+    let installer = match req.installer.as_deref().filter(|s| !s.is_empty()) {
+        Some(p) => Some(state.chosen(p)?),
+        None => None,
+    };
+    // An installer winget downloaded brings its manifest.
+    let from_winget = installer.as_ref().and_then(|p| {
+        state
+            .winget
+            .lock()
+            .expect("winget lock")
+            .iter()
+            .find(|d| d.installer == *p)
+            .cloned()
+    });
+    let new = NewRequest {
+        installer,
+        vendor: some(req.vendor),
+        name: some(req.name),
+        version: some(req.version),
+        arch: Some(req.arch),
+        lang: some(req.lang),
+        template: req.template.filter(|t| t != "builtin" && !t.is_empty()),
+        install_as: req.install_as,
+        personal,
+    };
+    match from_winget {
+        Some(d) => {
+            blocking(move || {
+                adtwrap_app::winget::from_download(&company, &d, new, &Env::current()).map_err(e)
+            })
+            .await
+        }
+        None => adtwrap_app::new_package(&company, &new, &Env::current()).map_err(e),
+    }
+}
+
+/// Packages in the winget source matching `query`.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn winget_search(query: String) -> R<Vec<adtwrap_app::winget::Hit>> {
+    blocking(move || adtwrap_app::winget::search(&query).map_err(e)).await
+}
+
+/// The versions of a WinGet package, newest first.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn winget_versions(id: String) -> R<Vec<String>> {
+    blocking(move || adtwrap_app::winget::versions(&id).map_err(e)).await
+}
+
+/// What [`winget_download`] answers: the installer, as a file the packager chose, and the
+/// manifest's values.
+#[derive(Serialize)]
+pub struct WingetDownloaded {
+    path: String,
+    manifest: adtwrap_app::winget::Manifest,
+}
+
+/// Downloads a WinGet package's installer into a folder of its own; the window then reads
+/// it as an installer the packager chose.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn winget_download(
+    state: tauri::State<'_, State>,
+    id: String,
+    version: Option<String>,
+    arch: Option<Arch>,
+    installer_type: Option<String>,
+) -> R<WingetDownloaded> {
+    let d = blocking(move || {
+        let dir = adtwrap_app::winget::download_dir().map_err(e)?;
+        adtwrap_app::winget::download(
+            &id,
+            version.as_deref().filter(|v| !v.is_empty()),
+            arch,
+            installer_type.as_deref(),
+            &dir,
+        )
+        .map_err(|err| {
+            let _ = std::fs::remove_dir_all(&dir);
+            e(err)
+        })
+    })
+    .await?;
+    let path = d.installer.display().to_string();
+    state.hand([path.clone()]);
+    let manifest = d.manifest.clone();
+    {
+        let mut kept = state.winget.lock().expect("winget lock");
+        kept.push(d);
+        let over = kept.len().saturating_sub(8);
+        kept.drain(..over);
+    }
+    Ok(WingetDownloaded { path, manifest })
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -1468,13 +1679,13 @@ pub async fn new_version(
     installer: Option<String>,
 ) -> R<(String, Vec<String>)> {
     let (company, dir) = state.guard(&project_dir)?;
-    let (next, notes) = adtwrap_app::new_version(
-        &company,
-        &dir,
-        version.trim(),
-        installer.as_deref().map(Path::new),
-    )
-    .map_err(e)?;
+    let installer = match installer.as_deref().filter(|s| !s.is_empty()) {
+        Some(p) => Some(state.chosen(p)?),
+        None => None,
+    };
+    let (next, notes) =
+        adtwrap_app::new_version(&company, &dir, version.trim(), installer.as_deref())
+            .map_err(e)?;
     Ok((display(&next), notes))
 }
 
@@ -1485,7 +1696,7 @@ pub async fn import_installer(
     installer: String,
 ) -> R<Vec<String>> {
     let (_, dir) = writable(&state, &project_dir)?;
-    adtwrap_app::import_installer(&dir, Path::new(&installer)).map_err(e)
+    adtwrap_app::import_installer(&dir, &state.chosen(&installer)?).map_err(e)
 }
 
 /// Reads one more installer into the package as a variant of its own.
@@ -1496,7 +1707,20 @@ pub async fn import_variant(
     installer: String,
 ) -> R<Vec<String>> {
     let (_, dir) = writable(&state, &project_dir)?;
-    adtwrap_app::import_variant(&dir, Path::new(&installer)).map_err(e)
+    adtwrap_app::import_variant(&dir, &state.chosen(&installer)?).map_err(e)
+}
+
+/// Copies an offline installer into `Files\Prereqs` and adds it as a prerequisite.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn add_prerequisite(
+    state: tauri::State<'_, State>,
+    project_dir: String,
+    installer: String,
+    variant: Option<String>,
+) -> R<Vec<String>> {
+    let (_, dir) = writable(&state, &project_dir)?;
+    adtwrap_app::prereq::add_prerequisite(&dir, &state.chosen(&installer)?, variant.as_deref())
+        .map_err(e)
 }
 
 /// Replaces `Assets\AppIcon.png` from a PNG or an ICO, or from the icon inside an EXE or
@@ -1508,7 +1732,7 @@ pub async fn set_icon(
     source: String,
 ) -> R<String> {
     let (_, dir) = writable(&state, &project_dir)?;
-    let src = PathBuf::from(&source);
+    let src = state.chosen(&source)?;
     let png = match src
         .extension()
         .and_then(|x| x.to_str())
@@ -1912,6 +2136,13 @@ pub fn session_connect(state: tauri::State<'_, State>) -> R<()> {
     adtwrap_app::session_connect(&state.settings()).map_err(e)
 }
 
+/// Closes every open Windows Sandbox: how many, and whether a window is still open.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn stop_sandboxes(state: tauri::State<'_, State>) -> R<(usize, bool)> {
+    let settings = state.settings();
+    blocking(move || adtwrap_app::stop_sandboxes(&settings).map_err(e)).await
+}
+
 /// Closes the session's sandbox.
 #[tauri::command(rename_all = "snake_case")]
 pub async fn session_end(state: tauri::State<'_, State>) -> R<()> {
@@ -1969,6 +2200,48 @@ pub async fn apply_test_findings(
     adtwrap_app::apply_test_findings(&company, &dir).map_err(e)
 }
 
+/// Where the review of a package stands, for the Publish step.
+#[derive(Serialize)]
+pub struct ApprovalView {
+    #[serde(flatten)]
+    pub state: adtwrap_app::approval::State,
+    /// Whether the company requires an approval by someone else before publishing.
+    pub required: bool,
+    /// Who adtwrap would record as approving: the name and the Windows account.
+    pub user: String,
+    pub account: String,
+}
+
+fn approval_view(company: &adtwrap_workspace::Company, dir: &Path) -> R<ApprovalView> {
+    Ok(ApprovalView {
+        state: adtwrap_app::approval::state(company, dir).map_err(e)?,
+        required: adtwrap_app::approval::required(company),
+        user: Env::current().user,
+        account: Env::current().account,
+    })
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn approval_state(
+    state: tauri::State<'_, State>,
+    project_dir: String,
+) -> R<ApprovalView> {
+    let (company, dir) = state.guard(&project_dir)?;
+    approval_view(&company, &dir)
+}
+
+/// Approves the current build as the signed-in Windows user.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn approve(
+    state: tauri::State<'_, State>,
+    project_dir: String,
+    note: String,
+) -> R<ApprovalView> {
+    let (company, dir) = writable(&state, &project_dir)?;
+    adtwrap_app::approval::approve(&company, &dir, &note, &Env::current()).map_err(e)?;
+    approval_view(&company, &dir)
+}
+
 /// Stores the company's PFX password in Windows Credential Manager, or removes it.
 #[tauri::command(rename_all = "snake_case")]
 pub fn pfx_password(
@@ -2003,6 +2276,11 @@ pub struct PublishInfo {
     /// What to enter in the Intune admin center, field by field; empty while Intune is
     /// off.
     intune_values: Vec<adtwrap_gen::docs::IntuneValue>,
+    /// The console folder the company's settings name for the package, under
+    /// Applications; none when it has none or it cannot be used.
+    sccm_folder: Option<String>,
+    /// The distribution point groups the company's settings name.
+    sccm_dp_groups: Vec<String>,
 }
 
 /// What a build wrote to `Release\WorkspaceONE` for upload in the UEM console.
@@ -2056,15 +2334,86 @@ pub async fn publish_info(state: tauri::State<'_, State>, project_dir: String) -
     } else {
         Vec::new()
     };
+    let sccm_folder = ProjectDir::open(&dir).ok().and_then(|pd| {
+        adtwrap_app::publish::sccm_folder(&company, &pd.project)
+            .ok()
+            .flatten()
+    });
     Ok(PublishInfo {
         intunewin,
         sccm_script: script.is_file().then(|| display(&script)),
         workspaceone,
-        console: std::env::var_os("SMS_ADMIN_UI_PATH").is_some(),
+        console: adtwrap_app::publish::console_path().is_some(),
         built_at,
         release_current,
         intune_values,
+        sccm_folder,
+        sccm_dp_groups: company.config.sccm.dp_groups.clone(),
     })
+}
+
+/// The application folders of the company's site, read as the user adtwrap runs as.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn sccm_folders(
+    state: tauri::State<'_, State>,
+    project_dir: String,
+    kind: Option<adtwrap_app::publish::FolderKind>,
+) -> R<Vec<String>> {
+    let (company, _) = state.guard(&project_dir)?;
+    let kind = kind.unwrap_or(adtwrap_app::publish::FolderKind::Applications);
+    blocking(move || adtwrap_app::publish::sccm_folders_of(&company, kind).map_err(e)).await
+}
+
+/// The Active Directory groups the company's site has discovered, read as the user adtwrap
+/// runs as.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn sccm_ad_groups(state: tauri::State<'_, State>, project_dir: String) -> R<Vec<String>> {
+    let (company, _) = state.guard(&project_dir)?;
+    blocking(move || adtwrap_app::publish::sccm_ad_groups(&company).map_err(e)).await
+}
+
+/// How the package's application stands in the company's site, read as the user adtwrap
+/// runs as.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn sccm_status(
+    state: tauri::State<'_, State>,
+    project_dir: String,
+) -> R<adtwrap_app::publish::SccmStatus> {
+    let (company, dir) = state.guard(&project_dir)?;
+    let settings = state.effective();
+    blocking(move || {
+        let pd = ProjectDir::open(&dir).map_err(e)?;
+        adtwrap_app::publish::sccm_status(&settings, &company, &pd.project).map_err(e)
+    })
+    .await
+}
+
+/// The collections of the company's site, read as the user adtwrap runs as.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn sccm_collections(
+    state: tauri::State<'_, State>,
+    project_dir: String,
+) -> R<Vec<adtwrap_app::publish::SiteCollection>> {
+    let (company, _) = state.guard(&project_dir)?;
+    blocking(move || adtwrap_app::publish::sccm_collections(&company).map_err(e)).await
+}
+
+/// The distribution point groups of the company's site, read as the user adtwrap runs as.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn sccm_dp_groups(state: tauri::State<'_, State>, project_dir: String) -> R<Vec<String>> {
+    let (company, _) = state.guard(&project_dir)?;
+    blocking(move || adtwrap_app::publish::sccm_dp_groups(&company).map_err(e)).await
+}
+
+/// The applications of the company's site, for supersedence, read as the user adtwrap
+/// runs as.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn sccm_applications(
+    state: tauri::State<'_, State>,
+    project_dir: String,
+) -> R<Vec<adtwrap_app::publish::SiteApplication>> {
+    let (company, _) = state.guard(&project_dir)?;
+    blocking(move || adtwrap_app::publish::sccm_applications(&company).map_err(e)).await
 }
 
 /// The zip and the detection script in `Release\WorkspaceONE`; both or none, since half of
@@ -2100,6 +2449,9 @@ pub async fn publish_sccm(
     state: tauri::State<'_, State>,
     project_dir: String,
     what_if: bool,
+    folder: Option<String>,
+    dp_groups: Option<Vec<String>>,
+    no_deployment: Option<bool>,
 ) -> R<()> {
     // Started before the script is prepared: a Cancel pressed meanwhile still counts.
     let publish = SCCM_PUBLISHES.start()?;
@@ -2134,21 +2486,89 @@ pub async fn publish_sccm(
     .arg(&run.content)
     .arg("-Detection")
     .arg(&run.detection);
+    // The folder chosen in the window, checked as the company's is; an empty one keeps the
+    // application in the Applications root.
+    if let Some(f) = folder {
+        match adtwrap_gen::sccm::folder_path(&f, "", "")? {
+            // Joined with a colon, so a name starting with - is still the value.
+            Some(f) => cmd.arg(format!("-Folder:{f}")),
+            // `-Folder:` alone would leave the script's own folder; an empty argument does not.
+            None => cmd.args(["-Folder", ""]),
+        };
+    }
+    // The groups ticked in the window, as one value; none ticked distributes to none.
+    if let Some(groups) = dp_groups {
+        match adtwrap_app::publish::dp_group_list(&groups).map_err(e)? {
+            list if list.is_empty() => cmd.args(["-DistributionPointGroupList", ""]),
+            list => cmd.arg(format!("-DistributionPointGroupList:{list}")),
+        };
+    }
+    if no_deployment == Some(true) {
+        cmd.arg("-NoDeployment");
+    }
     if what_if {
         cmd.arg("-WhatIf");
     }
+    // The console as found now, also when it was installed after adtwrap started.
+    if let Some(ui) = adtwrap_app::publish::console_path() {
+        cmd.env("SMS_ADMIN_UI_PATH", ui);
+    }
+    // Kept in the package for later; a dry run of a package open read-only, or a log that
+    // cannot be made, goes without one.
+    let env = Env::current();
+    let log = (!what_if || state.holds(&dir))
+        .then(|| adtwrap_app::publish::new_publish_log(&p, "ConfigMgr", what_if, &env))
+        .and_then(Result::ok)
+        .map(|(path, file)| {
+            let log = PublishLog(std::sync::Arc::new(std::sync::Mutex::new(file)));
+            log.line(&format!(
+                "adtwrap {} of {} to Configuration Manager",
+                if what_if { "dry run" } else { "publish" },
+                p.dir().display()
+            ));
+            log.line(&format!("Started {} by {}", env.datetime, env.user));
+            (path, log)
+        });
+    let log_for_run = log.as_ref().map(|(_, l)| l.clone());
+    let (app2, dir2) = (app.clone(), project_dir.clone());
     let status = blocking(move || {
-        run_streamed(cmd, &app, "publish-log", &project_dir, &publish.cancel).map_err(|err| {
+        run_streamed(
+            cmd,
+            &app,
+            "publish-log",
+            &project_dir,
+            &publish.cancel,
+            log_for_run,
+        )
+        .map_err(|err| {
             if err == CANCELLED {
                 "Cancelled. What Publish-SCCM.ps1 did before it was stopped stays in \
-                 Configuration Manager; look at the application and its content there"
+                     Configuration Manager; look at the application and its content there"
                     .to_string()
             } else {
                 err
             }
         })
     })
-    .await?;
+    .await;
+    if let Some((path, l)) = &log {
+        l.line(&match &status {
+            Ok(s) if s.success() => format!("Finished {}: succeeded", Env::current().datetime),
+            Ok(s) => format!(
+                "Finished {}: failed with exit code {}",
+                Env::current().datetime,
+                s.code().unwrap_or(-1)
+            ),
+            Err(err) => format!("Finished {}: {err}", Env::current().datetime),
+        });
+        emit_line(
+            &app2,
+            "publish-log",
+            &dir2,
+            format!("adtwrap: log saved as {}", path.display()),
+        );
+    }
+    let status = status?;
     if status.success() {
         if !what_if {
             adtwrap_app::publish::record(
@@ -2179,6 +2599,7 @@ fn run_streamed(
     event: &'static str,
     project_dir: &str,
     cancel: &AtomicBool,
+    log: Option<PublishLog>,
 ) -> R<std::process::ExitStatus> {
     use std::process::Stdio;
     cmd.stdin(Stdio::null())
@@ -2189,8 +2610,8 @@ fn run_streamed(
     // process tree that ended up, and none of it outlives this window.
     let job = adtwrap_process::Job::around(&child);
     let readers = [
-        pipe_lines(child.stdout.take(), app, event, project_dir),
-        pipe_lines(child.stderr.take(), app, event, project_dir),
+        pipe_lines(child.stdout.take(), app, event, project_dir, log.clone()),
+        pipe_lines(child.stderr.take(), app, event, project_dir, log.clone()),
     ];
     let status = loop {
         if let Some(s) = child.try_wait().map_err(e)? {
@@ -2231,6 +2652,7 @@ fn pipe_lines(
     app: &AppHandle,
     event: &'static str,
     project_dir: &str,
+    log: Option<PublishLog>,
 ) -> Option<std::thread::JoinHandle<()>> {
     use std::io::{BufRead, Read};
     /// A line longer than this arrives in pieces, so output without line ends cannot
@@ -2251,10 +2673,27 @@ fn pipe_lines(
             let line = line.trim_end();
             if !line.trim().is_empty() {
                 emit_line(&app, event, &project_dir, line);
+                if let Some(log) = &log {
+                    log.line(line);
+                }
             }
             buf.clear();
         }
     }))
+}
+
+/// A publish log in the package's `Documentation\PublishLogs`, written line by line as the
+/// lines come in, from both pipes. Failing to write it never fails the publish.
+#[derive(Clone)]
+struct PublishLog(std::sync::Arc<std::sync::Mutex<std::fs::File>>);
+
+impl PublishLog {
+    fn line(&self, text: &str) {
+        use std::io::Write;
+        if let Ok(mut f) = self.0.lock() {
+            let _ = writeln!(f, "{text}\r");
+        }
+    }
 }
 
 /// Intune sign-ins, from the Publish step or from Settings.
@@ -2493,7 +2932,11 @@ pub struct RegImport {
 /// `current-user` (plain HKCU, for a package running as the user) or `per-user` (values
 /// for Active Setup, returned apart from the script).
 #[tauri::command(rename_all = "snake_case")]
-pub async fn reg_to_powershell(path: String, mode: String) -> R<RegImport> {
+pub async fn reg_to_powershell(
+    state: tauri::State<'_, State>,
+    path: String,
+    mode: String,
+) -> R<RegImport> {
     use adtwrap_gen::reg::UserKeys;
     let user_keys = match mode.as_str() {
         "all-users" => UserKeys::AllUsers,
@@ -2501,7 +2944,7 @@ pub async fn reg_to_powershell(path: String, mode: String) -> R<RegImport> {
         "per-user" => UserKeys::PerUser,
         other => return Err(format!("Unknown .reg import mode `{other}`")),
     };
-    let p = PathBuf::from(&path);
+    let p = state.chosen(&path)?;
     if !p.extension().is_some_and(|x| x.eq_ignore_ascii_case("reg")) {
         return Err("Pick a .reg file".into());
     }
@@ -2525,13 +2968,21 @@ pub fn per_user_detection(project: Project) -> Vec<adtwrap_types::DetectionRule>
     adtwrap_gen::per_user::detection_rules(&project)
 }
 
-/// The folder of a package that `folder` names: `files` (Files) or `per-user`
-/// (SupportFiles\PerUser).
+/// The folder of a package that `folder` names: `files` (Files), `support-files`
+/// (SupportFiles) or `per-user` (SupportFiles\PerUser).
 fn package_folder(dir: &Path, folder: &str) -> R<PathBuf> {
     let pd = ProjectDir::open(dir).map_err(e)?;
     match folder {
         "files" => Ok(pd.files_dir()),
+        "support-files" => Ok(pd.support_files_dir()),
         "per-user" => Ok(pd.support_files_dir().join("PerUser")),
+        // Beside the Project folder: Documentation\test-logs.
+        "test-logs" => Ok(pd
+            .root
+            .parent()
+            .unwrap_or(&pd.root)
+            .join(adtwrap_workspace::package::DOCUMENTATION)
+            .join(adtwrap_app::test::TEST_LOGS)),
         other => Err(format!("Unknown package folder `{other}`")),
     }
 }
@@ -2592,6 +3043,26 @@ mod tests {
     use super::*;
 
     static RUNS: Runs = Runs::new("A run");
+
+    #[test]
+    fn only_a_path_under_a_company_root_is_inside_it() {
+        let roots = [Path::new(r"\\server\share\Pkg"), Path::new(r"C:\Pkg")];
+        let inside = |p: &str| lexically_inside(p, roots);
+        assert!(inside(
+            r"\\server\share\Pkg\Vendor\App\1.0\Project\Files\a.msi"
+        ));
+        assert!(inside(r"\\SERVER\Share\pkg\x.msi"));
+        assert!(inside(r"C:\Pkg\x.png"));
+        assert!(!inside(r"C:\Pkg"));
+        assert!(!inside(r"C:\Pkg2\x.msi"));
+        assert!(!inside(r"C:\Pkg\..\Windows\win.ini"));
+        // A `.` inside a path is no step anywhere: still the same file under the root.
+        assert!(inside(r"C:\Pkg\.\x.msi"));
+        assert!(!inside(r"\\attacker\share\x.msi"));
+        assert!(!inside(r"\\?\UNC\attacker\share\x.msi"));
+        assert!(!inside(r"Pkg\x.msi"));
+        assert!(!inside(r"C:Pkg\x.msi"));
+    }
 
     #[test]
     fn a_cancel_reaches_the_run_under_way_and_no_other() {
