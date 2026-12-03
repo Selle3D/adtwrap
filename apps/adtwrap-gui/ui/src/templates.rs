@@ -5,7 +5,7 @@
 //! stands on its own; the branding and the files in the template folder are read at
 //! build from the template the package names.
 
-use adtwrap_types::{Action, DeploymentKind, Phase, Project, TemplateSettings};
+use adtwrap_types::{Action, DeploymentKind, ParamValue, Phase, Project, TemplateSettings};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use serde_json::{Value, json};
@@ -705,11 +705,27 @@ fn editor(tp: Tp, name: String) -> impl IntoView {
                 .unwrap_or_default()
         })
     });
-    let set_config = move |s: String, k: String, v| {
+    let save_config = move |s: String, k: String, v| {
         tp.change(move |t| {
             with_key(&mut t.config, s, k, v);
             Ok(())
         })
+    };
+    // A removed key is saved to the template at once: the toast's Undo puts it back.
+    let set_config = move |s: String, k: String, v: Option<ParamValue>| {
+        let old = v
+            .is_none()
+            .then(|| config.with_untracked(|c| c.get(&s).and_then(|m| m.get(&k)).cloned()))
+            .flatten();
+        save_config(s.clone(), k.clone(), v);
+        if let Some(old) = old {
+            let from = name_of(tp);
+            tp.c.say_undo_with(format!("{k} removed from the template"), move || {
+                if name_of(tp) == from {
+                    save_config(s.clone(), k.clone(), Some(old.clone()));
+                }
+            });
+        }
     };
     let files = move || {
         tp.open
@@ -944,6 +960,35 @@ fn steps(tp: Tp) -> impl IntoView {
             l.sort_by_key(|a| a.phase != Phase::Pre);
         }));
     };
+    // The template is saved at once and the package's Undo does not hold it: the toast's
+    // Undo puts the step back where it was, in the template it was taken from.
+    let remove_step = move |i: usize, removed: Action| {
+        let k = kind.get_untracked();
+        let from = tp
+            .open
+            .with_untracked(|o| o.as_ref().map(|o| o.name.clone()));
+        edit(Box::new(move |l| {
+            if i < l.len() {
+                l.remove(i);
+            }
+        }));
+        c.say_undo_with("Step removed from the template", move || {
+            if tp
+                .open
+                .with_untracked(|o| o.as_ref().map(|o| o.name.clone()))
+                != from
+            {
+                c.say("Another template is open; the step was not put back");
+                return;
+            }
+            let back = removed.clone();
+            tp.change(move |s| {
+                let l = s.actions_mut(k);
+                l.insert(i.min(l.len()), back);
+                Ok(())
+            });
+        });
+    };
     let row = move |(i, a): (usize, Action)| {
         let what = a
             .description
@@ -971,7 +1016,10 @@ fn steps(tp: Tp) -> impl IntoView {
                         on:change=move |ev| { let on = event_target_checked(&ev); edit(Box::new(move |l| if let Some(a) = l.get_mut(i) { a.enabled = on })) } /><span>"On"</span></label>
                     <button class="btn small ghost" type="button" title="Move earlier" aria-label="Move earlier" on:click=move |_| edit(Box::new(move |l| if i > 0 && l[i - 1].phase == l[i].phase { l.swap(i - 1, i) }))>"↑"</button>
                     <button class="btn small ghost" type="button" title="Move later" aria-label="Move later" on:click=move |_| edit(Box::new(move |l| if i + 1 < l.len() && l[i + 1].phase == l[i].phase { l.swap(i, i + 1) }))>"↓"</button>
-                    <button class="x" type="button" aria-label="Remove this step" title="Remove this step" on:click=move |_| edit(Box::new(move |l| { if i < l.len() { l.remove(i); } }))>"✕"</button>
+                    <button class="x" type="button" aria-label="Remove this step" title="Remove this step" on:click={
+                        let removed = a.clone();
+                        move |_| remove_step(i, removed.clone())
+                    }>"✕"</button>
                 </td>
             </tr>
         }
@@ -1106,7 +1154,17 @@ fn branding(tp: Tp, company_name: impl IntoView) -> impl IntoView {
                     }}
                     <button class="btn small" type="button" on:click=pick>"Choose…"</button>
                     <Show when=move || path().is_some()>
-                        <button class="x" type="button" aria-label=format!("Remove the {}", label.to_lowercase()) title=format!("Remove the {}", label.to_lowercase()) on:click=move |_| set(None)>"✕"</button>
+                        <button class="x" type="button" aria-label=format!("Remove the {}", label.to_lowercase()) title=format!("Remove the {}", label.to_lowercase()) on:click=move |_| {
+                            let (was, from) = (path(), name_of(tp));
+                            set(None);
+                            c.say_undo_with(format!("{label} removed from the template"), move || {
+                                if name_of(tp) != from {
+                                    c.say("Another template is open; the image was not put back");
+                                    return;
+                                }
+                                set(was.clone());
+                            });
+                        }>"✕"</button>
                     </Show>
                 </div>
                 <span class="inherit">{move || path().unwrap_or_else(|| hint.to_string())}</span>

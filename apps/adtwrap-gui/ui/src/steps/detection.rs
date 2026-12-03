@@ -81,7 +81,8 @@ fn field(
 ) -> impl IntoView {
     let (c, l, i) = at;
     view! {
-        <div class="field">
+        // A product code (a GUID) gets a row of its own.
+        <div class="field" class:wide=name == "product_code">
             <label>{label}</label>
             <input type="text" class:mono=mono aria-label=label
                 prop:value=move || rule(c, l, i, get).flatten().unwrap_or_default()

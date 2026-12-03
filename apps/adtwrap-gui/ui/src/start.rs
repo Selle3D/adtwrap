@@ -867,7 +867,7 @@ fn Detail() -> impl IntoView {
                         }}
                         {p.entry.published.clone().map(|w| view! { <span class="badge ok">{format!("Published {w}")}</span> })}
                     </div>
-                    <p class="lede mono" style="color:var(--muted);margin:6px 0 0">{p.dir.clone()}</p>
+                    <p class="lede mono" style="color:var(--muted);margin:6px 0 0;overflow-wrap:anywhere">{p.dir.clone()}</p>
                     <div style="display:flex;gap:8px;margin-top:14px;flex-wrap:wrap">
                         <button class="btn primary" type="button" on:click=move |_| c.open_package(pd.clone(), "normal")>"Open package"</button>
                         <button class="btn" type="button" on:click=move |_| c.modal.set(Modal::NewVersion { project_dir: pd3.clone(), from: from.clone() })>"New version from this…"</button>

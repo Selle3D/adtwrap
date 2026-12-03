@@ -156,14 +156,14 @@ pub fn App() -> impl IntoView {
         <Modals />
         <ContextMenu />
         <ActivityList />
-        <div class="toasts">
+        <div class="toasts" class:beside=move || c.activity_open.get()>
             // An error stays until it is closed; messages come and go above it.
             {move || c.toast.get().map(|t| view! {
                 <div class="toast" role="status" aria-live="polite">
                     <span>{t.text}</span>
                     {t.undo.then(|| view! {
-                        <button class="linkbtn" type="button" title="Undo (Ctrl+Z)"
-                            on:click=move |_| { c.toast.set(None); c.undo() }>"Undo"</button>
+                        <button class="linkbtn" type="button" title="Take the change back"
+                            on:click=move |_| c.toast_undone()>"Undo"</button>
                     })}
                 </div>
             })}
@@ -525,7 +525,8 @@ fn StatusBar() -> impl IntoView {
     view! {
         <footer class="status">
             // Cut short to fit; a click copies the whole path, as does the right-click menu.
-            <button class="path" type="button" title=move || format!("{} (click to copy)", path())
+            // With no package or company there is no path, and no button to stop on with Tab.
+            <button class="path" type="button" hidden=move || path().is_empty() title=move || format!("{} (click to copy)", path())
                 on:click=move |_| copy_path(c, path())
                 on:contextmenu=move |ev| {
                     let p = path();

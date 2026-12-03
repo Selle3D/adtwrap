@@ -505,6 +505,9 @@ pub struct Ctx {
     /// functions of the extension module that package gets.
     catalog_for: StoredValue<(Option<String>, Option<String>)>,
     toast_gen: StoredValue<u64>,
+    /// What the toast's Undo does when the change was not to the package (a company list,
+    /// a template): None, it is the package's own Undo.
+    toast_undo: StoredValue<Option<Action>>,
     /// The step each package was left on, by project folder (lower case), for this
     /// session.
     last_steps: StoredValue<Vec<(String, Step)>>,
@@ -599,6 +602,7 @@ impl Ctx {
             catalog_gen: StoredValue::new(0),
             catalog_for: StoredValue::new((None, None)),
             toast_gen: StoredValue::new(0),
+            toast_undo: StoredValue::new(None),
             last_steps: StoredValue::new(Vec::new()),
         }
     }
@@ -706,9 +710,29 @@ impl Ctx {
         self.toast_for(text.into(), true, 6000);
     }
 
+    /// Like [`Ctx::say_undo`] for a change outside the package, which the package's Undo
+    /// does not hold: the toast's Undo runs `undo` instead.
+    pub fn say_undo_with(&self, text: impl Into<String>, undo: impl Fn() + Send + Sync + 'static) {
+        self.toast_for(text.into(), true, 8000);
+        self.toast_undo.set_value(Some(std::sync::Arc::new(undo)));
+    }
+
+    /// The toast's Undo: its own action if it has one, else the package's Undo.
+    pub fn toast_undone(&self) {
+        self.toast.set(None);
+        let mut own = None;
+        self.toast_undo.update_value(|a| own = a.take());
+        match own {
+            Some(a) => a(),
+            None => self.undo(),
+        }
+    }
+
     fn toast_for(&self, text: String, undo: bool, ms: u64) {
         let n = self.toast_gen.get_value() + 1;
         self.toast_gen.set_value(n);
+        // A newer message replaces the toast, and its Undo with it.
+        self.toast_undo.set_value(None);
         self.toast.try_set(Some(Toast { text, undo }));
         let me = *self;
         set_timeout(

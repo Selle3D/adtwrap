@@ -245,21 +245,38 @@ pub fn diagnostics(step: Step) -> impl IntoView {
     }
 }
 
-/// Problems as a list; a row goes to the field it is about.
-pub fn diag_list(list: Vec<Diagnostic>) -> impl IntoView {
+/// How many problems a list shows before "Show all".
+const DIAG_SHORT: usize = 5;
+
+/// Problems as a list, errors first; a row goes to the field it is about. A long list
+/// shows its first few until "Show all", so it does not push the step's fields far down.
+pub fn diag_list(mut list: Vec<Diagnostic>) -> impl IntoView {
     let c = ctx();
+    list.sort_by_key(|d| d.severity != Severity::Error);
+    let total = list.len();
+    let long = total > DIAG_SHORT + 1;
+    let all = RwSignal::new(false);
+    let rows = list.into_iter().enumerate().map(move |(i, d)| {
+        let hidden = move || long && i >= DIAG_SHORT && !all.get();
+        (hidden, d)
+    });
     view! {
         <ul class="diag-list">
-            {list.into_iter().map(|d| {
+            {rows.map(|(hidden, d)| {
                 let (class, word) = if d.severity == Severity::Error { ("badge err", "error") } else { ("badge warn", "warning") };
                 let at = d.location.clone();
                 let title = format!("Show {} ({})", d.location, Step::owning(&d.location).title());
                 view! {
-                    <li><button type="button" class="diag-row" title=title on:click=move |_| c.jump(&at)>
+                    <li hidden=hidden><button type="button" class="diag-row" title=title on:click=move |_| c.jump(&at)>
                         <span class=class>{word}</span><span>{d.message}</span><span class="loc">{d.location}</span>
                     </button></li>
                 }
             }).collect_view()}
+            {long.then(|| view! {
+                <li><button type="button" class="linkbtn" aria-expanded=move || all.get().to_string()
+                    on:click=move |_| all.update(|a| *a = !*a)>
+                    {move || if all.get() { "Show fewer".to_string() } else { format!("Show all {total} problems") }}</button></li>
+            })}
         </ul>
     }
 }

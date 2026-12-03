@@ -46,6 +46,39 @@ impl Bind {
         self.set.run((key, Box::new(f)));
     }
 
+    /// Removes item `i` of a list. A template is saved at once, outside the package's
+    /// Undo: the toast's Undo puts the item back where it was.
+    fn remove<T: Clone + Send + Sync + 'static>(
+        self,
+        key: String,
+        what: &'static str,
+        list: fn(&mut IntuneDelivery) -> &mut Vec<T>,
+        i: usize,
+    ) {
+        let mut copy = self.get.get_untracked();
+        let Some(item) = list(&mut copy).get(i).cloned() else {
+            return;
+        };
+        self.edit(key.clone(), move |d| {
+            let l = list(d);
+            if i < l.len() {
+                l.remove(i);
+            }
+        });
+        if !self.live {
+            crate::state::ctx().say_undo_with(
+                format!("{what} removed from the template"),
+                move || {
+                    let item = item.clone();
+                    self.edit(key.clone(), move |d| {
+                        let l = list(d);
+                        l.insert(i.min(l.len()), item);
+                    });
+                },
+            );
+        }
+    }
+
     fn script<T: Default>(self, i: usize, f: impl FnOnce(&RequirementScript) -> T) -> T {
         self.get
             .with(|d| d.requirement_scripts.get(i).map(f).unwrap_or_default())
@@ -116,7 +149,7 @@ pub fn lists(
                 <div class="item-head">
                     <b>{format!("Requirement {}", i + 1)}</b><span class="spacer"></span>
                     <button aria-label=format!("Remove requirement script {}", i + 1) class="btn small" type="button" prop:disabled=move || b.read_only.get()
-                        on:click=move |_| b.edit(format!("intune.requirement_scripts[{i}]"), move |d| { if i < d.requirement_scripts.len() { d.requirement_scripts.remove(i); } })>"Remove"</button>
+                        on:click=move |_| b.remove(format!("intune.requirement_scripts[{i}]"), "Requirement script", |d| &mut d.requirement_scripts, i)>"Remove"</button>
                 </div>
                 <div class="grid">
                     <div class="field" data-key=k2>
@@ -180,7 +213,7 @@ pub fn lists(
                 <div class="item-head">
                     <b>{format!("Dependency {}", i + 1)}</b><span class="spacer"></span>
                     <button aria-label=format!("Remove dependency {}", i + 1) class="btn small" type="button" prop:disabled=move || b.read_only.get()
-                        on:click=move |_| b.edit(format!("intune.dependencies[{i}]"), move |d| { if i < d.dependencies.len() { d.dependencies.remove(i); } })>"Remove"</button>
+                        on:click=move |_| b.remove(format!("intune.dependencies[{i}]"), "Dependency", |d| &mut d.dependencies, i)>"Remove"</button>
                 </div>
                 <div class="grid">
                     <div class="field">

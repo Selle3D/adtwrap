@@ -123,6 +123,11 @@ button.chip:hover { border-color: var(--accent); }
 .rail h4:first-child { margin-top: 4px; }
 .step { display: grid; grid-template-columns: 26px 1fr auto; align-items: center; gap: 6px; padding: 7px 8px; border: 0; background: transparent; border-radius: var(--r); cursor: pointer; text-align: left; }
 .step .idx { font: 500 11px var(--font-mono); color: var(--faint); }
+/* A short window (a laptop at 150 %) keeps all eleven steps in sight. */
+@media (max-height: 700px) {
+  .rail h4 { margin: 6px 8px 1px; }
+  .step { padding: 4px 8px; }
+}
 .step:hover { background: var(--surface-2); }
 .step[aria-selected="true"] { background: var(--accent-soft); font-weight: 600; }
 .step[aria-selected="true"] .idx { color: var(--accent); }
@@ -308,6 +313,7 @@ table.list td { padding: 6px 8px; border-bottom: 1px solid var(--line); vertical
 .md-out h3 { font-size: 13px; }
 .md-out code, .md-out .md-code { font-family: var(--font-mono); font-size: 12px; background: var(--surface-2); border-radius: 3px; padding: 0 4px; }
 .md-out .md-code { display: block; padding: 8px 10px; overflow-x: auto; }
+.md-out p code, .md-out li code, .md-out td code { overflow-wrap: anywhere; }
 .md-out .tablewrap { margin: 8px 0 12px; }
 .shot { margin: 0; display: grid; gap: 10px; justify-items: center; }
 .shot figcaption { color: var(--muted); font-size: 12.5px; max-width: 60ch; text-align: center; }
@@ -388,7 +394,14 @@ tr.fp-detail > td { background: var(--surface-2); }
 .fp-lines li { display: grid; grid-template-columns: 14px auto minmax(0, 1fr); align-items: start; column-gap: 8px; row-gap: 2px; padding: 5px 0; border-bottom: 1px solid var(--line); }
 .fp-lines code, .fp-ignored code { flex: 1; min-width: 0; overflow-wrap: anywhere; font-size: 12px; }
 .fp-lines .hint { grid-column: 3; }
-.fp-actions { grid-column: 3; display: flex; gap: 6px; justify-content: flex-end; }
+.fp-actions { grid-column: 3; display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; }
+/* The check column wraps its badges rather than push the table past the panel. */
+table.runs .badge { white-space: normal; }
+/* Beside the live preview the panel is narrow: Where, Mode and Time give way so the
+   footprint and check columns, and the buttons under a run, stay in sight. */
+.runs-wrap { container-type: inline-size; }
+@container (max-width: 640px) { table.runs .opt { display: none; } }
+table.runs .fp-detail .mono { overflow-wrap: anywhere; }
 .fp-sign { width: 12px; font-weight: 700; color: var(--muted); }
 .checks { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 4px 16px; }
 figure.shot { margin: 6px 0 10px; }

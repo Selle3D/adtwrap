@@ -208,10 +208,14 @@ fn dialog(title: String, wide: bool, body: impl IntoView, footer: impl IntoView)
     // there too: selecting text in a field and letting go over the backdrop is not one.
     let pressed_on_backdrop = StoredValue::new(false);
     let node = NodeRef::<leptos::html::Div>::new();
+    // On the next frame: when the node loads it is not in the page yet, and focus() on it
+    // does nothing, so Tab would walk the page behind the dialog first.
     node.on_load(|d| {
-        if let Some(f) = first_focus(&d) {
-            let _ = f.focus();
-        }
+        request_animation_frame(move || {
+            if let Some(f) = first_focus(&d) {
+                let _ = f.focus();
+            }
+        });
     });
     // Focus goes back where it was when the dialog closes.
     let before = StoredValue::new_local(active_element());

@@ -274,17 +274,17 @@ fn test_section() -> impl IntoView {
                     });
                     view! {
                         <tr>
-                            <td>{t.when}</td><td>{t.place}</td><td>{t.kind}</td><td>{t.mode}</td>
+                            <td>{t.when}</td><td class="opt">{t.place}</td><td>{t.kind}</td><td class="opt">{t.mode}</td>
                             <td>{code_cell}</td>
-                            <td>{t.detection}</td><td>{time}</td><td>{cell}</td><td>{check_cell}</td>
+                            <td>{t.detection}</td><td class="opt">{time}</td><td>{cell}</td><td>{check_cell}</td>
                         </tr>
                         {detail}
                     }
                 })
                 .collect_view();
             view! {
-                <div class="tablewrap"><table class="list">
-                    <thead><tr><th>"When"</th><th>"Where"</th><th>"Type"</th><th>"Mode"</th><th>"Exit code"</th><th>"Detection"</th><th>"Time"</th><th>"Footprint"</th><th>"Check"</th></tr></thead>
+                <div class="tablewrap runs-wrap"><table class="list runs">
+                    <thead><tr><th>"When"</th><th class="opt">"Where"</th><th>"Type"</th><th class="opt">"Mode"</th><th>"Exit code"</th><th>"Detection"</th><th class="opt">"Time"</th><th>"Footprint"</th><th>"Check"</th></tr></thead>
                     <tbody>{rows}</tbody>
                 </table></div>
             }
