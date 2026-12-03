@@ -24,7 +24,9 @@ pub(crate) use behaviour::{
 };
 pub use per_user::{apply_every_user, file_name};
 pub(crate) use test::{CHECKS as TEST_CHECKS, SEQUENCES as TEST_SEQUENCES};
-pub use test::{Outcome, cycle, outcome, summary as test_summary, test_options};
+pub use test::{
+    Outcome, cycle, outcome, side_pane as test_side_pane, summary as test_summary, test_options,
+};
 
 /// The dot after a step on the rail and what it means: the step's problems, or for the
 /// last steps the state of the build, the test and publishing.

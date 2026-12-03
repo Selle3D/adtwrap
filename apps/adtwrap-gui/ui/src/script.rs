@@ -237,6 +237,22 @@ fn apply_flash(c: Ctx, pre: NodeRef<html::Pre>, want_span: StoredValue<Option<St
     }
 }
 
+/// The pane beside the step: the live preview, or on the Test step the runs and the log
+/// with the preview as a tab of its own.
+#[component]
+pub fn SidePane() -> impl IntoView {
+    let c = ctx();
+    // Rebuilt only when the Test step comes or goes, not on every step.
+    let test = Memo::new(move |_| c.step.get() == crate::state::Step::Test);
+    move || {
+        if test.get() {
+            crate::steps::test_side_pane().into_any()
+        } else {
+            view! { <ScriptPane /> }.into_any()
+        }
+    }
+}
+
 #[component]
 pub fn ScriptPane() -> impl IntoView {
     let c = ctx();

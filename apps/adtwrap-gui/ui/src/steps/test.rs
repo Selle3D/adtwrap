@@ -9,22 +9,13 @@ use serde_json::json;
 use super::head;
 use crate::api;
 use crate::dto::{Cleanup, TestRun};
-use crate::state::{Ctx, TestChoices, ctx};
+use crate::state::{Ctx, TestChoices, TestPane, ctx};
 use crate::widgets::log_view;
 
 pub fn view() -> impl IntoView {
-    let c = ctx();
-    c.span.set(None);
+    ctx().span.set(None);
     view! {
         {head("Test", "Run the built package in Windows Sandbox or on this machine and follow the toolkit's log. Every run is recorded in PACKAGING-REPORT.md.")}
-        <Show when=move || c.building.get()>
-            <section class="group">
-                <h3>"Building"</h3>
-                <p class="note">"The test starts when the build is done."
-                    {move || c.running_for(c.build_timer).map(|t| view! { " "<span class="hint elapsed">{format!("Building for {t}")}</span> })}</p>
-                {log_view(c.build_log, super::build::build_line)}
-            </section>
-        </Show>
         {test_section()}
         {super::publish::next_line(crate::state::Step::Test)}
     }
@@ -111,7 +102,6 @@ fn test_section() -> impl IntoView {
             .with(|p| p.as_ref().is_some_and(|p| p.per_user.is_active()))
     };
     let running = c.test_running;
-    let opened = RwSignal::new(None::<usize>);
     // "sequence": a fresh sandbox per run; "session": one sandbox, step by step.
     let how = RwSignal::new("sequence".to_string());
     let session = c.session;
@@ -138,151 +128,38 @@ fn test_section() -> impl IntoView {
         c.release
             .with(|r| r.as_ref().is_some_and(|r| r.built_at.is_none()))
     };
-    // "Ignore this": the line's pattern goes into the package's [test] ignore, and the
-    // recorded runs are judged again with it.
-    let ignore_line = move |pattern: String| {
-        c.edit(|p| {
-            if !p.test.ignore.contains(&pattern) {
-                p.test.ignore.push(pattern);
-            }
-        });
-        let Some(dir) = c.project_dir() else { return };
-        spawn_local(async move {
-            c.save_now().await;
-            match api::call::<Vec<TestRun>>("rejudge_tests", json!({ "project_dir": dir })).await {
-                Ok(runs) => info.update(|i| {
-                    if let Some(i) = i {
-                        i.runs = runs;
-                    }
-                }),
-                Err(e) => c.say(e),
-            }
-        });
-    };
-    let ignore_company = move |pattern: String| {
-        let Some(dir) = c.project_dir() else { return };
-        let question = format!(
-            "{pattern}\n\nGoes into the company's .adtwrap\\footprint-ignore.txt: no test of any package of the company counts it any more. Meant for what Windows itself changes; for this package alone, use Ignore this. Settings › Company lists it to remove again."
-        );
-        c.confirm_final(
-            "Ignore for every package",
-            question,
-            "Ignore for every package",
-            move || ignore_for_company(c, dir.clone(), pattern.clone()),
-        );
-    };
     let runs = move || {
         info.with(|i| {
             let list = i.as_ref().map(|i| i.runs.clone()).unwrap_or_default();
             if list.is_empty() {
                 return view! { <p class="note">"No test runs recorded yet."</p> }.into_any();
             }
-            let read_only = c.read_only();
-            let framework = c.project.with_untracked(|p| {
-                p.as_ref()
-                    .and_then(|p| p.source.as_ref())
-                    .and_then(|s| s.framework.clone())
-            });
-            let open_logs = move |_| {
-                let Some(dir) = c.project_dir() else { return };
-                spawn_local(async move {
-                    if let Err(e) = api::run(
-                        "open_package_folder",
-                        json!({ "project_dir": dir, "folder": "test-logs" }),
-                    )
-                    .await
-                    {
-                        c.say(e);
-                    }
-                });
-            };
+            let last = list.len() - 1;
+            let framework = framework(c);
             let rows = list
                 .into_iter()
                 .enumerate()
                 .rev()
                 .map(|(n, t)| {
-                    let good = matches!(t.exit_code, 0 | 1641 | 3010);
+                    let picked = move || c.test_pick.get().filter(|&p| p <= last).unwrap_or(last) == n;
                     let time = t.seconds.map(|s| format!("{s:.0} s")).unwrap_or_default();
-                    let fp = t.footprint.clone();
-                    let open = move || opened.get() == Some(n);
-                    let cell = match &fp {
-                        None => view! { <span class="hint">"—"</span> }.into_any(),
-                        Some(f) => {
-                            let (class, text) = match f.verdict {
-                                Verdict::Clean => ("badge ok", "Clean ✓".to_string()),
-                                Verdict::LeftBehind => {
-                                    ("badge warn", format!("Left behind ✗ {}", f.total))
-                                }
-                                Verdict::Changes => ("badge", format!("{} changes", f.total)),
-                            };
-                            view! {
-                                <button type="button" class="linkish" aria-expanded=move || open().to_string()
-                                    on:click=move |_| opened.update(|o| *o = if *o == Some(n) { None } else { Some(n) })>
-                                    <span class=class>{text}</span>" "{move || if open() { "▾" } else { "▸" }}</button>
-                            }
-                            .into_any()
-                        }
-                    };
-                    let toggle = move |_| opened.update(|o| *o = if *o == Some(n) { None } else { Some(n) });
-                    let check_cell = match &t.check {
-                        None => view! { <span class="hint">"—"</span> }.into_any(),
-                        Some(ch) => view! {
-                            <button type="button" class="linkish" title=ch.detail.clone() on:click=toggle>
-                                <span class=if ch.passed { "badge ok" } else { "badge warn" }>
-                                    {format!("{} {}", if ch.passed { "✓" } else { "✗" }, ch.name)}</span></button>
-                        }
-                        .into_any(),
-                    };
-                    let meaning = (!good)
-                        .then(|| adtwrap_types::exit_codes::explain(t.exit_code, framework.as_deref()))
-                        .flatten();
-                    let has_detail = fp.is_some()
-                        || t.check.is_some()
-                        || t.screenshot.is_some()
-                        || meaning.is_some()
-                        || t.logs.is_some();
-                    let check = t.check.clone();
-                    let shot = t.screenshot.clone();
-                    let logs = t.logs.clone();
-                    let code = t.exit_code;
-                    let code_cell = match &meaning {
-                        None => view! { <span class=if good { "badge ok" } else { "badge warn" }>{code}</span> }.into_any(),
-                        Some(m) => view! {
-                            <button type="button" class="linkish" title=m.clone() aria-expanded=move || open().to_string() on:click=toggle>
-                                <span class="badge warn">{code}</span>" "{move || if open() { "▾" } else { "▸" }}</button>
-                        }
-                        .into_any(),
-                    };
-                    let detail = has_detail.then(|| {
-                        view! { <Show when=open>
-                            <tr class="fp-detail"><td colspan="9">
-                                {meaning.clone().map(|m| view! {
-                                    <p class="warn-text"><strong>{format!("Exit code {code}")}</strong>": "{m}</p>
-                                })}
-                                {logs.clone().map(|z| view! {
-                                    <p class="note">"Logs of this run: "<span class="mono">{format!("Documentation\\{}", z.replace('/', "\\"))}</span>" "
-                                        <button type="button" class="btn small" on:click=open_logs>"Open the logs folder"</button></p>
-                                })}
-                                {check.clone().map(|ch| view! {
-                                    <p class=if ch.passed { "note" } else { "warn-text" }>
-                                        <strong>{ch.name.clone()}</strong>": "{ch.detail.clone()}</p>
-                                })}
-                                {shot.clone().map(screenshot_view)}
-                                {fp.clone().map(|f| footprint_detail(f, ignore_line, ignore_company, read_only))}
-                            </td></tr>
-                        </Show> }
-                    });
+                    let (code_class, meaning) = exit_meaning(&t, framework.as_deref());
                     view! {
-                        <tr>
-                            <td>{t.when}</td><td class="opt">{t.place}</td><td>{t.kind}</td><td class="opt">{t.mode}</td>
-                            <td>{code_cell}</td>
-                            <td>{t.detection}</td><td class="opt">{time}</td><td>{cell}</td><td>{check_cell}</td>
+                        <tr class:picked=picked on:click=move |_| pick_run(c, n)>
+                            // The button Tab stops on; a click anywhere on the row picks it too.
+                            <td><button type="button" class="run-pick" aria-pressed=move || picked().to_string()
+                                title="Show this run's details">{when_cell(&t.when)}</button></td>
+                            <td class="opt">{t.place}</td><td>{t.kind}</td><td class="opt">{t.mode}</td>
+                            <td><span class=code_class title=meaning>{t.exit_code}</span></td>
+                            <td>{t.detection}</td><td class="opt">{time}</td>
+                            <td>{t.footprint.as_ref().map(|f| { let (class, text) = footprint_badge(f); view! { <span class=class>{text}</span> } })}</td>
+                            <td>{t.check.as_ref().map(|ch| view! { <span class=check_badge(ch.passed) title=ch.detail.clone()>{format!("{} {}", if ch.passed { "✓" } else { "✗" }, ch.name)}</span> })}</td>
                         </tr>
-                        {detail}
                     }
                 })
                 .collect_view();
             view! {
+                <p class="hint">"Pick a run: Run details shows its exit code, logs, screenshot and what it changed."</p>
                 <div class="tablewrap runs-wrap"><table class="list runs">
                     <thead><tr><th>"When"</th><th class="opt">"Where"</th><th>"Type"</th><th class="opt">"Mode"</th><th>"Exit code"</th><th>"Detection"</th><th class="opt">"Time"</th><th>"Footprint"</th><th>"Check"</th></tr></thead>
                     <tbody>{rows}</tbody>
@@ -311,6 +188,7 @@ fn test_section() -> impl IntoView {
             if what.is_some() {
                 c.test_log.set(Vec::new());
                 c.test_error.set(None);
+                c.test_pane.set(TestPane::Log);
                 timer.start();
             }
             let name = c.package_name();
@@ -321,6 +199,9 @@ fn test_section() -> impl IntoView {
                     (Ok(_), Some(what), Some(took)) => {
                         c.test_log
                             .update(|l| l.push(format!("adtwrap: finished in {took}")));
+                        // The step is recorded as a run: show it.
+                        c.test_pick.set(None);
+                        c.test_pane.set(TestPane::Details);
                         c.log(format!("{name}: {what} finished ({took})"));
                     }
                     (Ok(_), ..) => {}
@@ -574,8 +455,10 @@ fn test_section() -> impl IntoView {
                     }}</span>
                 </div>
             </Show>
-            {log_view(c.test_log, test_line)}
-            {move || c.test_error.get().map(|e| view! { <p class="err-text gap-above">{e}</p> })}
+            {move || c.test_error.get().map(|e| view! {
+                <p class="err-text gap-above">{e}" "
+                    <button type="button" class="linkbtn" on:click=move |_| c.test_pane.set(TestPane::Log)>"See the log"</button></p>
+            })}
         </section>
         <section class="group">
             <h3>"Runs"</h3>
@@ -990,6 +873,385 @@ fn footprint_detail(
     }
 }
 
+/// "Ignore this": the line's pattern goes into the package's [test] ignore, and the
+/// recorded runs are judged again with it.
+fn ignore_line(c: Ctx, pattern: String) {
+    c.edit(|p| {
+        if !p.test.ignore.contains(&pattern) {
+            p.test.ignore.push(pattern);
+        }
+    });
+    let Some(dir) = c.project_dir() else { return };
+    spawn_local(async move {
+        c.save_now().await;
+        match api::call::<Vec<TestRun>>("rejudge_tests", json!({ "project_dir": dir })).await {
+            Ok(runs) => c.test_info.update(|i| {
+                if let Some(i) = i {
+                    i.runs = runs;
+                }
+            }),
+            Err(e) => c.say(e),
+        }
+    });
+}
+
+/// "For every package": into the company's ignore list, after asking.
+fn ignore_company(c: Ctx, pattern: String) {
+    let Some(dir) = c.project_dir() else { return };
+    let question = format!(
+        "{pattern}\n\nGoes into the company's .adtwrap\\footprint-ignore.txt: no test of any package of the company counts it any more. Meant for what Windows itself changes; for this package alone, use Ignore this. Settings › Company lists it to remove again."
+    );
+    c.confirm_final(
+        "Ignore for every package",
+        question,
+        "Ignore for every package",
+        move || ignore_for_company(c, dir.clone(), pattern.clone()),
+    );
+}
+
+fn open_logs(c: Ctx) {
+    let Some(dir) = c.project_dir() else { return };
+    spawn_local(async move {
+        if let Err(e) = api::run(
+            "open_package_folder",
+            json!({ "project_dir": dir, "folder": "test-logs" }),
+        )
+        .await
+        {
+            c.say(e);
+        }
+    });
+}
+
+/// The installer framework of the package, which explains some exit codes.
+fn framework(c: Ctx) -> Option<String> {
+    c.project.with_untracked(|p| {
+        p.as_ref()
+            .and_then(|p| p.source.as_ref())
+            .and_then(|s| s.framework.clone())
+    })
+}
+
+/// The badge class of a run's exit code, and what a code that is not success means.
+fn exit_meaning(t: &TestRun, framework: Option<&str>) -> (&'static str, Option<String>) {
+    if matches!(t.exit_code, 0 | 1641 | 3010) {
+        ("badge ok", None)
+    } else {
+        (
+            "badge warn",
+            adtwrap_types::exit_codes::explain(t.exit_code, framework),
+        )
+    }
+}
+
+fn footprint_badge(f: &Footprint) -> (&'static str, String) {
+    match f.verdict {
+        Verdict::Clean => ("badge ok", "Clean ✓".to_string()),
+        Verdict::LeftBehind => ("badge warn", format!("Left behind ✗ {}", f.total)),
+        Verdict::Changes => ("badge", format!("{} changes", f.total)),
+    }
+}
+
+/// "2026-11-27 11:03" as the date over the time, so neither is broken.
+fn when_cell(when: &str) -> impl IntoView + use<> {
+    let (day, time) = when.split_once(' ').unwrap_or((when, ""));
+    view! { <span class="nowrap">{day.to_string()}</span><br /><span class="nowrap hint">{time.to_string()}</span> }
+}
+
+fn check_badge(passed: bool) -> &'static str {
+    if passed { "badge ok" } else { "badge warn" }
+}
+
+/// Shows run `n` in the pane; when the pane is below the step (a narrow window), it is
+/// brought into view.
+fn pick_run(c: Ctx, n: usize) {
+    c.test_pick.set(Some(n));
+    c.test_pane.set(TestPane::Details);
+    request_animation_frame(|| {
+        let pane = web_sys::window()
+            .and_then(|w| w.document())
+            .and_then(|d| d.query_selector(".editor > .side").ok().flatten());
+        if let Some(pane) = pane {
+            let opts = web_sys::ScrollIntoViewOptions::new();
+            opts.set_block(web_sys::ScrollLogicalPosition::Nearest);
+            pane.scroll_into_view_with_scroll_into_view_options(&opts);
+        }
+    });
+}
+
+/// The pane beside the Test step: the run picked in the table, the run going on (its
+/// steps and log), or the live preview of the files.
+pub fn side_pane() -> impl IntoView {
+    let c = ctx();
+    let pane = c.test_pane;
+    let busy = move || {
+        c.test_running.get()
+            || c.session_busy.get()
+            || (c.building.get() && c.test_after_build.get())
+    };
+    let tab = move |which: TestPane, label: &'static str| {
+        view! {
+            <button type="button" role="tab" aria-selected=move || (pane.get() == which).to_string()
+                on:click=move |_| pane.set(which)>
+                {label}
+                {(which == TestPane::Log).then(|| view! {
+                    <span class="live-dot" hidden=move || !busy() title="Running now"></span>
+                })}
+            </button>
+        }
+    };
+    view! {
+        <aside class="side" aria-label="Test runs">
+            <header class="side-tabs" role="tablist" aria-label="Beside the Test step">
+                {tab(TestPane::Details, "Run details")}
+                {tab(TestPane::Log, "Log")}
+                {tab(TestPane::Script, "Script")}
+            </header>
+            {move || match pane.get() {
+                TestPane::Details => run_details(c).into_any(),
+                TestPane::Log => live_view(c).into_any(),
+                TestPane::Script => view! { <crate::script::ScriptPane /> }.into_any(),
+            }}
+        </aside>
+    }
+}
+
+/// Everything recorded of the run picked in the table, the newest when none is.
+fn run_details(c: Ctx) -> impl IntoView {
+    move || {
+        let list = c
+            .test_info
+            .with(|i| i.as_ref().map(|i| i.runs.clone()).unwrap_or_default());
+        if list.is_empty() {
+            return view! {
+                <div class="side-body"><p class="note">"No test runs recorded yet. Run a test: its steps and log show under Log while it runs, and each step it records shows here."</p></div>
+            }
+            .into_any();
+        }
+        let last = list.len() - 1;
+        let n = c.test_pick.get().filter(|&p| p <= last).unwrap_or(last);
+        let t = list[n].clone();
+        let (code_class, meaning) = exit_meaning(&t, framework(c).as_deref());
+        let read_only = c.read_only();
+        let time = t.seconds.map(|s| format!("{s:.0} s"));
+        let sub = [
+            Some(t.when.clone()),
+            Some(t.place.clone()),
+            Some(t.mode.clone()),
+            time,
+        ]
+        .into_iter()
+        .flatten()
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ");
+        let shown = list.len() - n;
+        let nothing_more = t.footprint.is_none()
+            && t.screenshot.is_none()
+            && t.logs.is_none()
+            && t.check.is_none()
+            && meaning.is_none();
+        view! {
+            <div class="side-body">
+                <div class="run-head">
+                    <div>
+                        <h3>{t.kind.clone()}</h3>
+                        <p class="hint">{sub}</p>
+                    </div>
+                    // The table lists the newest first: Newer is up, Older is down.
+                    <div class="run-nav">
+                        <button type="button" class="btn small" prop:disabled=n == last
+                            title="The run after this one" on:click=move |_| c.test_pick.set(Some(n + 1))>"‹ Newer"</button>
+                        <span class="hint">{format!("{shown} of {}", list.len())}</span>
+                        <button type="button" class="btn small" prop:disabled=n == 0
+                            title="The run before this one" on:click=move |_| c.test_pick.set(Some(n.saturating_sub(1)))>"Older ›"</button>
+                    </div>
+                </div>
+                <dl class="run-facts">
+                    <dt>"Exit code"</dt>
+                    <dd><span class=code_class>{t.exit_code}</span>{meaning.clone().map(|m| view! { " "<span class="warn-text">{m}</span> })}</dd>
+                    <dt>"Detection"</dt><dd>{t.detection.clone()}</dd>
+                    {t.footprint.as_ref().map(|f| { let (class, text) = footprint_badge(f); view! { <dt>"Footprint"</dt><dd><span class=class>{text}</span></dd> } })}
+                    {t.check.clone().map(|ch| view! {
+                        <dt>"Check"</dt>
+                        <dd><span class=check_badge(ch.passed)>{format!("{} {}", if ch.passed { "✓" } else { "✗" }, ch.name)}</span>
+                            <span class=if ch.passed { "note run-check" } else { "warn-text run-check" }>{ch.detail}</span></dd>
+                    })}
+                </dl>
+                {t.logs.clone().map(|z| view! {
+                    <h4>"Logs"</h4>
+                    <p class="note"><span class="mono">{format!("Documentation\\{}", z.replace('/', "\\"))}</span></p>
+                    <button type="button" class="btn small" on:click=move |_| open_logs(c)>"Open the logs folder"</button>
+                })}
+                {t.screenshot.clone().map(|s| view! { <h4>"Screenshot"</h4>{screenshot_view(s)} })}
+                {t.footprint.clone().map(|f| view! {
+                    <h4>"What it changed"</h4>
+                    {footprint_detail(f, move |p| ignore_line(c, p), move |p| ignore_company(c, p), read_only)}
+                })}
+                {nothing_more.then(|| view! { <p class="note">"Nothing more was recorded for this run."</p> })}
+            </div>
+        }
+        .into_any()
+    }
+}
+
+/// The run going on now, or the last one of this window: its steps, then its log.
+fn live_view(c: Ctx) -> impl IntoView {
+    // The build of Build and test comes first, with a log of its own.
+    let building = move || c.building.get() && c.test_after_build.get();
+    let running = move || c.test_running.get() || c.session_busy.get();
+    let status = move || {
+        if building() {
+            Some(("Building; the test follows", c.running_for(c.build_timer)))
+        } else if c.test_running.get() {
+            Some(("Testing", c.running_for(c.test_timer)))
+        } else if c.session_busy.get() {
+            Some((
+                "Working in the sandbox session",
+                c.running_for(c.session_timer),
+            ))
+        } else if c.test_log.with(|l| !l.is_empty()) {
+            Some(("The last run in this window", None))
+        } else {
+            None
+        }
+    };
+    let timeline = move || {
+        let list = c.test_log.with(|l| stages(l, running()));
+        list.into_iter()
+            .map(|st| {
+                let (mark, class) = match st.state {
+                    StageState::Done => ("✓", "done"),
+                    StageState::Running => ("●", "running"),
+                    StageState::Failed => ("✗", "failed"),
+                };
+                view! {
+                    <li class=class>
+                        <span class="stage-mark" aria-hidden="true">{mark}</span>
+                        <span class="stage-name">{st.name}</span>
+                        {(!st.notes.is_empty()).then(|| view! {
+                            <span class="stage-notes">{st.notes.into_iter().map(|(t, warn)| view! { <span class:warn=warn>{t}</span> }).collect_view()}</span>
+                        })}
+                    </li>
+                }
+            })
+            .collect_view()
+    };
+    move || {
+        match status() {
+        None => view! {
+            <div class="side-body"><p class="note">"No run yet in this window. Run a test, or a step of a sandbox session: its steps and the toolkit's log follow here as it runs."</p></div>
+        }
+        .into_any(),
+        Some((what, time)) => view! {
+            <div class="side-body live">
+                <p class="live-head"><strong>{what}</strong>{time.map(|t| view! { " "<span class="hint elapsed">{t}</span> })}</p>
+                <Show when=move || !building()>
+                    <ol class="stages" aria-label="Steps of the run">{timeline}</ol>
+                </Show>
+                {move || if building() {
+                    log_view(c.build_log, super::build::build_line).into_any()
+                } else {
+                    log_view(c.test_log, test_line).into_any()
+                }}
+                {move || c.test_error.get().map(|e| view! { <p class="err-text">{e}</p> })}
+            </div>
+        }
+        .into_any(),
+    }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum StageState {
+    Done,
+    Running,
+    Failed,
+}
+
+/// A part of a test run as its log tells it, with what the log said of it.
+#[derive(Debug, PartialEq)]
+struct Stage {
+    name: String,
+    /// Each with whether it is a warning.
+    notes: Vec<(String, bool)>,
+    state: StageState,
+}
+
+/// The step a line such as `Install (Silent) of this version in Windows Sandbox` or
+/// `Uninstall (Silent) on this machine` starts.
+fn step_of(line: &str) -> Option<String> {
+    let (kind, rest) = line.split_once(" (")?;
+    let (_mode, place) = rest.split_once(") ")?;
+    if kind.is_empty() || kind.contains(' ') {
+        return None;
+    }
+    match place {
+        "of this version in Windows Sandbox" | "on this machine" => Some(kind.to_string()),
+        "of the earlier version in Windows Sandbox" => Some(format!("{kind} the earlier version")),
+        _ => None,
+    }
+}
+
+/// The parts of a run from its log: adtwrap's own lines start them and say how they went.
+/// The last part of a run going on is the one running.
+fn stages(lines: &[String], running: bool) -> Vec<Stage> {
+    let mut out: Vec<Stage> = Vec::new();
+    let begin = |out: &mut Vec<Stage>, name: String| {
+        out.push(Stage {
+            name,
+            notes: Vec::new(),
+            state: StageState::Done,
+        });
+    };
+    let note = |out: &mut Vec<Stage>, text: String, warn: bool| {
+        if let Some(s) = out.last_mut() {
+            s.notes.push((text, warn));
+        }
+    };
+    for line in lines {
+        let Some(l) = line.strip_prefix("adtwrap: ") else {
+            continue;
+        };
+        if l.starts_with("starting Windows Sandbox") {
+            begin(&mut out, "Start Windows Sandbox".into());
+        } else if l == "installing the prerequisites before the first step" {
+            begin(&mut out, "Install the prerequisites".into());
+        } else if l == "recording the machine before the first step" {
+            begin(&mut out, "Record the machine".into());
+        } else if let Some(step) = step_of(l) {
+            begin(&mut out, step);
+        } else if let Some(program) = l
+            .strip_prefix("starting ")
+            .and_then(|r| r.strip_suffix(" on the sandbox desktop"))
+        {
+            begin(&mut out, format!("Start {program}"));
+        } else if let Some(rest) = l.strip_prefix("exit code ") {
+            let code = rest.split([' ', ';']).next().unwrap_or_default();
+            let ok = matches!(code, "0" | "1641" | "3010");
+            note(&mut out, format!("exit code {rest}"), !ok);
+        } else if let Some(d) = l.strip_prefix("detection says ") {
+            note(&mut out, format!("detection: {d}"), false);
+        } else if let Some((n, _)) = l.split_once(" change(s) from ")
+            && n.chars().all(|ch| ch.is_ascii_digit())
+        {
+            note(&mut out, format!("{n} change(s)"), false);
+        } else if l.starts_with("failed") || l.starts_with("stopped after") {
+            note(&mut out, l.to_string(), true);
+            if let Some(s) = out.last_mut() {
+                s.state = StageState::Failed;
+            }
+        }
+    }
+    if running
+        && let Some(s) = out.last_mut()
+        && s.state == StageState::Done
+    {
+        s.state = StageState::Running;
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1116,5 +1378,75 @@ mod tests {
             summary(&runs),
             "Test run finished with problems: 1 step(s) failed"
         );
+    }
+
+    fn log(lines: &[&str]) -> Vec<String> {
+        lines.iter().map(|l| l.to_string()).collect()
+    }
+
+    #[test]
+    fn the_log_gives_the_steps_of_a_run() {
+        let l = log(&[
+            "adtwrap: starting Windows Sandbox",
+            "adtwrap: recording the machine before the first step",
+            "adtwrap: Install (Silent) of this version in Windows Sandbox",
+            "[toolkit] Installation started",
+            "adtwrap: exit code 0 after 12.5 s",
+            "adtwrap: detection says installed",
+            "adtwrap: 14 change(s) from start to s1",
+            "adtwrap: Uninstall (Silent) of this version in Windows Sandbox",
+            "adtwrap: exit code 1603 after 3 s",
+        ]);
+        let s = stages(&l, true);
+        let names: Vec<_> = s.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "Start Windows Sandbox",
+                "Record the machine",
+                "Install",
+                "Uninstall"
+            ]
+        );
+        assert_eq!(s[2].state, StageState::Done);
+        assert_eq!(
+            s[2].notes,
+            [
+                ("exit code 0 after 12.5 s".to_string(), false),
+                ("detection: installed".to_string(), false),
+                ("14 change(s)".to_string(), false)
+            ]
+        );
+        assert_eq!(s[3].state, StageState::Running);
+        assert!(s[3].notes[0].1, "1603 is a warning");
+        // Once the run is over, the last step is done.
+        assert_eq!(stages(&l, false)[3].state, StageState::Done);
+    }
+
+    #[test]
+    fn a_failure_marks_the_step_it_happened_in() {
+        let l = log(&[
+            "adtwrap: Install (Silent) on this machine",
+            "adtwrap: stopped after 30 minutes: it was still running, waiting for something (an open app, a dialog)",
+            "adtwrap: failed: the step did not end",
+        ]);
+        let s = stages(&l, false);
+        assert_eq!(s.len(), 1);
+        assert_eq!(s[0].state, StageState::Failed);
+        assert_eq!(s[0].notes.len(), 2);
+    }
+
+    #[test]
+    fn steps_of_the_earlier_version_and_the_app_are_named() {
+        assert_eq!(
+            step_of("Install (Silent) of the earlier version in Windows Sandbox").as_deref(),
+            Some("Install the earlier version")
+        );
+        assert_eq!(step_of("Smart App Control turned off in the sandbox"), None);
+        let s = stages(
+            &log(&["adtwrap: starting notepad++.exe on the sandbox desktop"]),
+            false,
+        );
+        assert_eq!(s[0].name, "Start notepad++.exe");
     }
 }

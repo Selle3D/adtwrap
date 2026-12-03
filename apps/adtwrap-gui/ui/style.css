@@ -366,7 +366,8 @@ table.list td { padding: 6px 8px; border-bottom: 1px solid var(--line); vertical
 
 @media (max-width: 1100px) {
   .editor { grid-template-columns: 180px minmax(0, 1fr); }
-  .script { grid-column: 2; max-height: 50vh; }
+  .editor > .script { grid-column: 2; max-height: 50vh; }
+  .editor > .side { grid-column: 2; height: 70vh; border-left: 0; border-top: 1px solid var(--line); }
   .main { overflow-y: auto; } .editor { height: auto; }
   /* The steps stay in reach while the panel and the script below it scroll. */
   .rail { grid-row: span 2; position: sticky; top: 0; align-self: start; height: calc(100vh - 92px); }
@@ -374,7 +375,7 @@ table.list td { padding: 6px 8px; border-bottom: 1px solid var(--line); vertical
 @media (max-width: 720px) {
   .editor, .start, .split { grid-template-columns: minmax(0, 1fr); }
   .rail { flex-direction: row; overflow-x: auto; border-right: 0; border-bottom: 1px solid var(--line); grid-row: auto; position: static; height: auto; }
-  .script { grid-column: 1 / -1; }
+  .editor > .script, .editor > .side { grid-column: 1 / -1; }
   .rail h4 { display: none; }
   .step { grid-template-columns: auto auto; white-space: nowrap; }
   .step .dot { display: none; }
@@ -396,12 +397,57 @@ tr.fp-detail > td { background: var(--surface-2); }
 .fp-lines .hint { grid-column: 3; }
 .fp-actions { grid-column: 3; display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; }
 /* The check column wraps its badges rather than push the table past the panel. */
-table.runs .badge { white-space: normal; }
+table.runs .badge { white-space: normal; border-radius: 8px; }
 /* Beside the live preview the panel is narrow: Where, Mode and Time give way so the
    footprint and check columns, and the buttons under a run, stay in sight. */
 .runs-wrap { container-type: inline-size; }
 @container (max-width: 640px) { table.runs .opt { display: none; } }
-table.runs .fp-detail .mono { overflow-wrap: anywhere; }
+/* A run is picked by a click anywhere on its row; the pane beside shows it. */
+table.runs tbody tr { cursor: pointer; }
+table.runs tbody tr:hover td { background: var(--surface-2); }
+table.runs tr.picked td { background: var(--accent-soft); }
+table.runs tr.picked td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
+.nowrap { white-space: nowrap; }
+.run-pick { border: 0; background: none; padding: 0; font: inherit; color: var(--fg); text-align: left; cursor: pointer; }
+table.runs tr.picked .run-pick { color: var(--accent); font-weight: 600; }
+
+/* The pane beside the Test step: tabs over the run details, the log or the preview. */
+.side { display: grid; grid-template-rows: auto minmax(0, 1fr); min-width: 0; min-height: 0; background: var(--bg); border-left: 1px solid var(--line); }
+.side-tabs { display: flex; gap: 2px; padding: 6px 12px 0; border-bottom: 1px solid var(--line); background: var(--surface); }
+.side-tabs button { display: inline-flex; align-items: center; gap: 6px; border: 0; border-bottom: 2px solid transparent; background: none; padding: 6px 10px 7px; font: 500 13px var(--font-ui); color: var(--muted); cursor: pointer; }
+.side-tabs button:hover { color: var(--fg); }
+.side-tabs button[aria-selected="true"] { color: var(--fg); border-bottom-color: var(--accent); }
+.side-tabs button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.live-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); animation: live-pulse 1.4s ease-in-out infinite; }
+@keyframes live-pulse { 50% { opacity: .3; } }
+@media (prefers-reduced-motion: reduce) { .live-dot { animation: none; } }
+.side > .script { min-height: 0; }
+.side-body { overflow: auto; min-height: 0; padding: 16px 18px 28px; }
+.side-body h4 { margin: 18px 0 6px; font-size: 11.5px; font-weight: 600; text-transform: uppercase; letter-spacing: .06em; color: var(--faint); }
+.side-body .mono { overflow-wrap: anywhere; }
+/* The pane scrolls as a whole; the list in it does not scroll again. */
+.side-body .fp-lines { max-height: none; }
+.run-head { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: flex-start; justify-content: space-between; margin-bottom: 12px; }
+.run-head h3 { margin: 0 0 2px; font-size: 17px; }
+.run-head .hint { margin: 0; }
+.run-nav { display: flex; gap: 6px; align-items: center; }
+.run-facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 8px 16px; margin: 0; padding: 12px 14px; font-size: 13px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); }
+.run-facts dt { color: var(--muted); }
+.run-facts dd { margin: 0; overflow-wrap: anywhere; }
+.run-facts .run-check { display: block; margin-top: 4px; }
+/* The run going on: its steps over its log, the log taking the room left. */
+.side-body.live { display: flex; flex-direction: column; gap: 12px; overflow: hidden; }
+.live-head { margin: 0; flex: none; }
+.stages { list-style: none; margin: 0; padding: 10px 12px; display: grid; gap: 6px; flex: none; max-height: 40%; overflow: auto; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); }
+.stages li { display: grid; grid-template-columns: 16px minmax(0, 1fr); gap: 0 8px; font-size: 13px; }
+.stage-mark { text-align: center; font-weight: 700; }
+.stages .done .stage-mark { color: var(--ok); }
+.stages .running .stage-mark { color: var(--accent); animation: live-pulse 1.4s ease-in-out infinite; }
+.stages .running .stage-name { font-weight: 600; }
+.stages .failed .stage-mark, .stages .failed .stage-name { color: var(--danger); }
+.stage-notes { grid-column: 2; display: flex; flex-wrap: wrap; gap: 2px 12px; font-size: 12px; color: var(--muted); }
+.stage-notes .warn { color: var(--warn); font-weight: 600; }
+.side-body.live .log { flex: 1 1 auto; min-height: 140px; max-height: none; margin: 0; }
 .fp-sign { width: 12px; font-weight: 700; color: var(--muted); }
 .checks { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 4px 16px; }
 figure.shot { margin: 6px 0 10px; }

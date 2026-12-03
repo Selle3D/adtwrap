@@ -281,6 +281,17 @@ pub enum Save {
     Failed(String),
 }
 
+/// What the pane beside the Test step shows.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TestPane {
+    /// The run picked in the Runs table: its logs, screenshot and footprint.
+    Details,
+    /// The run going on now (or the last one of this window): its steps and the log.
+    Log,
+    /// The live preview of the files, as on the other steps.
+    Script,
+}
+
 /// The choices of the Test step. They live in Ctx, so leaving the step does not reset them,
 /// and the title bar's Build and test runs with them.
 #[derive(Clone, Copy)]
@@ -441,6 +452,10 @@ pub struct Ctx {
     pub test_info: RwSignal<Option<TestInfo>>,
     pub session: RwSignal<Option<SessionInfo>>,
     pub session_busy: RwSignal<bool>,
+    /// The pane beside the Test step, and the run it shows (an index into the recorded
+    /// runs; none is the newest).
+    pub test_pane: RwSignal<TestPane>,
+    pub test_pick: RwSignal<Option<usize>>,
     pub test_choices: TestChoices,
     /// The project as it was built last in this session; the rail compares it with the
     /// project to say whether the build is up to date.
@@ -569,6 +584,8 @@ impl Ctx {
             test_info: RwSignal::new(None),
             session: RwSignal::new(None),
             session_busy: RwSignal::new(false),
+            test_pane: RwSignal::new(TestPane::Details),
+            test_pick: RwSignal::new(None),
             test_choices: TestChoices::new(TestSettings::default()),
             built: RwSignal::new(None),
             target: RwSignal::new(None),
@@ -1799,6 +1816,8 @@ impl Ctx {
                     self.build_note.set(String::new());
                     self.test_error.set(None);
                     self.test_log.set(Vec::new());
+                    self.test_pick.set(None);
+                    self.test_pane.set(TestPane::Details);
                     self.publish_result.set(None);
                     self.publish_log.set(Vec::new());
                     self.built.set(None);
@@ -2063,6 +2082,7 @@ impl Ctx {
             return;
         }
         self.step.set(Step::Test);
+        self.test_pane.set(TestPane::Log);
         let dir = self.project_dir();
         self.test_after_build.set(true);
         spawn_local(async move {
@@ -2218,6 +2238,8 @@ impl Ctx {
         self.test_timer.start();
         self.test_log.set(Vec::new());
         self.test_error.set(None);
+        // The pane beside the Test step follows the run.
+        self.test_pane.set(TestPane::Log);
         spawn_local(async move {
             let r = api::call::<Vec<TestRun>>(
                 "run_test",
@@ -2241,6 +2263,11 @@ impl Ctx {
                     }
                     l.push(format!("adtwrap: finished in {took}"));
                 });
+                // A recorded run is shown; a failure stays with the log that says why.
+                if r.is_ok() {
+                    self.test_pick.set(None);
+                    self.test_pane.set(TestPane::Details);
+                }
                 self.test_error.set(r.err());
             }
             self.load_tests();

@@ -7,7 +7,7 @@ use crate::api;
 use crate::dto::LockLost;
 use crate::menu::ContextMenu;
 use crate::modals::Modals;
-use crate::script::ScriptPane;
+use crate::script::SidePane;
 use crate::settings::SettingsView;
 use crate::start::StartView;
 use crate::state::{Ctx, Modal, Save, Step, View, ctx};
@@ -428,7 +428,7 @@ fn EditorView() -> impl IntoView {
                     }))}
                     <StepPanel />
                 </div>
-                <ScriptPane />
+                <SidePane />
             </div>
         </Show>
     }
