@@ -91,6 +91,9 @@ All notable changes to adtwrap are listed here. The format follows
 - A Windows Sandbox session kept the detection script of its first build after a new build
   was put into it.
 - Validation took an Intune app id without braces for a wrong one.
+- A detection script run in 32-bit PowerShell (Intune's "Run script as 32-bit process") read
+  the 32-bit registry and Program Files and missed a 64-bit install; it now runs itself again
+  in 64-bit PowerShell.
 
 ## [0.5.0] - 2026-11-17
 
