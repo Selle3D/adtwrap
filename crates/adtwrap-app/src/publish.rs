@@ -339,12 +339,6 @@ fn site_query_with(
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
-/// The application folders under Software Library › Applications of the company's site,
-/// as `A\B` paths sorted by name, read as the user adtwrap runs as.
-pub fn sccm_folders(company: &Company) -> Result<Vec<String>> {
-    sccm_folders_of(company, FolderKind::Applications)
-}
-
 /// What a console folder holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -1092,10 +1086,12 @@ mod tests {
     fn folders_need_a_site_and_a_plain_site_code() {
         let dir = tempfile::tempdir().unwrap();
         let mut c = Company::init("C", dir.path()).unwrap();
-        assert!(sccm_folders(&c).is_err());
+        assert!(sccm_folders_of(&c, FolderKind::Applications).is_err());
         c.config.sccm.site_server = Some("cm01".into());
         c.config.sccm.site_code = Some("C';x".into());
-        let e = sccm_folders(&c).unwrap_err().to_string();
+        let e = sccm_folders_of(&c, FolderKind::Applications)
+            .unwrap_err()
+            .to_string();
         assert!(e.contains("three letters or digits"), "{e}");
     }
 

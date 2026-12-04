@@ -179,32 +179,6 @@ impl Editor {
         Ok(())
     }
 
-    /// Moves entry `from` of `[[array]]` to position `to`, in the file too: the entries
-    /// take the places the list had, in their new order, with their sub-tables and comments.
-    pub fn reorder(&mut self, array: &str, from: usize, to: usize) -> Result<()> {
-        let aot = self.array_mut(array, false)?;
-        if from >= aot.len() || to >= aot.len() {
-            return Err(Error::Edit {
-                path: PathBuf::new(),
-                message: format!("{array} has {} entries", aot.len()),
-            });
-        }
-        let mut tables: Vec<Table> = aot.iter().cloned().collect();
-        let mut slots: Vec<isize> = tables.iter().flat_map(positions).collect();
-        slots.sort_unstable();
-        let t = tables.remove(from);
-        tables.insert(to, t);
-        let mut slots = slots.into_iter();
-        for t in &mut tables {
-            let mut own = positions(t);
-            own.sort_unstable();
-            let map: Vec<(isize, isize)> = own.into_iter().zip(slots.by_ref()).collect();
-            renumber(t, &map);
-        }
-        *aot = tables.into_iter().collect();
-        Ok(())
-    }
-
     fn array_mut(&mut self, array: &str, create: bool) -> Result<&mut ArrayOfTables> {
         if create && !self.doc.contains_key(array) {
             self.doc
@@ -304,22 +278,6 @@ fn shift(table: &mut Table, from: isize) {
         match item {
             Item::Table(t) => one(t),
             Item::ArrayOfTables(a) => a.iter_mut().for_each(one),
-            _ => {}
-        }
-    }
-}
-
-/// Gives the table headers of `table` and below it the positions `map` has for them.
-fn renumber(table: &mut Table, map: &[(isize, isize)]) {
-    if let Some(p) = table.position()
-        && let Some((_, new)) = map.iter().find(|(old, _)| *old == p)
-    {
-        table.set_position(Some(*new));
-    }
-    for (_, item) in table.iter_mut() {
-        match item {
-            Item::Table(t) => renumber(t, map),
-            Item::ArrayOfTables(a) => a.iter_mut().for_each(|t| renumber(t, map)),
             _ => {}
         }
     }
@@ -520,12 +478,6 @@ FilePath = "7z.msi"
         assert!(text.find("[app]").unwrap() < first, "{text}");
         assert!(text[first..].contains("Licence"), "{text}");
 
-        e.reorder("install", 1, 0).unwrap();
-        assert_eq!(
-            e.finish().unwrap().1.install[0].description.as_deref(),
-            Some("Licence")
-        );
-
         e.remove("install", 0).unwrap();
         e.remove("install", 0).unwrap();
         let (text, p) = e.finish().unwrap();
@@ -610,29 +562,6 @@ show_welcome = true
         );
         assert_eq!(p.install[1].command.as_deref(), Some("M"));
         assert!(e.insert("install", 9, &Action::default()).is_err());
-    }
-
-    #[test]
-    fn reorder_moves_the_entry_in_the_file() {
-        let mut e = Editor::from_str(Path::new("adtwrap.toml"), LISTS).unwrap();
-        e.reorder("install", 0, 1).unwrap();
-        let (text, p) = e.finish().unwrap();
-        order(
-            &text,
-            &[
-                "[app]",
-                "# Second.",
-                "command = \"B\"",
-                "Y = ",
-                "# First.",
-                "command = \"A\"",
-                "X = ",
-                "[[uninstall]]",
-            ],
-        );
-        assert_eq!(p.install[0].command.as_deref(), Some("B"));
-        assert_eq!(p.install[0].params["Y"].as_str(), Some("2"));
-        assert_eq!(p.install[1].params["X"].as_str(), Some("1"));
     }
 
     #[test]

@@ -126,12 +126,6 @@ fn split_args(args: &str) -> Vec<String> {
     out
 }
 
-impl Framework {
-    pub fn is_msi(&self) -> bool {
-        self.id == "msi"
-    }
-}
-
 pub static WINDOWS_INSTALLER: Framework = Framework {
     id: "msi",
     name: "Windows Installer",

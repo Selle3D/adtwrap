@@ -93,10 +93,6 @@ pub struct Toolkit {
 }
 
 impl Toolkit {
-    pub fn script_template(&self) -> PathBuf {
-        self.dir.join("Invoke-AppDeployToolkit.ps1")
-    }
-
     /// The bytes of the toolkit file `rel` (relative to `dir`), read once and checked
     /// against [`Toolkit::files`]: a file not listed there, or that reads differently now,
     /// is refused. Use these bytes, never the file read again: the cache may be shared, and
@@ -1003,7 +999,7 @@ mod tests {
         };
         let t = acquire(cache.path()).unwrap();
         assert_eq!(t.source, "local module");
-        assert!(t.script_template().is_file());
+        assert!(t.dir.join("Invoke-AppDeployToolkit.ps1").is_file());
         assert!(
             t.signer
                 .as_deref()

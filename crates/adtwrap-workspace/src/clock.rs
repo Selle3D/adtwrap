@@ -4,7 +4,7 @@
 //! Windows says what the local time is (`SystemTimeToTzSpecificLocalTime`, daylight saving
 //! included); the calendar arithmetic is done here. Elsewhere it is UTC.
 
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// A moment on the local clock, to the second, with its offset from UTC.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -149,11 +149,6 @@ pub fn date_of(t: SystemTime) -> String {
     LocalTime::at(t).date()
 }
 
-/// Kept for callers that think in durations since 1970.
-pub fn at_epoch(secs: u64) -> LocalTime {
-    LocalTime::at(UNIX_EPOCH + Duration::from_secs(secs))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -204,6 +199,6 @@ mod tests {
             - i64::from(now.offset_minutes) * 60;
         assert_eq!(back, now.epoch);
         assert!(now.offset_minutes.abs() <= 14 * 60);
-        assert_eq!(at_epoch(0).epoch, 0);
+        assert_eq!(LocalTime::at(UNIX_EPOCH).epoch, 0);
     }
 }

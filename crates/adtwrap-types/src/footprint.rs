@@ -37,17 +37,6 @@ pub enum Category {
 }
 
 impl Category {
-    pub const ALL: [Self; 8] = [
-        Self::UninstallEntries,
-        Self::Shortcuts,
-        Self::Files,
-        Self::Registry,
-        Self::Services,
-        Self::Tasks,
-        Self::Firewall,
-        Self::Environment,
-    ];
-
     pub fn label(self) -> &'static str {
         match self {
             Self::UninstallEntries => "Uninstall entries",

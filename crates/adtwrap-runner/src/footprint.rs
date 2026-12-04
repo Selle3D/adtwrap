@@ -177,10 +177,6 @@ impl Ignore {
         self.patterns.push((kind, pattern.to_ascii_lowercase()));
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.patterns.is_empty()
-    }
-
     pub fn matches(&self, entry: &Entry) -> bool {
         let item = entry.item.to_ascii_lowercase();
         self.patterns.iter().any(|(kind, p)| {

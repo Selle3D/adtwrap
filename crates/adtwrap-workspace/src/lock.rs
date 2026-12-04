@@ -163,18 +163,11 @@ pub fn take_over(project_dir: &Path, me: &LockInfo) -> Result<()> {
     write_open(&mut f, me).map_err(io(&p))
 }
 
-/// Checks that `me` still holds the lock: nobody took it over and it was not removed.
-/// Fails with [`Error::LockLost`] otherwise, or with [`Error::Io`] when the share cannot
-/// be reached.
-pub fn verify(project_dir: &Path, me: &LockInfo) -> Result<LockInfo> {
-    match read_checked(project_dir)? {
-        Some(held) if held.is(me) => Ok(held),
-        held => Err(Error::LockLost(held.map(Box::new))),
-    }
-}
-
-/// [`verify`], then moves the stale check on to `me.since_epoch`, so a package that
-/// stays open is never taken for abandoned. `since` keeps the time it was opened.
+/// Checks that `me` still holds the lock (nobody took it over and it was not removed),
+/// then moves the stale check on to `me.since_epoch`, so a package that stays open is
+/// never taken for abandoned. `since` keeps the time it was opened. Fails with
+/// [`Error::LockLost`] when the lock is no longer `me`'s, or with [`Error::Io`] when the
+/// share cannot be reached.
 pub fn refresh(project_dir: &Path, me: &LockInfo) -> Result<()> {
     let p = path(project_dir);
     let mut f = match open_exclusive(&p, false) {
@@ -388,13 +381,12 @@ mod tests {
         let a = who("A. Selle", "PKG-01", 1000);
         let b = who("J. Berg", "PKG-02", 2000);
         acquire(dir.path(), &a).unwrap();
-        verify(dir.path(), &a).unwrap();
+        refresh(dir.path(), &a).unwrap();
         take_over(dir.path(), &b).unwrap();
-        match verify(dir.path(), &a) {
+        match refresh(dir.path(), &a) {
             Err(Error::LockLost(Some(by))) => assert_eq!(by.user, "J. Berg"),
             other => panic!("{other:?}"),
         }
-        assert!(matches!(refresh(dir.path(), &a), Err(Error::LockLost(_))));
         assert_eq!(
             read(dir.path()).unwrap(),
             b,
@@ -413,11 +405,11 @@ mod tests {
         acquire(dir.path(), &first).unwrap();
         acquire(dir.path(), &second).unwrap();
         assert!(matches!(
-            verify(dir.path(), &first),
+            refresh(dir.path(), &first),
             Err(Error::LockLost(Some(_)))
         ));
         release(dir.path(), &first);
-        verify(dir.path(), &second).unwrap();
+        refresh(dir.path(), &second).unwrap();
     }
 
     #[test]
@@ -444,7 +436,7 @@ mod tests {
         let old = read(dir.path()).unwrap();
         assert_eq!(old.token, "");
         assert!(!old.is(&old));
-        assert!(verify(dir.path(), &who("A. Selle", "PKG-01", 0)).is_err());
+        assert!(refresh(dir.path(), &who("A. Selle", "PKG-01", 0)).is_err());
     }
 
     #[test]

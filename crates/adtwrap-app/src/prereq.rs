@@ -224,12 +224,6 @@ fn proposed(info: &InstallerInfo) -> Prerequisite {
     p
 }
 
-/// What [`add_prerequisite`] would add for `installer`, without changing anything.
-pub fn propose(installer: &Path) -> Result<Prerequisite> {
-    let info = adtwrap_inspect::inspect(installer)?;
-    Ok(known(&info).unwrap_or_else(|| proposed(&info)))
-}
-
 /// Copies `installer` into `Files\Prereqs` and adds it to the package as a prerequisite,
 /// filled in from what adtwrap knows of it, optionally for one variant. Returns what it
 /// did and what is left to the packager.

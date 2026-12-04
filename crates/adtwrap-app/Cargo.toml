@@ -31,10 +31,5 @@ sha2.workspace = true
 [target.'cfg(windows)'.dependencies]
 windows.workspace = true
 
-[dev-dependencies]
-tempfile.workspace = true
-adtwrap-psadt.workspace = true
-zip.workspace = true
-
 [lints]
 workspace = true

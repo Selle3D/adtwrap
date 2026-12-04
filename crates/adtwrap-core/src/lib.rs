@@ -5,7 +5,6 @@
 
 use std::path::{Path, PathBuf};
 
-pub use adtwrap_types as types;
 use adtwrap_types::{PROJECT_FILE, Project};
 
 pub mod edit;
@@ -127,12 +126,6 @@ impl ProjectDir {
         let path = self.file();
         let text = to_toml(&self.project);
         write_atomic(&path, text.as_bytes()).map_err(|source| Error::Write { path, source })
-    }
-
-    /// Re-reads the project file after an in-place edit.
-    pub fn reload(&mut self) -> Result<()> {
-        *self = Self::open(&self.root)?;
-        Ok(())
     }
 
     /// File names in `Files` and `SupportFiles`, for completion and validation.

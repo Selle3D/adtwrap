@@ -79,11 +79,6 @@ pub struct Converted {
     pub per_user: Vec<PerUserValue>,
 }
 
-/// The PowerShell for a `.reg` file's contents, HKCU applied to every user.
-pub fn to_powershell(text: &str) -> Result<String, RegError> {
-    convert(text, UserKeys::AllUsers).map(|c| c.script)
-}
-
 pub fn convert(text: &str, user_keys: UserKeys) -> Result<Converted, RegError> {
     let ops = parse(text)?;
     let (user, machine): (Vec<&Op>, Vec<&Op>) = ops.iter().partition(|op| is_user(key_of(op)));
@@ -465,7 +460,7 @@ mod tests {
 
     #[test]
     fn converts_a_regedit_export() {
-        let ps = to_powershell(SAMPLE).unwrap();
+        let ps = convert(SAMPLE, UserKeys::AllUsers).unwrap().script;
         let lines: Vec<&str> = ps.lines().collect();
         assert_eq!(
             lines[0],
@@ -527,10 +522,12 @@ mod tests {
 
     #[test]
     fn default_values_are_named_default() {
-        let ps = to_powershell(
+        let ps = convert(
             "Windows Registry Editor Version 5.00\n\n[HKEY_LOCAL_MACHINE\\SOFTWARE\\Contoso]\n@=-\n",
+            UserKeys::AllUsers,
         )
-        .unwrap();
+        .unwrap()
+        .script;
         assert_eq!(
             ps.trim_end(),
             r"Remove-ADTRegistryKey -LiteralPath 'HKLM\SOFTWARE\Contoso' -Name '(Default)'"
@@ -548,7 +545,11 @@ mod tests {
 
     #[test]
     fn errors_name_the_line() {
-        let e = to_powershell("Windows Registry Editor Version 5.00\n\n\"x\"=\"y\"\n").unwrap_err();
+        let e = convert(
+            "Windows Registry Editor Version 5.00\n\n\"x\"=\"y\"\n",
+            UserKeys::AllUsers,
+        )
+        .unwrap_err();
         assert_eq!(e.line, 3);
     }
 
@@ -559,7 +560,7 @@ mod tests {
         }
         let dir = tempfile::tempdir().unwrap();
         let f = dir.path().join("reg.ps1");
-        std::fs::write(&f, to_powershell(SAMPLE).unwrap()).unwrap();
+        std::fs::write(&f, convert(SAMPLE, UserKeys::AllUsers).unwrap().script).unwrap();
         let check = format!(
             "$e=$null; [void][System.Management.Automation.Language.Parser]::ParseFile('{}', [ref]$null, [ref]$e); $e.Count",
             f.display()

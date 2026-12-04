@@ -16,7 +16,7 @@ pub mod script;
 pub mod snippets;
 pub mod tagged;
 
-pub use script::{FieldSpan, Script, ScriptOptions, Span};
+pub use script::{FieldSpan, Script, ScriptOptions};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

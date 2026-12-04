@@ -43,12 +43,10 @@ mod sign;
 mod suggest;
 
 mod transform;
-pub use framework::{
-    FRAMEWORKS, Framework, FrameworkOption, by_name as framework_by_name, with_option,
-};
+pub use framework::{Framework, FrameworkOption, by_name as framework_by_name, with_option};
 pub use icon::from_ico as ico_to_png;
-pub use suggest::{Proposal, Provenance, suggest};
-pub use transform::{TransformInfo, read_transform};
+pub use suggest::{Provenance, suggest};
+pub use transform::read_transform;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

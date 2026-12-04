@@ -32,15 +32,15 @@ pub use adtwrap_runner::Step;
 pub use build::{BuildOptions, BuildReport, UNSIGNED_SCCM_DETECTION, build, built_text};
 pub use env::Env;
 pub use new::{NewPackage, NewRequest, import_installer, import_variant, new_package, new_version};
-pub use project::{Preview, PreviewFile, preview, save_project, save_project_since};
+pub use project::{Preview, preview, save_project, save_project_since};
 pub use session::{
     SessionOptions, SessionStatus, SessionStep, session_connect, session_end, session_start,
     session_status, session_step, session_update_package, stop_sandboxes,
 };
 pub use test::{
     Check, FOOTPRINT_IGNORE, Place, TestOptions, apply_test_findings, built_versions,
-    company_ignore, footprint_ignore, footprint_of_file, footprint_summary, ignore_for_company,
-    rejudge_tests, set_company_ignore, test, test_runs,
+    company_ignore, footprint_ignore, footprint_of_file, ignore_for_company, rejudge_tests,
+    set_company_ignore, test, test_runs,
 };
 
 #[derive(Debug, thiserror::Error)]

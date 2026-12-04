@@ -149,12 +149,9 @@
   // it stands is told to the window as an `adt-lsp-status` event: `starting`, `ready` or
   // `unavailable` with the reason.
   const lsp = { ready: null, ok: false, next: 1, pending: new Map(), listening: false, hover: false, opened: new Set() };
-  const status = { state: 'idle', reason: '' };
 
   function setStatus(state, reason) {
-    status.state = state;
-    status.reason = reason || '';
-    window.dispatchEvent(new CustomEvent('adt-lsp-status', { detail: { state, reason: status.reason } }));
+    window.dispatchEvent(new CustomEvent('adt-lsp-status', { detail: { state, reason: reason || '' } }));
   }
 
   function lspSend(msg) {
@@ -328,8 +325,6 @@
     setFiles(list) { files = Array.from(list || []); },
     // The window's theme was applied: the editors take its colours.
     setTheme() { refreshTheme(); },
-    // How PSES stands now, for a window that starts listening late.
-    lspStatus() { return { ...status }; },
     async create(el, value, readOnly, onChange) {
       const monaco = await load();
       defineTheme(monaco);

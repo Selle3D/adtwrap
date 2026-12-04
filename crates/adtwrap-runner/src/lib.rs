@@ -374,11 +374,6 @@ pub fn sandbox_exe() -> Option<PathBuf> {
     p.is_file().then_some(p)
 }
 
-/// Whether a Windows Sandbox is running; Windows allows only one.
-pub fn sandbox_running() -> bool {
-    !running_sandboxes().is_empty()
-}
-
 /// What is running: the ids `wsb list` reports (a sandbox it started has no window
 /// process), and `window` for a sandbox window it may not list.
 fn running_sandboxes() -> Vec<String> {

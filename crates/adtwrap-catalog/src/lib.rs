@@ -10,7 +10,7 @@ use adtwrap_types::{Action, Catalog, CommandInfo, Diagnostic, ParamInfo, ParamVa
 mod complete;
 pub mod extensions;
 
-pub use complete::{Completion, CompletionKind, complete};
+pub use complete::{Completion, complete};
 
 /// The newest catalog shipped with this build.
 pub const LATEST: &str = "4.1.8";

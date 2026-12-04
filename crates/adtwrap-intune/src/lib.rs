@@ -68,10 +68,6 @@ pub const TOOL_VERSION: &str = "1.8.6.0";
 /// What was written.
 #[derive(Debug, Clone)]
 pub struct Package {
-    pub path: PathBuf,
-    pub setup_file: String,
-    /// Size of the zipped source before encryption.
-    pub unencrypted_size: u64,
     pub size: u64,
 }
 
@@ -129,9 +125,6 @@ pub fn pack(source: &Path, setup_file: &str, out: &Path) -> Result<Package> {
     z.write_all(xml.as_bytes()).map_err(io(out))?;
     z.finish()?;
     Ok(Package {
-        path: out.into(),
-        setup_file: setup_file.into(),
-        unencrypted_size: inner.len() as u64,
         size: std::fs::metadata(out).map_err(io(out))?.len(),
     })
 }
@@ -466,7 +459,10 @@ mod tests {
             .unwrap()
             .decrypt_padded_vec::<Pkcs7>(&content[48..])
             .unwrap();
-        assert_eq!(plain.len() as u64, p.unencrypted_size);
+        assert_eq!(
+            plain.len() as u64,
+            read_metadata(&out).unwrap().unencrypted_size
+        );
         assert_eq!(field("FileDigest"), Sha256::digest(&plain).to_vec());
         let mut inner = zip::ZipArchive::new(Cursor::new(plain)).unwrap();
         let mut msi = Vec::new();
@@ -486,10 +482,9 @@ mod tests {
         std::fs::write(src.join("Invoke-AppDeployToolkit.exe"), b"MZ launcher").unwrap();
         std::fs::write(src.join("big.bin"), vec![3u8; 300_000]).unwrap();
         let out = tmp.path().join("App.intunewin");
-        let p = pack(&src, "Invoke-AppDeployToolkit.exe", &out).unwrap();
+        pack(&src, "Invoke-AppDeployToolkit.exe", &out).unwrap();
         let m = read_metadata(&out).unwrap();
         assert_eq!(m.setup_file, "Invoke-AppDeployToolkit.exe");
-        assert_eq!(m.unencrypted_size, p.unencrypted_size);
         let (size, mut r) = open_content(&out).unwrap();
         assert_eq!(size, m.encrypted_size);
         let mut content = Vec::new();
