@@ -385,8 +385,9 @@ pub fn publish(
         _ => Supersedence::Update,
     };
     progress(Progress::Step("Signing in to Intune".into()));
-    let token = token()?;
-    let g = Graph::new(&System, token, cancel);
+    let first = token()?;
+    let mut renew = || token().map_err(|e| e.to_string());
+    let g = Graph::new(&System, first, cancel).renewing(&mut renew);
     let published = g
         .publish(
             &app,

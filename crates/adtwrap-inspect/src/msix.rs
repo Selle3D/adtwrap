@@ -193,8 +193,8 @@ fn logo_png<R: Read + Seek>(zip: &mut zip::ZipArchive<R>, logo: &str) -> Option<
         .file_names()
         .filter_map(|n| n.ok().map(|n| n.into_owned()))
         .filter(|n| {
-            n.len() > stem.len()
-                && n[..stem.len()].eq_ignore_ascii_case(stem)
+            n.split_at_checked(stem.len())
+                .is_some_and(|(start, rest)| !rest.is_empty() && start.eq_ignore_ascii_case(stem))
                 && n.to_ascii_lowercase()
                     .ends_with(&format!(".{}", ext.to_ascii_lowercase()))
         })
@@ -204,12 +204,12 @@ fn logo_png<R: Read + Seek>(zip: &mut zip::ZipArchive<R>, logo: &str) -> Option<
 }
 
 fn scale(name: &str) -> u32 {
-    name.split(['.', '_', '-'])
-        .find_map(|p| {
-            p.strip_prefix("scale")
-                .or_else(|| p.strip_prefix("targetsize"))
-        })
-        .and_then(|n| n.trim_start_matches(['-', '_']).parse().ok())
+    // `scale-200`: the number is the part after the word.
+    let mut parts = name.split(['.', '_', '-']);
+    parts
+        .find(|p| p.eq_ignore_ascii_case("scale") || p.eq_ignore_ascii_case("targetsize"))
+        .and_then(|_| parts.next())
+        .and_then(|n| n.parse().ok())
         .unwrap_or(0)
 }
 
@@ -339,6 +339,32 @@ mod tests {
     <Application Id="App" Executable="bin\Notes.exe" EntryPoint="Windows.FullTrustApplication" />
   </Applications>
 </Package>"#;
+
+    #[test]
+    fn a_logo_gives_its_scale() {
+        assert_eq!(scale("Assets/StoreLogo.scale-200.png"), 200);
+        assert_eq!(scale("Assets/Logo.targetsize-48_altform-unplated.png"), 48);
+        assert_eq!(scale("Assets/Logo.contrast-black_scale-100.png"), 100);
+        assert_eq!(scale("Assets/StoreLogo.png"), 0);
+    }
+
+    /// The largest variant is taken, and a name in other letters is passed over.
+    #[test]
+    fn the_largest_logo_is_taken() {
+        use std::io::Write as _;
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let plain = zip::write::SimpleFileOptions::default();
+        for (name, text) in [
+            ("Logo.scale-100.png", "small"),
+            ("Logo.scale-400.png", "large"),
+            ("Logå.scale-800.png", "other"),
+        ] {
+            zip.start_file(name, plain).unwrap();
+            zip.write_all(text.as_bytes()).unwrap();
+        }
+        let mut zip = zip::ZipArchive::new(zip.finish().unwrap()).unwrap();
+        assert_eq!(logo_png(&mut zip, "Logo.png").unwrap(), b"large");
+    }
 
     #[test]
     fn a_manifest_gives_its_identity() {

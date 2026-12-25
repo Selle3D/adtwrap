@@ -829,7 +829,10 @@ fn new_package(initial: Option<String>, start_vendor: Option<String>) -> impl In
         let run = move |c: crate::state::Ctx| {
             spawn_local(async move {
                 // What is waiting goes first: the import rewrites the project file.
-                c.save_now().await;
+                if !c.saved().await {
+                    busy.try_set(false);
+                    return;
+                }
                 let dir = c.project_dir().unwrap_or_default();
                 match api::call::<Vec<String>>(
                     command,

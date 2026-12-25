@@ -350,19 +350,44 @@ struct Tp {
     /// A save of the open template was refused: someone else saved it since it was read
     /// here. Nothing more is saved until it is read again.
     conflict: RwSignal<bool>,
+    /// Loads and saves of the open template go one at a time, in the order they were
+    /// asked for: the next number to give out, and the one whose turn it is. With `open`
+    /// and `conflict` it belongs to the window, not the page: a save still waiting when
+    /// the page is left goes through.
+    queue: StoredValue<(u64, u64)>,
 }
 
 impl Tp {
+    /// A place in the queue; [`Tp::wait`] for it, then [`Tp::done`].
+    fn place(self) -> u64 {
+        let mine = self.queue.get_value().0;
+        self.queue.update_value(|q| q.0 += 1);
+        mine
+    }
+
+    async fn wait(self, place: u64) {
+        while self.queue.get_value().1 != place {
+            crate::state::pause(25).await;
+        }
+    }
+
+    fn done(self) {
+        self.queue.update_value(|q| q.1 += 1);
+    }
+
     fn company_name(&self) -> Option<String> {
         self.company
-            .with_untracked(|v| v.as_ref().map(|v| v.name.clone()))
+            .try_with_untracked(|v| v.as_ref().map(|v| v.name.clone()))
+            .flatten()
     }
 
     fn load(self, name: String) {
         let Some(company) = self.company_name() else {
             return;
         };
+        let place = self.place();
         spawn_local(async move {
+            self.wait(place).await;
             match api::call::<TemplateView>(
                 "template_get",
                 json!({ "company": company, "name": name }),
@@ -375,17 +400,44 @@ impl Tp {
                 }
                 Err(e) => self.c.say(e),
             }
+            self.done();
         });
     }
 
     /// Saves the open template with `f` applied. The save names the version it was read as;
     /// when someone else saved the template since, it is refused and no more is saved
     /// until the template is read again (Reload).
-    fn change(self, f: impl FnOnce(&mut TemplateSettings) -> Result<(), String>) {
+    fn change(self, f: impl FnOnce(&mut TemplateSettings) -> Result<(), String> + 'static) {
         let Some(company) = self.company_name() else {
             return;
         };
-        let Some(open) = self.open.get_untracked() else {
+        let Some(name) = self
+            .open
+            .with_untracked(|o| o.as_ref().map(|o| o.name.clone()))
+        else {
+            return;
+        };
+        let place = self.place();
+        spawn_local(async move {
+            self.wait(place).await;
+            self.save_change(company, name, f).await;
+            self.done();
+        });
+    }
+
+    /// Applied to the template as the save before this one left it, so two changes in quick
+    /// succession both stay and neither takes the other for someone else's.
+    async fn save_change(
+        self,
+        company: String,
+        name: String,
+        f: impl FnOnce(&mut TemplateSettings) -> Result<(), String>,
+    ) {
+        // Changed while another template was being opened: it is not meant for that one.
+        let Some(open) = self.open.get_untracked().filter(|o| o.name == name) else {
+            self.c.say(format!(
+                "The last change to the template {name} was not saved"
+            ));
             return;
         };
         let mut settings = open.settings.clone();
@@ -396,23 +448,21 @@ impl Tp {
         if settings == open.settings || self.conflict.get_untracked() {
             return;
         }
-        spawn_local(async move {
-            match api::call::<TemplateView>(
-                "template_save",
-                json!({ "company": company, "name": open.name, "settings": settings, "read_as": open.version }),
-            )
-            .await
-            {
-                Ok(t) => {
-                    self.open.set(Some(t));
-                    self.refresh_list();
-                }
-                Err(e) if changed_elsewhere(&e) => {
-                    self.conflict.set(true);
-                }
-                Err(e) => self.c.say(e),
+        match api::call::<TemplateView>(
+            "template_save",
+            json!({ "company": company, "name": open.name, "settings": settings, "read_as": open.version }),
+        )
+        .await
+        {
+            Ok(t) => {
+                self.open.set(Some(t));
+                self.refresh_list();
             }
-        });
+            Err(e) if changed_elsewhere(&e) => {
+                self.conflict.set(true);
+            }
+            Err(e) => self.c.say(e),
+        }
     }
 
     fn refresh_list(self) {
@@ -422,7 +472,7 @@ impl Tp {
         spawn_local(async move {
             if let Ok(v) = api::call::<CompanyView>("company_get", json!({ "name": company })).await
             {
-                self.company.set(Some(v));
+                self.company.try_set(Some(v));
             }
         });
     }
@@ -456,9 +506,18 @@ pub fn tab(
     let tp = Tp {
         c,
         company,
-        open: RwSignal::new(None),
-        conflict: RwSignal::new(false),
+        open: c.template_open,
+        conflict: c.template_conflict,
+        queue: c.template_queue,
     };
+    // What the page showed last time goes, once a save still under way is done with it.
+    let place = tp.place();
+    spawn_local(async move {
+        tp.wait(place).await;
+        tp.open.set(None);
+        tp.conflict.set(false);
+        tp.done();
+    });
     // The default template first, else the first one.
     Effect::new(move |_| {
         let first = company.with(|v| {
@@ -470,7 +529,7 @@ pub fn tab(
                     .map(|t| t.name.clone())
             })
         });
-        if tp.open.with_untracked(Option::is_none)
+        if tp.open.with(Option::is_none)
             && let Some(name) = first
         {
             tp.load(name);

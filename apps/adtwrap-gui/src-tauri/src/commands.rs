@@ -1804,7 +1804,7 @@ pub struct FrameworkTools {
 pub fn framework_tools(framework: String) -> FrameworkTools {
     let f = adtwrap_inspect::framework_by_name(&framework);
     FrameworkTools {
-        extract: f.is_some_and(|f| f.extract.is_some()),
+        extract: f.is_some_and(|f| !f.extract.is_empty()),
         record: f.is_some_and(|f| f.record.is_some()),
     }
 }
@@ -2771,7 +2771,7 @@ fn pipe_lines(
             .read_until(b'\n', &mut buf)
             .is_ok_and(|n| n > 0)
         {
-            let line = String::from_utf8_lossy(&buf);
+            let line = adtwrap_process::text(&buf);
             let line = line.trim_end();
             if !line.trim().is_empty() {
                 emit_line(&app, event, &project_dir, line);
@@ -3054,7 +3054,7 @@ pub async fn reg_to_powershell(
     if meta.len() > 8 * 1024 * 1024 {
         return Err("The .reg file is larger than 8 MB".into());
     }
-    let text = adtwrap_gen::reg::decode(&std::fs::read(&p).map_err(e)?);
+    let text = adtwrap_gen::reg::decode(&std::fs::read(&p).map_err(e)?, adtwrap_process::ansi_text);
     let c = adtwrap_gen::reg::convert(&text, user_keys).map_err(|err| format!("{path}: {err}"))?;
     Ok(RegImport {
         script: c.script,

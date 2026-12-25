@@ -135,18 +135,22 @@ function Install-ADTDeployment
 
     ## Remove 7-Zip 23.01
     Uninstall-ADTApplication -ProductCode '{23170F69-40C1-2702-2301-000001000000}'
+    $stepExitCode = $adtSession.GetExitCode(); if (($adtSession.AppRebootExitCodes -contains $stepExitCode) -and ($restartExitCode -ne 1641)) { $restartExitCode = $stepExitCode }
 
     ## Remove versions of 7-Zip older than 24.09
     Uninstall-ADTApplication -Name '7-Zip' -NameMatch 'Contains' -ApplicationType 'MSI' -FilterScript { try { $v = [System.Version]$_.DisplayVersion; [System.Version]::new($v.Major, $v.Minor, [System.Math]::Max($v.Build, 0), [System.Math]::Max($v.Revision, 0)) -lt [System.Version]'24.09.0.0' } catch { $false } }
+    $stepExitCode = $adtSession.GetExitCode(); if (($adtSession.AppRebootExitCodes -contains $stepExitCode) -and ($restartExitCode -ne 1641)) { $restartExitCode = $stepExitCode }
 
     ## Remove 7-Zip by name, MSI or EXE
     Uninstall-ADTApplication -Name '7-Zip' -NameMatch 'Exact' -ApplicationType 'MSI'
-    Uninstall-ADTApplication -Name '7-Zip' -NameMatch 'Exact' -ApplicationType 'EXE' -ArgumentList '/S'
+    $stepExitCode = $adtSession.GetExitCode(); if (($adtSession.AppRebootExitCodes -contains $stepExitCode) -and ($restartExitCode -ne 1641)) { $restartExitCode = $stepExitCode }
+    Uninstall-ADTApplication -Name '7-Zip' -NameMatch 'Exact' -ApplicationType 'EXE' -ArgumentList '/S' -PassThru | & { process { if (($adtSession.AppRebootExitCodes -contains $_.ExitCode) -and ($adtSession.GetExitCode() -ne 1641)) { $adtSession.SetExitCode($_.ExitCode) } } }
+    $stepExitCode = $adtSession.GetExitCode(); if (($adtSession.AppRebootExitCodes -contains $stepExitCode) -and ($restartExitCode -ne 1641)) { $restartExitCode = $stepExitCode }
 
     ## Remove EXE-installed 7-Zip
     try
     {
-        Uninstall-ADTApplication -Name '7-Zip' -NameMatch 'Contains' -ApplicationType 'EXE' -ArgumentList '/S'
+        Uninstall-ADTApplication -Name '7-Zip' -NameMatch 'Contains' -ApplicationType 'EXE' -ArgumentList '/S' -PassThru | & { process { if (($adtSession.AppRebootExitCodes -contains $_.ExitCode) -and ($adtSession.GetExitCode() -ne 1641)) { $adtSession.SetExitCode($_.ExitCode) } } }
     }
     catch
     {

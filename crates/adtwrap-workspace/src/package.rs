@@ -98,7 +98,6 @@ impl PackagePath {
         self.project().join(PROJECT_FILE).is_file()
     }
 
-    /// Creates the folders and writes the project. Refuses to touch an existing package.
     /// Makes the version folder, which must not be there: of two packagers who make the
     /// same version at the same moment, one gets the folder and the other is told it
     /// exists. Looking first and making it after would let both through.
@@ -116,6 +115,7 @@ impl PackagePath {
         }
     }
 
+    /// Creates the folders and writes the project. Refuses to touch an existing package.
     pub fn create(&self, project: Project, notes_template: &str) -> Result<ProjectDir> {
         self.claim()?;
         for d in [self.documentation(), self.release()] {

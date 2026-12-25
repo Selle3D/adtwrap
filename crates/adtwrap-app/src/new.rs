@@ -562,14 +562,28 @@ fn retarget(
             }
         }
     }
-    for rule in &mut p.detection {
+    // A package with variants keeps each installer's rule in its variant. Only a rule that
+    // names the old installer's product code is its own: variants share a version.
+    let rules = p.detection.iter_mut().map(|r| (r, true)).chain(
+        p.variants
+            .iter_mut()
+            .flat_map(|v| v.detection.iter_mut().map(|r| (r, false))),
+    );
+    for (rule, shared) in rules {
         if let DetectionRule::Msi {
             product_code,
             version,
             ..
         } = rule
         {
+            let own = old
+                .product_code
+                .as_deref()
+                .is_some_and(|c| c.eq_ignore_ascii_case(product_code));
             swap(product_code, &mut n);
+            if !shared && !own {
+                continue;
+            }
             if let (Some(v), Some(ov), Some(nv)) =
                 (version.as_mut(), &old.product_version, &new.product_version)
                 && v == ov
@@ -742,6 +756,7 @@ mod retarget_tests {
 #[cfg(test)]
 mod variant_tests {
     use super::*;
+    use adtwrap_types::DetectionRule;
 
     #[test]
     fn a_second_installer_becomes_a_variant_and_the_first_one_too() {
@@ -782,6 +797,29 @@ mod variant_tests {
         );
         // The same file twice is refused.
         assert!(import_variant(&made.project_dir, &data.join("7z2409-x64.msi")).is_err());
+
+        // The new installer of the first variant takes over that variant's rule only.
+        let mut p = ProjectDir::open(&made.project_dir).unwrap().project;
+        let (old, mut new) = (p.source.clone().unwrap(), p.source.clone().unwrap());
+        new.product_code = Some("{11111111-2222-3333-4444-555555555555}".into());
+        new.product_version = Some("25.01.00.0".into());
+        // Two real installers share a version, never a product code.
+        let DetectionRule::Msi { product_code, .. } = &mut p.variants[1].detection[0] else {
+            panic!("an MSI rule");
+        };
+        *product_code = "{99999999-2222-3333-4444-555555555555}".into();
+        let other = p.variants[1].detection.clone();
+        retarget(&mut p, &old, &new);
+        assert!(
+            matches!(
+                &p.variants[0].detection[0],
+                DetectionRule::Msi { product_code, version: Some(v), .. }
+                    if product_code.contains("1111") && v == "25.01.00.0"
+            ),
+            "{:?}",
+            p.variants[0].detection
+        );
+        assert_eq!(p.variants[1].detection, other);
 
         // A new version brings no installers; the note says which variant lacks one, and
         // the next installer for its architecture takes that variant over.

@@ -194,7 +194,7 @@ pub fn build(
     log("wrote Invoke-AppDeployToolkit.ps1");
     // A script step the packager wrote can break the whole script: found here, it names
     // the step instead of failing on every computer the package reaches.
-    let problems = parse_problems(&script_path, &script);
+    let problems = parse_problems(&script_path, &script.fields);
     if !problems.is_empty() {
         return Err(Error::Other(format!(
             "Invoke-AppDeployToolkit.ps1 does not parse: {}",
@@ -244,10 +244,31 @@ pub fn build(
     let detect_name = detect_script_name(project);
     let detection_dir = package.release_detection();
     std::fs::create_dir_all(&detection_dir).map_err(io(&detection_dir))?;
-    write_text(
-        &detection_dir.join(&detect_name),
-        &adtwrap_gen::detect::render(project, &env.generator),
-    )?;
+    // The script of a name the application had before would be left beside this one.
+    for old in std::fs::read_dir(&detection_dir)
+        .map_err(io(&detection_dir))?
+        .flatten()
+    {
+        let name = old.file_name().to_string_lossy().into_owned();
+        if name.starts_with("Detect-") && name.ends_with(".ps1") && name != detect_name {
+            std::fs::remove_file(old.path()).map_err(io(&old.path()))?;
+        }
+    }
+    let detect = adtwrap_gen::detect::render_tagged(
+        project,
+        &env.generator,
+        adtwrap_gen::detect::Style::Stdout,
+    );
+    let detect_path = detection_dir.join(&detect_name);
+    write_text(&detect_path, &detect.text)?;
+    // A detection script that does not run makes every installation look failed.
+    let problems = parse_problems(&detect_path, &detect.fields);
+    if !problems.is_empty() {
+        return Err(Error::Other(format!(
+            "{detect_name} does not parse: {}",
+            problems.join("; ")
+        )));
+    }
     // 7a. The Configuration Manager script, when SCCM is in use.
     let sccm_dir = package.release().join("SCCM");
     if sccm_dir.exists() {
@@ -459,7 +480,7 @@ pub fn build(
 /// What Windows PowerShell's parser finds wrong in the written script, each with the step
 /// whose lines it is on. Nothing when PowerShell cannot be started: the check is a help,
 /// and the toolkit's own run still says it.
-fn parse_problems(path: &Path, script: &adtwrap_gen::script::Script) -> Vec<String> {
+fn parse_problems(path: &Path, fields: &[adtwrap_gen::FieldSpan]) -> Vec<String> {
     const CHECK: &str = "$e = $null; [void][System.Management.Automation.Language.Parser]::ParseFile($env:ADTWRAP_PARSE, [ref]$null, [ref]$e); foreach ($x in $e) { '{0}|{1}' -f $x.Extent.StartLineNumber, $x.Message }";
     let mut cmd = adtwrap_process::powershell_command();
     cmd.env_remove("PSModulePath");
@@ -475,14 +496,13 @@ fn parse_problems(path: &Path, script: &adtwrap_gen::script::Script) -> Vec<Stri
     let Ok(out) = cmd.output() else {
         return Vec::new();
     };
-    String::from_utf8_lossy(&out.stdout)
+    adtwrap_process::text(&out.stdout)
         .lines()
         .filter_map(|l| {
             let (line, message) = l.split_once('|')?;
             let line: usize = line.trim().parse().ok()?;
             // The narrowest field that wrote the line: the step, not the whole phase.
-            let step = script
-                .fields
+            let step = fields
                 .iter()
                 .filter(|f| (f.start..=f.end).contains(&line) && !f.key.contains('.'))
                 .min_by_key(|f| f.end - f.start)
@@ -1222,14 +1242,14 @@ mod tests {
                 },
             ],
         };
-        let problems = parse_problems(&path, &script);
+        let problems = parse_problems(&path, &script.fields);
         assert_eq!(problems.len(), 1, "{problems:?}");
         assert!(
             problems[0].starts_with("install[1] line 4: "),
             "{problems:?}"
         );
         std::fs::write(&path, "Write-ADTLogEntry 'fine'\n").unwrap();
-        assert!(parse_problems(&path, &script).is_empty());
+        assert!(parse_problems(&path, &script.fields).is_empty());
     }
 
     /// A junction in SupportFiles pointing outside the package is refused, not followed.

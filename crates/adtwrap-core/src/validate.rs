@@ -1495,6 +1495,18 @@ fn validate_rule(
                     "the value to compare with must be a whole number",
                 ));
             }
+            // Without a number in it the rule never matches.
+            if matches!(check, RegistryCheck::Version(_))
+                && !data
+                    .as_deref()
+                    .unwrap_or("")
+                    .contains(|c: char| c.is_ascii_digit())
+            {
+                out.push(Diagnostic::error(
+                    &at,
+                    "the value to compare with must be a version such as 1.2.3",
+                ));
+            }
             if key.trim().is_empty() {
                 out.push(Diagnostic::warning(&at, "the registry key is empty"));
             } else if key.to_ascii_uppercase().contains("{GUID}") {

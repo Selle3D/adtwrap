@@ -672,6 +672,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             )?;
             let mut left_behind = false;
             let mut failed_checks = 0;
+            let mut failed_steps = Vec::new();
             let framework = adtwrap_core::ProjectDir::open(&project)
                 .ok()
                 .and_then(|pd| pd.project.source.and_then(|s| s.framework));
@@ -687,6 +688,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 if let Some(c) = &r.check {
                     print_check(c);
                     failed_checks += usize::from(!c.passed);
+                } else if step_failed(r.exit_code, None, None) {
+                    failed_steps.push(format!("{} ({})", r.kind, r.exit_code));
                 }
                 if let Some(fp) = &r.footprint {
                     print_footprint(fp);
@@ -698,6 +701,13 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 for note in adtwrap_app::apply_test_findings(&company, &dir)? {
                     println!("findings: {note}");
                 }
+            }
+            if !failed_steps.is_empty() {
+                bail!(
+                    "{} step(s) failed: {}",
+                    failed_steps.len(),
+                    failed_steps.join(", ")
+                );
             }
             if failed_checks > 0 {
                 bail!("{failed_checks} check(s) failed");
@@ -850,6 +860,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::Cleanup { project, apply } => {
             let company = pick_company(&settings, cli.company.as_deref(), Some(&project))?;
             let dir = adtwrap_core::ProjectDir::open(&project)?.root;
+            let settings = adtwrap_app::effective(&settings, &company);
             let version = &settings.psadt.default_version;
             let c = adtwrap_app::cleanup::cleanup_suggestions(&company, &dir, version)?;
             if c.suggestions.is_empty() && c.notes.is_empty() {
@@ -961,7 +972,8 @@ fn ask_sign_in(company: &Company) -> Result<adtwrap_app::sign::Login> {
     }
     let script = "$p = Read-Host '  password' -AsSecureString; \
         $b = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($p); \
-        try { [Console]::Out.Write([Runtime.InteropServices.Marshal]::PtrToStringBSTR($b)) } \
+        try { $u = [Text.Encoding]::UTF8.GetBytes([Runtime.InteropServices.Marshal]::PtrToStringBSTR($b)); \
+        $o = [Console]::OpenStandardOutput(); $o.Write($u, 0, $u.Length); $o.Flush() } \
         finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($b) }";
     let out = adtwrap_process::powershell_command()
         .args(["-NoProfile", "-Command", script])
@@ -1228,20 +1240,22 @@ fn sandbox_cmd(
             r.kind, r.mode, r.exit_code, r.detection
         );
         print_exit_code(r.exit_code, None);
-        let mut code = ExitCode::SUCCESS;
         if let Some(c) = &r.check {
             print_check(c);
-            if !c.passed {
-                code = ExitCode::FAILURE;
-            }
         }
         if let Some(fp) = &r.footprint {
             print_footprint(fp);
-            if fp.verdict == Verdict::LeftBehind {
-                code = ExitCode::FAILURE;
-            }
         }
-        Ok(code)
+        let failed = step_failed(
+            r.exit_code,
+            r.check.as_ref().map(|c| c.passed),
+            r.footprint.as_ref().map(|fp| fp.verdict),
+        );
+        Ok(if failed {
+            ExitCode::FAILURE
+        } else {
+            ExitCode::SUCCESS
+        })
     };
     match cmd {
         SandboxCmd::Start {
@@ -1318,6 +1332,14 @@ fn sandbox_cmd(
     Ok(ExitCode::SUCCESS)
 }
 
+/// Whether a step of a test or session failed, judged as the window does: a step with a check by that
+/// check, another by its exit code (a restart asked for is a success), and either when it
+/// left something behind.
+fn step_failed(exit_code: i64, check_passed: Option<bool>, footprint: Option<Verdict>) -> bool {
+    !check_passed.unwrap_or_else(|| adtwrap_types::exit_codes::is_success(exit_code))
+        || footprint == Some(Verdict::LeftBehind)
+}
+
 /// What an exit code other than success means, when adtwrap knows it.
 fn print_exit_code(code: i64, framework: Option<&str>) {
     use adtwrap_types::exit_codes::{explain, is_success};
@@ -1339,7 +1361,20 @@ fn print_check(c: &adtwrap_app::CheckResult) {
 
 #[cfg(test)]
 mod tests {
-    use super::terminal_safe;
+    use super::{Verdict, step_failed, terminal_safe};
+
+    #[test]
+    fn a_step_fails_by_its_check_exit_code_or_leftovers() {
+        for ok in [0, 1641, 3010] {
+            assert!(!step_failed(ok, None, None));
+        }
+        // Stopped after the time limit, and an error in the deployment script.
+        assert!(step_failed(-2, None, None) && step_failed(60001, None, None));
+        // Uninstalling what is not there may say so.
+        assert!(!step_failed(1605, Some(true), None));
+        assert!(step_failed(0, Some(false), None));
+        assert!(step_failed(0, None, Some(Verdict::LeftBehind)));
+    }
 
     #[test]
     fn control_characters_are_shown_not_sent() {

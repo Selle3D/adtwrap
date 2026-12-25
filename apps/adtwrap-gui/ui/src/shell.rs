@@ -309,7 +309,7 @@ fn TitleBar() -> impl IntoView {
                     <button class="chip-close" type="button" title="Close the package (saves it and lets others open it)"
                         aria-label="Close the package"
                         on:click=move |_| {
-                            leptos::task::spawn_local(async move { c.close_package().await });
+                            leptos::task::spawn_local(async move { c.close_package().await; });
                             c.view.set(View::Start);
                         }>"✕"</button>
                 }

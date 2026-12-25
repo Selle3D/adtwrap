@@ -143,7 +143,9 @@ pub fn package_menu(c: Ctx) -> Vec<Item> {
         }),
         Item::Line,
         Item::new("Close package", move || {
-            leptos::task::spawn_local(async move { c.close_package().await });
+            leptos::task::spawn_local(async move {
+                c.close_package().await;
+            });
             c.view.set(View::Start);
         }),
     ]

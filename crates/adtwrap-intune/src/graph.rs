@@ -6,6 +6,7 @@
 //! Graph's `beta` endpoint is used, as the admin center does: detection rules and some
 //! requirement settings of Win32 apps are only there.
 
+use std::cell::RefCell;
 use std::io::Read;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -251,10 +252,17 @@ pub struct Published {
     pub warnings: Vec<String>,
 }
 
-/// Graph with one access token.
+/// How many times a request is sent before its failure is one.
+const ATTEMPTS: u32 = 5;
+
+/// Asks for a new access token.
+type Renew<'a> = &'a mut dyn FnMut() -> std::result::Result<String, String>;
+
+/// Graph with an access token, renewed when it runs out if [`Graph::renewing`] says how.
 pub struct Graph<'a> {
     http: &'a dyn Http,
-    token: String,
+    token: RefCell<String>,
+    new_token: RefCell<Option<Renew<'a>>>,
     cancel: &'a AtomicBool,
     /// First wait between polls; doubled up to 10 s.
     pub poll: Duration,
@@ -270,13 +278,21 @@ impl<'a> Graph<'a> {
     pub fn new(http: &'a dyn Http, token: impl Into<String>, cancel: &'a AtomicBool) -> Self {
         Self {
             http,
-            token: token.into(),
+            token: RefCell::new(token.into()),
+            new_token: RefCell::new(None),
             cancel,
             poll: Duration::from_secs(2),
             poll_limit: Duration::from_secs(30 * 60),
             block: 6 << 20,
             max_retry_after: Duration::from_secs(30),
         }
+    }
+
+    /// Asks `new_token` for another token when Graph no longer takes this one: a large
+    /// upload can last longer than the hour or so a token does.
+    pub fn renewing(self, new_token: Renew<'a>) -> Self {
+        self.new_token.replace(Some(new_token));
+        self
     }
 
     fn check_cancel(&self) -> Result<()> {
@@ -287,27 +303,71 @@ impl<'a> Graph<'a> {
         }
     }
 
-    /// Sends `r` with the token, retrying when Graph says it is busy.
+    /// Sends `r` with the token, retrying when Graph says it is busy. A POST that a
+    /// gateway gave up on (502, 504) may have been carried out, so it is not sent again:
+    /// that could make a second app.
     fn send(&self, what: &str, r: Request) -> Result<Response> {
-        let r = r.header("Authorization", format!("Bearer {}", self.token));
+        let busy: &[u16] = if r.method == "POST" {
+            &[429, 503]
+        } else {
+            &[429, 502, 503, 504]
+        };
+        let mut renewed = false;
         let mut attempt = 0;
         loop {
+            let with_token = r
+                .clone()
+                .header("Authorization", format!("Bearer {}", self.token.borrow()));
             let resp = self
                 .http
-                .send(r.clone())
+                .send(with_token)
                 .map_err(|e| Error::Network(format!("{what}: {e}")))?;
+            // Refused before anything was done: the token ran out.
+            if resp.status == 401
+                && !renewed
+                && let Some(ask) = self.new_token.borrow_mut().as_mut()
+            {
+                renewed = true;
+                let token = ask().map_err(|e| Error::Failed(format!("{what}: {e}")))?;
+                self.token.replace(token);
+                continue;
+            }
             attempt += 1;
-            if matches!(resp.status, 429 | 502 | 503 | 504) && attempt < 5 {
-                let wait = resp
-                    .header("Retry-After")
-                    .and_then(|s| s.trim().parse::<u64>().ok())
-                    .map_or(Duration::from_secs(2 << attempt), Duration::from_secs)
-                    .min(self.max_retry_after);
-                self.sleep(wait)?;
+            if busy.contains(&resp.status) && attempt < ATTEMPTS {
+                self.sleep(self.retry_after(Some(&resp), attempt))?;
                 continue;
             }
             return Ok(resp);
         }
+    }
+
+    /// Sends `r` to storage, again when the network or storage fails for the moment. A
+    /// block or the block list put twice is the same as put once.
+    fn put(&self, r: &Request) -> Result<Response> {
+        let mut attempt = 0;
+        loop {
+            self.check_cancel()?;
+            let answer = self.http.send(r.clone());
+            attempt += 1;
+            let wait = match &answer {
+                Ok(resp) if !matches!(resp.status, 408 | 429 | 500..=599) => None,
+                Ok(resp) => Some(self.retry_after(Some(resp), attempt)),
+                Err(_) => Some(self.retry_after(None, attempt)),
+            };
+            match wait {
+                Some(wait) if attempt < ATTEMPTS => self.sleep(wait)?,
+                _ => return answer.map_err(|e| Error::Network(format!("uploading: {e}"))),
+            }
+        }
+    }
+
+    /// How long to wait before attempt `attempt` + 1: what the answer asks for, else
+    /// longer each time.
+    fn retry_after(&self, resp: Option<&Response>, attempt: u32) -> Duration {
+        resp.and_then(|r| r.header("Retry-After"))
+            .and_then(|s| s.trim().parse::<u64>().ok())
+            .map_or(Duration::from_secs(2 << attempt), Duration::from_secs)
+            .min(self.max_retry_after)
     }
 
     fn sleep(&self, d: Duration) -> Result<()> {
@@ -552,13 +612,11 @@ impl<'a> Graph<'a> {
             }
             let id = crate::base64(format!("block-{:08}", ids.len()).as_bytes());
             let put = |sas: &str| {
-                self.http
-                    .send(
-                        Request::new("PUT", format!("{sas}&comp=block&blockid={}", encode(&id)))
-                            .header("x-ms-blob-type", "BlockBlob")
-                            .bytes(buf[..n].to_vec()),
-                    )
-                    .map_err(|e| Error::Network(format!("uploading: {e}")))
+                self.put(
+                    &Request::new("PUT", format!("{sas}&comp=block&blockid={}", encode(&id)))
+                        .header("x-ms-blob-type", "BlockBlob")
+                        .bytes(buf[..n].to_vec()),
+                )
             };
             let mut resp = put(&sas)?;
             if resp.status == 403 {
@@ -577,10 +635,9 @@ impl<'a> Graph<'a> {
             .iter()
             .map(|i| format!("<Latest>{i}</Latest>"))
             .collect();
-        let resp = self
-            .http
-            .send(
-                Request::new("PUT", format!("{sas}&comp=blocklist"))
+        let finish = |sas: &str| {
+            self.put(
+                &Request::new("PUT", format!("{sas}&comp=blocklist"))
                     .header("Content-Type", "application/xml")
                     .bytes(
                         format!(
@@ -589,7 +646,12 @@ impl<'a> Graph<'a> {
                         .into_bytes(),
                     ),
             )
-            .map_err(|e| Error::Network(format!("uploading: {e}")))?;
+        };
+        let mut resp = finish(&sas)?;
+        if resp.status == 403 {
+            sas = self.renew(&file_url)?;
+            resp = finish(&sas)?;
+        }
         if !resp.ok() {
             return Err(storage_error("Finishing the upload", &resp));
         }
@@ -972,6 +1034,10 @@ mod tests {
             assert_eq!(r.method, method, "{}", r.url);
             assert!(r.url.contains(part), "{} should contain {part}", r.url);
             self.seen.lock().unwrap().push(r);
+            // Status 0 stands for a network that failed.
+            if answer.status == 0 {
+                return Err(std::io::ErrorKind::ConnectionReset.into());
+            }
             Ok(answer)
         }
     }
@@ -1299,6 +1365,46 @@ mod tests {
         ] {
             assert!(check_storage_uri(bad).is_err(), "{bad}");
         }
+    }
+
+    /// A network that fails for a moment, a busy storage and a token that ran out do not
+    /// stop an upload; a POST a gateway gave up on is not sent twice.
+    #[test]
+    fn an_upload_survives_a_hiccup() {
+        let again = |status: u16| {
+            let mut r = resp(status, json!(null));
+            r.headers.push(("Retry-After".into(), "0".into()));
+            r
+        };
+        let http = Script::new(vec![
+            ("PUT", "&comp=block", again(0)),
+            ("PUT", "&comp=block", again(503)),
+            ("PUT", "&comp=block", resp(201, json!(null))),
+            ("POST", "/commit", again(401)),
+            ("POST", "/commit", resp(200, json!(null))),
+            ("POST", "/mobileApps", again(504)),
+        ]);
+        let cancel = AtomicBool::new(false);
+        let mut renew = || Ok("SECOND".to_string());
+        let mut g = quick(&http, &cancel).renewing(&mut renew);
+        g.max_retry_after = Duration::ZERO;
+        assert!(
+            g.put(&Request::new("PUT", format!("{SAS}&comp=block")))
+                .unwrap()
+                .ok()
+        );
+        g.call("Committing", "POST", "https://g/commit", None)
+            .unwrap();
+        assert!(
+            g.call("Creating", "POST", "https://g/mobileApps", None)
+                .is_err()
+        );
+        let seen = http.done();
+        let token = |i: usize| seen[i].headers.last().unwrap().1.clone();
+        assert_eq!(
+            (token(3), token(4)),
+            ("Bearer TOKEN".into(), "Bearer SECOND".into())
+        );
     }
 
     #[test]

@@ -24,6 +24,7 @@ pub fn pfx_secret(company: &str) -> String {
 
 const SCRIPT: &str = r#"
 $ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 try {
 # Set-AuthenticodeSignature lives here; it is not always loaded on its own.
 Import-Module Microsoft.PowerShell.Security
@@ -41,7 +42,9 @@ switch ($env:ADTWRAP_SIGN_METHOD) {
         if (-not $cert) { throw "No certificate with thumbprint $t in CurrentUser\My or LocalMachine\My." }
     }
     'pfx' {
-        $pw = [Console]::In.ReadLine()
+        # adtwrap writes it as UTF-8; [Console]::In reads the OEM code page.
+        $in = New-Object System.IO.StreamReader([Console]::OpenStandardInput(), (New-Object System.Text.UTF8Encoding($false)))
+        $pw = $in.ReadLine()
         $cert = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2(
             $env:ADTWRAP_SIGN_PFX, $pw, [System.Security.Cryptography.X509Certificates.X509KeyStorageFlags]::EphemeralKeySet)
     }
@@ -205,7 +208,7 @@ pub fn sign(
     let out = child
         .wait_with_output()
         .map_err(|e| Error::Other(format!("signing: {e}")))?;
-    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stdout = adtwrap_process::text(&out.stdout);
     let mut error = None;
     for line in stdout.lines().map(str::trim).filter(|l| !l.is_empty()) {
         match line.strip_prefix("adtwrap-error: ") {

@@ -120,7 +120,6 @@ pub fn render(
         .collect::<Vec<_>>()
         .join(eol);
     text.push_str(eol);
-    let _ = opts.generator;
     Ok(Script {
         text,
         spans,
@@ -174,7 +173,6 @@ fn field_spans(lines: &[Line]) -> Vec<FieldSpan> {
     out.into_vec()
 }
 
-/// From the line `start` matches to the next line that is exactly `}` at column 0.
 /// What a script skeleton lacks for [`render`] to fill it in: the three deployment
 /// functions and the `$adtSession` block. Empty when it has them all.
 pub fn skeleton_problems(text: &str) -> Vec<String> {
@@ -415,7 +413,9 @@ fn deployment_function(kind: DeploymentKind, p: &Project, catalog: &Catalog) -> 
                 tracked_keys.extend(keys);
             }
             if kind == DeploymentKind::Install {
-                out.extend(upgrade(&p.upgrade));
+                let (lines, keys) = upgrade(&p.upgrade);
+                out.extend(lines);
+                tracked_keys.extend(keys);
             }
         }
         // After the machine uninstall succeeded: a failed one leaves every profile alone.
@@ -492,6 +492,33 @@ fn deployment_function(kind: DeploymentKind, p: &Project, catalog: &Catalog) -> 
 /// would otherwise replace. 1641 outranks 3010.
 const TRACK_RESTART: &str = "$stepExitCode = $adtSession.GetExitCode(); if (($adtSession.AppRebootExitCodes -contains $stepExitCode) -and ($restartExitCode -ne 1641)) { $restartExitCode = $stepExitCode }";
 
+/// After an `Uninstall-ADTApplication` that may run an EXE's uninstaller: the toolkit keeps
+/// that one's exit code to itself (an MSI's it puts in the session), so a restart it asks
+/// for is put there. 1641 outranks 3010.
+const KEEP_EXE_RESTART: &str = " -PassThru | & { process { if (($adtSession.AppRebootExitCodes -contains $_.ExitCode) -and ($adtSession.GetExitCode() -ne 1641)) { $adtSession.SetExitCode($_.ExitCode) } } }";
+
+/// Whether a step's removal needs [`KEEP_EXE_RESTART`]: not one of only MSI products, nor
+/// one that says itself what becomes of the exit code.
+fn removes_exe(action: &Action) -> bool {
+    let param = |name: &str| {
+        action
+            .params
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v)
+    };
+    action
+        .command
+        .as_deref()
+        .is_some_and(|c| c.eq_ignore_ascii_case("Uninstall-ADTApplication"))
+        && ["ProductCode", "PassThru", "IgnoreExitCodes"]
+            .iter()
+            .all(|p| param(p).is_none())
+        && !param("ApplicationType")
+            .and_then(|v| v.as_str())
+            .is_some_and(|t| t.eq_ignore_ascii_case("MSI"))
+}
+
 /// Installs each prerequisite where its detection rules do not find it, and checks that
 /// they find it afterwards. Returns the lines and the fields of the processes they run,
 /// for the restart lines.
@@ -541,7 +568,13 @@ fn prerequisites(p: &Project) -> (Vec<Line>, Vec<String>) {
             out.push(t("    {".into(), &wrap));
         }
         for (l, fields) in crate::prereq::found_block(i, pr) {
-            out.push(inner(l, &fields));
+            // One line each: a rule's script may be one piece with line breaks in it.
+            let whole = inner(l, &fields);
+            out.extend(whole.text.split('\n').map(|text| Line {
+                text: text.to_string(),
+                tag: whole.tag.clone(),
+                fields: whole.fields.clone(),
+            }));
         }
         let name_keys = [key("name"), key("file")];
         let run_keys = [key("file"), key("arguments"), key("success_exit_codes")];
@@ -640,9 +673,11 @@ fn per_user(lines: Vec<(String, Vec<String>)>) -> Vec<Line> {
     out
 }
 
-/// Removes earlier versions, after the welcome dialog has closed the applications.
-fn upgrade(rules: &[UpgradeRule]) -> Vec<Line> {
+/// Removes earlier versions, after the welcome dialog has closed the applications. Returns
+/// the lines and the fields of the calls, for the restart lines.
+fn upgrade(rules: &[UpgradeRule]) -> (Vec<Line>, Vec<String>) {
     let mut out = Vec::new();
+    let mut tracked = Vec::new();
     for (i, rule) in rules.iter().enumerate() {
         let id = format!("upgrade[{i}]");
         let key = |field: &str| format!("{id}.{field}");
@@ -710,6 +745,9 @@ fn upgrade(rules: &[UpgradeRule]) -> Vec<Line> {
                                 quote(&four_parts(v))
                             ));
                         }
+                        if ty != ApplicationType::Msi {
+                            call.push_str(KEEP_EXE_RESTART);
+                        }
                         call
                     })
                     .collect();
@@ -745,13 +783,18 @@ fn upgrade(rules: &[UpgradeRule]) -> Vec<Line> {
                 .fields([id.clone()])
                 .fields(comment_keys),
         );
-        out.extend(calls.into_iter().map(|c| {
-            tagged(&id, c)
+        for c in calls {
+            let call = tagged(&id, c)
                 .fields([id.clone()])
-                .fields(call_keys.iter().cloned())
-        }));
+                .fields(call_keys.iter().cloned());
+            // A removal that asks for a restart: the installation after it would hide that.
+            // The line is there with the rule, whatever its fields say.
+            let track = tagged("restart", format!("    {TRACK_RESTART}")).fields([id.clone()]);
+            tracked.push(id.clone());
+            out.extend([call, track]);
+        }
     }
-    out
+    (out, tracked)
 }
 
 /// `24.09` as `24.09.0.0`, to compare with a display version padded the same way.
@@ -955,10 +998,14 @@ fn render_action(
                 .chain([key("command")])
                 .chain(action.params.keys().map(|k| key(&format!("params.{k}"))))
                 .collect();
-            vec![(invocation(catalog, cmd, &params), keys)]
+            let mut call = invocation(catalog, cmd, &params);
+            if removes_exe(action) {
+                call.push_str(KEEP_EXE_RESTART);
+            }
+            vec![(call, keys)]
         }
-        (None, Some(script)) => script
-            .lines()
+        (None, Some(script)) => crate::detect::script_lines(script)
+            .into_iter()
             .map(|l| {
                 let mut keys = inside().to_vec();
                 keys.push(key("script"));
@@ -1035,12 +1082,14 @@ fn render_action(
             .into_iter()
             .chain(keys);
         if action.enabled {
-            out.push(tagged(id, indent(&l, 4).trim_end().to_string()).fields(keys));
+            for text in indent(&l, 4).trim_end().split('\n') {
+                out.push(tagged(id, text).fields(keys.clone()));
+            }
         } else {
             // A value or condition can hold a line break; each line it makes is commented.
             let keys: Vec<String> = keys.collect();
             for c in comment_lines(&l, "    # [disabled] ") {
-                out.push(tagged(id, c.trim_end().to_string()).fields(keys.iter().cloned()));
+                out.push(tagged(id, c.trim_end().to_string()).fields(keys.clone()));
             }
         }
     }
@@ -1321,6 +1370,28 @@ mod tests {
         p
     }
 
+    /// A here-string's closing mark must start its line, and its text is not indented:
+    /// such a step keeps its lines as they were written, one line of the script each.
+    #[test]
+    fn a_here_string_in_a_step_is_left_alone() {
+        let action = Action {
+            condition: Some("$true".into()),
+            continue_on_error: true,
+            script: Some("$t = @'\n  one\n'@\nUse-It $t".into()),
+            ..Action::default()
+        };
+        let lines = render_action(
+            "install[0]",
+            &action,
+            adtwrap_catalog::get_or_latest(""),
+            None,
+        );
+        let text: Vec<&str> = lines.iter().map(|l| l.text.as_str()).collect();
+        assert!(text.iter().all(|l| !l.contains('\n')), "{text:?}");
+        let at = text.iter().position(|l| l.ends_with("$t = @'")).unwrap();
+        assert_eq!(&text[at + 1..at + 4], ["  one", "'@", "Use-It $t"]);
+    }
+
     /// [`rich`] with a registry value and a file for each user.
     fn with_per_user() -> Project {
         let mut p = rich();
@@ -1481,6 +1552,23 @@ mod tests {
         assert!(text.contains("Close-ADTSession -ExitCode 1618"));
     }
 
+    /// So does one from the removal of an earlier version.
+    #[test]
+    fn a_restart_an_upgrade_asks_for_is_kept() {
+        let text = render_project(&rich()).text;
+        let lines: Vec<&str> = text.lines().collect();
+        let calls: Vec<usize> = (0..lines.len())
+            .filter(|i| lines[*i].starts_with("    Uninstall-ADTApplication"))
+            .collect();
+        assert!(calls.len() > 1, "{text}");
+        for i in calls {
+            assert_eq!(lines[i + 1].trim(), TRACK_RESTART);
+            // The toolkit itself keeps the exit code of an MSI only.
+            let msi = lines[i].contains("-ProductCode") || lines[i].contains("'MSI'");
+            assert_eq!(lines[i].ends_with(KEEP_EXE_RESTART), !msi, "{}", lines[i]);
+        }
+    }
+
     #[test]
     fn a_restart_request_survives_later_steps() {
         let text = render_project(&rich()).text;
@@ -1549,7 +1637,11 @@ mod tests {
             one("install[2].condition")[0],
             "    if (Test-Path -LiteralPath 'C:\\a.reg')"
         );
-        assert_eq!(one("upgrade[0]").len(), 3);
+        // The rule's own lines, between the two places that keep a restart it asks for.
+        let rule = spans_of(&out, "upgrade[0]");
+        assert_eq!(rule.len(), 3, "{rule:#?}");
+        assert_eq!(rule[1].len(), 4, "{rule:#?}");
+        assert!(rule[1][2].contains("Uninstall-ADTApplication"));
         assert_eq!(one("upgrade[0].description"), ["    ## Remove 7-Zip 23.01"]);
         // The comment of a rule without a description is made from its name.
         assert_eq!(one("upgrade[1].name").len(), 2);

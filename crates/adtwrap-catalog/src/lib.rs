@@ -266,12 +266,12 @@ fn is_empty(v: &ParamValue) -> bool {
     }
 }
 
-/// The mandatory parameters of a command's default parameter set, for a new action.
 fn looks_like_guid(s: &str) -> bool {
     let s = s.trim();
     s.len() == 38 && s.starts_with('{') && s.ends_with('}') && s.matches('-').count() == 4
 }
 
+/// The mandatory parameters of a command's default parameter set, for a new action.
 pub fn required_params(cmd: &CommandInfo) -> Vec<&str> {
     cmd.default_set()
         .map(|s| {

@@ -73,7 +73,10 @@ pub fn lane(c: Ctx, sel: RwSignal<Option<usize>>, step: RwSignal<Option<usize>>)
                 return;
             };
             // The add rewrites the project file: what is waiting goes first.
-            c.save_now().await;
+            if !c.saved().await {
+                adding.try_set(false);
+                return;
+            }
             let before = count.get_untracked();
             let r = api::call::<Vec<String>>(
                 "add_prerequisite",

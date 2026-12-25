@@ -497,7 +497,10 @@ fn suggestions(c: Ctx) -> impl IntoView {
         busy.set(true);
         spawn_local(async move {
             // What is still waiting to be saved goes first; the backend edits the file.
-            c.save_now().await;
+            if !c.saved().await {
+                busy.set(false);
+                return;
+            }
             match api::call::<Vec<String>>("apply_test_findings", json!({ "project_dir": dir }))
                 .await
             {

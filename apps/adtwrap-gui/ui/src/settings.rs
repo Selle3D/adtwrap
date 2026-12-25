@@ -444,8 +444,8 @@ fn companies() -> impl IntoView {
         spawn_local(async move {
             // Its package goes first: once the company is forgotten, nothing of it can be
             // saved.
-            if active.as_deref() == Some(name.as_str()) {
-                c.close_package().await;
+            if active.as_deref() == Some(name.as_str()) && !c.close_package().await {
+                return;
             }
             match api::call::<Settings>("company_remove", json!({ "name": name })).await {
                 Ok(s) => {

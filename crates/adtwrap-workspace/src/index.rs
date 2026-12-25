@@ -209,7 +209,8 @@ impl Index {
     /// is gone is dropped. What the index says about the others stays; adtwrap keeps it
     /// current as packages are made, built, tested and published. On a share this is a
     /// listing of three folder levels, where [`scan`] reads four files in every package.
-    /// Returns what was added and what was dropped.
+    /// What a folder that cannot be read right now holds stays in the index. Returns what
+    /// was added and what was dropped.
     pub fn reconcile(&mut self, root: &Path) -> (Vec<Entry>, Vec<Entry>) {
         let key = |v: &str, a: &str, n: &str| {
             format!(
@@ -220,15 +221,23 @@ impl Index {
             )
         };
         let mut found = std::collections::BTreeSet::new();
+        // The parts under `root` of folders that could not be listed.
+        let mut unread: Vec<std::path::PathBuf> = Vec::new();
+        let mut list = |p: &Path| {
+            try_subfolders(p).unwrap_or_else(|_| {
+                unread.push(p.strip_prefix(root).unwrap_or(p).to_path_buf());
+                Vec::new()
+            })
+        };
         let mut added = Vec::new();
         let known: std::collections::BTreeSet<String> = self
             .entries
             .iter()
             .map(|e| key(&e.vendor, &e.app, &e.version))
             .collect();
-        for vendor in subfolders(root) {
-            for app in subfolders(&vendor) {
-                for version in subfolders(&app) {
+        for vendor in list(root) {
+            for app in list(&vendor) {
+                for version in list(&app) {
                     let Some(p) = PackagePath::from_project_dir(root, &version) else {
                         continue;
                     };
@@ -243,7 +252,12 @@ impl Index {
         }
         let (kept, dropped): (Vec<Entry>, Vec<Entry>) = std::mem::take(&mut self.entries)
             .into_iter()
-            .partition(|e| found.contains(&key(&e.vendor, &e.app, &e.version)));
+            .partition(|e| {
+                found.contains(&key(&e.vendor, &e.app, &e.version))
+                    || unread
+                        .iter()
+                        .any(|u| Path::new(&e.vendor).join(&e.app).starts_with(u))
+            });
         self.entries = kept;
         self.entries.extend(added.iter().cloned());
         self.sort();
@@ -351,10 +365,18 @@ pub fn scan(root: &Path) -> Result<Index> {
 
 /// The folders in `p`, without those whose name starts with a dot.
 fn subfolders(p: &Path) -> Vec<std::path::PathBuf> {
-    std::fs::read_dir(p)
+    try_subfolders(p).unwrap_or_default()
+}
+
+/// [`subfolders`], saying when `p` is there but could not be listed.
+fn try_subfolders(p: &Path) -> std::io::Result<Vec<std::path::PathBuf>> {
+    let entries = match std::fs::read_dir(p) {
+        Ok(d) => d.collect::<std::io::Result<Vec<_>>>()?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => return Err(e),
+    };
+    Ok(entries
         .into_iter()
-        .flatten()
-        .flatten()
         .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
         .map(|e| e.path())
         .filter(|p| {
@@ -362,7 +384,7 @@ fn subfolders(p: &Path) -> Vec<std::path::PathBuf> {
                 .and_then(|n| n.to_str())
                 .is_some_and(|n| n.starts_with('.'))
         })
-        .collect()
+        .collect())
 }
 
 #[cfg(test)]
@@ -400,6 +422,26 @@ mod tests {
         if kept == "23.01" {
             let e = idx.entries.iter().find(|e| e.version == "23.01").unwrap();
             assert_eq!(e.packager.as_deref(), Some("from the index"));
+        }
+        // A folder that cannot be listed says nothing about what it held.
+        #[cfg(windows)]
+        {
+            let app = dir.path().join("Igor Pavlov").join("7-Zip");
+            let icacls = |args: &[&str]| {
+                let out = std::process::Command::new("icacls.exe")
+                    .arg(&app)
+                    .args(args)
+                    .output()
+                    .unwrap();
+                assert!(out.status.success(), "{out:?}");
+            };
+            icacls(&["/deny", "*S-1-1-0:(RD)"]);
+            let listed = try_subfolders(&app);
+            let (added, dropped) = idx.reconcile(dir.path());
+            icacls(&["/remove:d", "*S-1-1-0"]);
+            assert!(listed.is_err());
+            assert!(added.is_empty() && dropped.is_empty(), "{dropped:?}");
+            assert_eq!(idx.entries.len(), 2);
         }
         // Nothing to do the second time.
         let (added, dropped) = idx.reconcile(dir.path());

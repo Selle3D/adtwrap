@@ -224,7 +224,6 @@ pub fn session_connect(settings: &Settings) -> Result<()> {
     Ok(session.sandbox.connect()?)
 }
 
-/// Closes the session's sandbox and forgets the session.
 /// Closes every open Windows Sandbox (see [`adtwrap_runner::stop_running_sandboxes`]) and
 /// forgets this computer's session. Returns how many were closed and whether a sandbox
 /// window is still open.
@@ -237,6 +236,7 @@ pub fn stop_sandboxes(settings: &Settings) -> Result<(usize, bool)> {
     Ok(r)
 }
 
+/// Closes the session's sandbox and forgets the session.
 pub fn session_end(settings: &Settings) -> Result<()> {
     if let Some(session) = load(settings) {
         session.sandbox.end()?;

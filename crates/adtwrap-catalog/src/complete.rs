@@ -49,7 +49,12 @@ const SESSION_MEMBERS: &[(&str, &str)] = &[
 /// Completions for `line` with the cursor at byte `col`. `files` are names under the
 /// project's `Files` and `SupportFiles` folders.
 pub fn complete(catalog: &Catalog, line: &str, col: usize, files: &[String]) -> Vec<Completion> {
-    let before = &line[..col.min(line.len())];
+    // A cursor inside a letter counts as before it.
+    let end = (0..=col.min(line.len()))
+        .rev()
+        .find(|i| line.is_char_boundary(*i))
+        .unwrap_or(0);
+    let before = &line[..end];
     let word_start = before
         .rfind(|c: char| c.is_whitespace() || matches!(c, '(' | '{' | ';' | '|' | '\'' | '"' | '='))
         .map_or(0, |i| i + 1);
@@ -154,7 +159,9 @@ pub fn complete(catalog: &Catalog, line: &str, col: usize, files: &[String]) -> 
 }
 
 fn starts(candidate: &str, prefix: &str) -> bool {
-    candidate.len() >= prefix.len() && candidate[..prefix.len()].eq_ignore_ascii_case(prefix)
+    candidate
+        .get(..prefix.len())
+        .is_some_and(|start| start.eq_ignore_ascii_case(prefix))
 }
 
 /// The command name the cursor is an argument of, if the statement started with one.
@@ -180,6 +187,21 @@ fn is_path_param(name: &str) -> bool {
 mod tests {
     use super::*;
     use crate::{LATEST, get};
+
+    /// A file name with other letters than English ones is offered when it fits, and is
+    /// no harm when it does not.
+    #[test]
+    fn files_with_other_letters() {
+        let complete = |line: &str, col: usize| {
+            super::complete(get(LATEST).unwrap(), line, col, &["åäö.msi".into()])
+        };
+        let line = "Start-ADTMsiProcess -FilePath a";
+        assert!(complete(line, line.len()).is_empty());
+        let line = "Start-ADTMsiProcess -FilePath å";
+        assert_eq!(complete(line, line.len()).len(), 1);
+        // A cursor given inside a letter counts as before it.
+        complete(line, line.len() - 1);
+    }
 
     fn c(line: &str) -> Vec<Completion> {
         complete(

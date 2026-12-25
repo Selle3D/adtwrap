@@ -162,7 +162,6 @@ impl InstallerInfo {
 
 const OLE_MAGIC: [u8; 8] = [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
 
-/// Inspects an installer without running it.
 /// `.msix`, `.appx` and their bundles.
 fn is_msix_name(path: &Path) -> bool {
     path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
@@ -172,6 +171,7 @@ fn is_msix_name(path: &Path) -> bool {
     })
 }
 
+/// Inspects an installer without running it.
 pub fn inspect(path: &Path) -> Result<InstallerInfo> {
     let display = path.display().to_string();
     let io = |e| Error::Io(display.clone(), e);

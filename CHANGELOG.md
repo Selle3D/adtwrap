@@ -5,6 +5,55 @@ All notable changes to adtwrap are listed here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Detection rules no longer count an application that is not there as installed: a version
+  check with "less than", "less than or equal to" or "not equal to", and a text check with
+  "not equal to", need the value to exist, and a comparison with something that is not a
+  version never matches. Packages with such rules must be built again.
+- A detection rule for a registry value whose name starts with a digit (`7zip`) gave a
+  script that did not run, and so did a here-string in a script rule or a wrapped script
+  step. The build now also checks that the detection script parses.
+- A new version of a package with variants moves the first variant's MSI detection rule to
+  the new installer, as it does for a package without variants.
+- Edits that could not be saved are kept: closing the package or the window, opening
+  another package or switching company tries once more and then asks, and an import does
+  not start from an older file. An edit made during a save is no longer shown as saved.
+- Letters such as å, ä and ö in names read from the Configuration Manager site, in publish
+  logs and in the passwords for a PFX file and SignServer.
+- `.reg` files in the older REGEDIT4 format keep their letters and their `hex(2)` and
+  `hex(7)` values. Names with other letters than English ones no longer stop the import,
+  the completion in the editor or the reading of an MSIX package.
+- An MSIX package's icon is its largest logo.
+- A restart that the removal of an earlier version asks for is passed on, and so is one an
+  EXE's uninstaller asks for in an uninstall.
+- Publishing to Intune: a block is sent again when the network or the storage fails for the
+  moment, an upload that outlasts the sign-in's token gets a new one, and creating the app
+  is not repeated after a gateway error, which could make a second one.
+- Windows Sandbox: unpacking and recording show the setup's own exit code, lines written to
+  a log while it is copied are not skipped, a session step is no longer given up at the
+  same moment the sandbox itself would stop it, and the detection script of an
+  application's former name is not used (the build removes it).
+- A prerequisite's rule that a registry value must not exist can match.
+- Two quick changes to a template are both saved instead of the second being refused as
+  someone else's.
+- A WinGet search that fails says so, with winget's error code, instead of showing nothing.
+- `adtwrap test` and `adtwrap sandbox step` end with exit code 1 when a step failed or was
+  stopped; they only said so in their text before, so a script let a broken package through.
+- `adtwrap sandbox start` read through a pipe ends when the session has started, not when
+  the sandbox window is closed.
+- Unpacking an InstallShield setup made around an MSI works: it was started with a switch
+  only the other kind of InstallShield setup knows, and waited 45 minutes for a window
+  nobody saw. A setup that does not end by itself is now stopped after 10 minutes, and when
+  Smart App Control blocks a setup the message says so.
+- The PATH snippets keep `%SystemRoot%` and other variables in PATH as they are. A step
+  already made from one is not changed.
+- Smaller things: a package in a folder that cannot be read for the moment stays in the
+  list; a detection rule's `%ProgramFiles%` may be written in any case; the test's findings
+  respect an exact name match; `adtwrap cleanup` uses the company's toolkit version; COM5-9
+  and LPT4-9 are refused as folder names; a one-number version is not cut out of an
+  application's name.
+
 ## [0.6.0] - 2026-12-03
 
 Before a company uses `require_approval`, SignServer signing or a Configuration Manager

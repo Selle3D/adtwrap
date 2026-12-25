@@ -26,7 +26,10 @@ pub fn view() -> impl IntoView {
                 return;
             };
             // Save what is pending first: the import rewrites the project file.
-            c.save_now().await;
+            if !c.saved().await {
+                importing.try_set(false);
+                return;
+            }
             let name = c.package_name();
             let r = api::call::<Vec<String>>(
                 "import_installer",
@@ -283,7 +286,10 @@ fn variants() -> impl IntoView {
                 importing.try_set(false);
                 return;
             };
-            c.save_now().await;
+            if !c.saved().await {
+                importing.try_set(false);
+                return;
+            }
             let name = c.package_name();
             let r = api::call::<Vec<String>>(
                 "import_variant",

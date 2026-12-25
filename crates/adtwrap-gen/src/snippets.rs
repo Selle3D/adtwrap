@@ -370,13 +370,36 @@ Get-ADTApplication -Name 'App' -NameMatch Exact -ApplicationType EXE | ForEach-O
             "Windows",
             "Add a folder to the machine PATH",
             Phase::Post,
-            "$folder = \"$envProgramFiles\\Vendor\\App\\bin\"\n$path = [Environment]::GetEnvironmentVariable('Path', 'Machine')\nif (($path -split ';') -notcontains $folder) {\n    [Environment]::SetEnvironmentVariable('Path', (($path.TrimEnd(';'), $folder) -join ';'), 'Machine')\n}",
+            r#"$folder = "$envProgramFiles\Vendor\App\bin"
+# Read and written as it is stored: %SystemRoot% and the like stay in it.
+$key = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey('SYSTEM\CurrentControlSet\Control\Session Manager\Environment', $true)
+try {
+    $path = [string]$key.GetValue('Path', '', 'DoNotExpandEnvironmentNames')
+    if (($path -split ';') -notcontains $folder) {
+        $key.SetValue('Path', ($path.TrimEnd(';') + ';' + $folder), 'ExpandString')
+    }
+} finally {
+    $key.Dispose()
+}
+# Programs started from here on see the change.
+Update-ADTDesktop"#,
         ),
         script(
             "Windows",
             "Remove a folder from the machine PATH",
             Phase::Post,
-            "$folder = \"$envProgramFiles\\Vendor\\App\\bin\"\n$path = [Environment]::GetEnvironmentVariable('Path', 'Machine')\n$kept = ($path -split ';') | Where-Object { $_ -and $_ -ne $folder }\n[Environment]::SetEnvironmentVariable('Path', ($kept -join ';'), 'Machine')",
+            r#"$folder = "$envProgramFiles\Vendor\App\bin"
+# Read and written as it is stored: %SystemRoot% and the like stay in it.
+$key = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey('SYSTEM\CurrentControlSet\Control\Session Manager\Environment', $true)
+try {
+    $path = [string]$key.GetValue('Path', '', 'DoNotExpandEnvironmentNames')
+    $kept = ($path -split ';') | Where-Object { $_ -and $_ -ne $folder }
+    $key.SetValue('Path', ($kept -join ';'), 'ExpandString')
+} finally {
+    $key.Dispose()
+}
+# Programs started from here on see the change.
+Update-ADTDesktop"#,
         ),
         script(
             "Windows",

@@ -61,9 +61,18 @@ fn winget() -> Command {
     cmd
 }
 
+/// What winget ends with when nothing matches a search
+/// (`APPINSTALLER_CLI_ERROR_NO_APPLICATIONS_FOUND`, 0x8A150014).
+const NOTHING_FOUND: i32 = 0x8A15_0014_u32.cast_signed();
+
 /// Runs winget with `args` and the flags that keep it from asking anything; its output,
 /// or what it said when it failed.
 fn run(args: &[&str]) -> Result<String> {
+    run_or(args, None).map(Option::unwrap_or_default)
+}
+
+/// [`run`], with `None` when winget ends with the code `nothing`.
+fn run_or(args: &[&str], nothing: Option<i32>) -> Result<Option<String>> {
     let out = winget()
         .args(args)
         .args(["--accept-source-agreements", "--disable-interactivity"])
@@ -75,15 +84,22 @@ fn run(args: &[&str]) -> Result<String> {
         })?;
     let text = lines(&String::from_utf8_lossy(&out.stdout));
     if out.status.success() {
-        Ok(text)
+        Ok(Some(text))
+    } else if nothing.is_some() && out.status.code() == nothing {
+        Ok(None)
     } else {
-        let said = text
-            .lines()
-            .rev()
-            .map(str::trim)
-            .find(|l| l.len() > 3)
-            .unwrap_or("no message");
-        Err(Error::Other(format!("winget failed: {said}")))
+        let errors = lines(&String::from_utf8_lossy(&out.stderr));
+        let said = [&text, &errors]
+            .into_iter()
+            .find_map(|t| t.lines().rev().map(str::trim).find(|l| l.len() > 3))
+            .unwrap_or("it gave no message");
+        // The code is what a search finds winget's explanation by.
+        let code = out
+            .status
+            .code()
+            .map(|c| format!(" (0x{c:08X})"))
+            .unwrap_or_default();
+        Err(Error::Other(format!("winget failed: {said}{code}")))
     }
 }
 
@@ -152,11 +168,12 @@ pub fn search(query: &str) -> Result<Vec<Hit>> {
     if query.is_empty() {
         return Ok(Vec::new());
     }
-    match run(&["search", "--source", "winget", "--query", query]) {
-        Ok(text) => Ok(parse_search(&text)),
-        // winget answers a search without results with a failure.
-        Err(_) => Ok(Vec::new()),
-    }
+    // winget answers a search without results with a failure of its own.
+    let found = run_or(
+        &["search", "--source", "winget", "--query", query],
+        Some(NOTHING_FOUND),
+    )?;
+    Ok(found.map(|text| parse_search(&text)).unwrap_or_default())
 }
 
 /// The table `winget search` prints: the line before the dashes names the columns, which

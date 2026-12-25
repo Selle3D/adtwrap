@@ -441,8 +441,17 @@ fn clean_name(name: &str, version: Option<&str>) -> String {
     ] {
         n = n.replace(noise, "");
     }
-    if let Some(v) = version {
-        n = n.replace(v, "");
+    match version {
+        Some(v) if v.contains('.') => n = n.replace(v, ""),
+        // A version such as `2` is also part of other words (`Notes2`, `H264`).
+        Some(v) => {
+            n = n
+                .split_whitespace()
+                .filter(|w| w.trim_matches(['(', ')']) != v)
+                .collect::<Vec<_>>()
+                .join(" ");
+        }
+        None => {}
     }
     // A leftover version-looking word at the end goes too.
     // So do words that only introduced it: `PuTTY release 0.85`.
@@ -550,6 +559,12 @@ fn is_helper(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_short_version_leaves_other_words_alone() {
+        assert_eq!(clean_name("Notes2 Viewer 2", Some("2")), "Notes2 Viewer");
+        assert_eq!(clean_name("7-Zip 24.09 (x64)", Some("24.09")), "7-Zip");
+    }
 
     #[test]
     fn version_and_name_cleanup() {

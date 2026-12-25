@@ -261,7 +261,7 @@ impl Target {
             ))
         })?;
         let release = package.release_psadt();
-        let detect = detection_script(&package.release_detection());
+        let detect = detection_script(&package);
         if detect.is_none() {
             log("adtwrap: no detection script in Release\\Detection; detection is not checked");
         }
@@ -288,7 +288,7 @@ impl Target {
                 "{version} has not been built; build it first to install it before this version"
             )));
         }
-        Ok((rel, detection_script(&p.release_detection())))
+        Ok((rel, detection_script(&p)))
     }
 
     /// Lays out a sandbox folder for this package under the sandbox root.
@@ -843,14 +843,35 @@ fn apply_findings(project: &mut Project, entries: &[UninstallEntry], when: &str)
         let Some(ParamValue::String(name)) = action.params.get("Name") else {
             continue;
         };
-        if shown.contains(&alnum(name)) {
+        let exact = action.params.iter().any(|(k, v)| {
+            k.eq_ignore_ascii_case("NameMatch")
+                && v.as_str().is_some_and(|m| m.eq_ignore_ascii_case("Exact"))
+        });
+        let wanted = alnum(name);
+        let finds = if exact {
+            entry.display_name.eq_ignore_ascii_case(name.trim())
+        } else if wanted.is_empty() {
+            // A name in other letters than English ones.
+            !name.trim().is_empty()
+                && entry
+                    .display_name
+                    .to_lowercase()
+                    .contains(&name.trim().to_lowercase())
+        } else {
+            shown.contains(&wanted)
+        };
+        if finds {
             notes.push(format!(
                 "The uninstall already finds \"{}\"",
                 entry.display_name
             ));
             continue;
         }
-        let name = short_name(&entry.display_name);
+        let name = if exact {
+            entry.display_name.clone()
+        } else {
+            short_name(&entry.display_name)
+        };
         notes.push(format!(
             "The uninstall now looks for \"{name}\" (was \"{}\")",
             match action.params.get("Name") {
@@ -1150,7 +1171,16 @@ pub fn check_sandbox_root(root: &Path) -> Result<()> {
     Ok(())
 }
 
-fn detection_script(dir: &Path) -> Option<PathBuf> {
+fn detection_script(package: &PackagePath) -> Option<PathBuf> {
+    let dir = package.release_detection();
+    // The one with the package's name: an older adtwrap left the script of a former name
+    // beside it.
+    if let Ok(pd) = ProjectDir::open(&package.project()) {
+        let named = dir.join(crate::build::detect_script_name(&pd.project));
+        if named.is_file() {
+            return Some(named);
+        }
+    }
     std::fs::read_dir(dir)
         .ok()?
         .flatten()

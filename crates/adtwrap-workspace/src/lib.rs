@@ -105,7 +105,8 @@ pub fn folder_name(s: &str) -> Result<String> {
         .collect();
     let cleaned = cleaned.trim_end_matches(['.', ' ']).to_string();
     let reserved = [
-        "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "LPT1", "LPT2", "LPT3",
+        "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
+        "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
     ];
     if cleaned.is_empty() || cleaned == "." || cleaned == ".." {
         return Err(Error::Invalid(format!(
@@ -141,7 +142,10 @@ mod tests {
         );
         assert_eq!(folder_name(" 7-Zip. ").unwrap(), "7-Zip");
         assert!(
-            folder_name("..").is_err() && folder_name("con").is_err() && folder_name("  ").is_err()
+            folder_name("..").is_err()
+                && folder_name("con").is_err()
+                && folder_name("lpt9").is_err()
+                && folder_name("  ").is_err()
         );
     }
 }

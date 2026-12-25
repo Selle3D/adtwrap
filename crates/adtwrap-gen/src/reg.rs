@@ -44,8 +44,9 @@ enum Op {
     },
 }
 
-/// Decodes a `.reg` file as Regedit writes it: UTF-16 with a BOM, or ANSI for REGEDIT4.
-pub fn decode(bytes: &[u8]) -> String {
+/// Decodes a `.reg` file as Regedit writes it: UTF-16 with a BOM, or ANSI for REGEDIT4,
+/// which `ansi` reads. One saved as UTF-8 by an editor is read as that.
+pub fn decode(bytes: &[u8], ansi: impl Fn(&[u8]) -> String) -> String {
     if bytes.starts_with(&[0xFF, 0xFE]) {
         let units: Vec<u16> = bytes[2..]
             .as_chunks::<2>()
@@ -55,7 +56,8 @@ pub fn decode(bytes: &[u8]) -> String {
             .collect();
         String::from_utf16_lossy(&units)
     } else {
-        String::from_utf8_lossy(bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes)).into_owned()
+        let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
+        std::str::from_utf8(bytes).map_or_else(|_| ansi(bytes), str::to_string)
     }
 }
 
@@ -192,8 +194,10 @@ fn short(key: &str) -> String {
         ("HKEY_USERS", "HKU"),
         ("HKEY_CURRENT_CONFIG", "HKCC"),
     ] {
-        if key.len() >= long.len() && key[..long.len()].eq_ignore_ascii_case(long) {
-            return format!("{s}{}", &key[long.len()..]);
+        if let Some((hive, rest)) = key.split_at_checked(long.len())
+            && hive.eq_ignore_ascii_case(long)
+        {
+            return format!("{s}{rest}");
         }
     }
     key.to_string()
@@ -295,12 +299,15 @@ fn parse(text: &str) -> Result<Vec<Op>, RegError> {
         message: message.into(),
     };
     let mut ops = Vec::new();
+    // The older format keeps text values as ANSI bytes, the newer as UTF-16.
+    let mut ansi = false;
     let mut key: Option<String> = None;
     for (n, line) in lines {
         if line.is_empty() || line.starts_with(';') {
             continue;
         }
         if line.starts_with("Windows Registry Editor") || line == "REGEDIT4" {
+            ansi = line == "REGEDIT4";
             continue;
         }
         if let Some(inner) = line.strip_prefix('[') {
@@ -342,7 +349,7 @@ fn parse(text: &str) -> Result<Vec<Op>, RegError> {
             ops.push(Op::DeleteValue { key: k, name });
             continue;
         }
-        let value = parse_value(data).map_err(|m| err(n, &m))?;
+        let value = parse_value(data, ansi).map_err(|m| err(n, &m))?;
         if matches!(ops.last(), Some(Op::CreateKey { key: last }) if *last == k) {
             ops.pop();
         }
@@ -390,7 +397,7 @@ fn utf16(bytes: &[u8]) -> String {
     String::from_utf16_lossy(&units)
 }
 
-fn parse_value(data: &str) -> Result<Value, String> {
+fn parse_value(data: &str, ansi: bool) -> Result<Value, String> {
     if data.starts_with('"') {
         let (s, _) = read_string(data).ok_or("unterminated string")?;
         return Ok(Value::String(s));
@@ -402,13 +409,21 @@ fn parse_value(data: &str) -> Result<Value, String> {
     }
     let (kind, hex) = data.split_once(':').ok_or("unknown value type")?;
     let bytes = hex_bytes(hex)?;
+    let text = |bytes: &[u8]| {
+        if ansi {
+            // Latin-1, which Western code pages share.
+            bytes.iter().map(|b| char::from(*b)).collect()
+        } else {
+            utf16(bytes)
+        }
+    };
     match kind {
         "hex" => Ok(Value::Binary(bytes)),
         "hex(2)" => Ok(Value::ExpandString(
-            utf16(&bytes).trim_end_matches('\0').to_string(),
+            text(&bytes).trim_end_matches('\0').to_string(),
         )),
         "hex(7)" => Ok(Value::MultiString(
-            utf16(&bytes)
+            text(&bytes)
                 .trim_end_matches('\0')
                 .split('\0')
                 .filter(|s| !s.is_empty())
@@ -437,6 +452,23 @@ fn parse_value(data: &str) -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The older format's text values are single bytes, and a key with other letters than
+    /// English ones where a hive's name would end is just a key.
+    #[test]
+    fn older_files_and_other_letters() {
+        let old = "REGEDIT4\n\n[HKEY_LOCAL_MACHINE\\SOFTWARE\\Malmö]\n\"P\"=hex(2):25,54,45,4d,50,25,5c,e5,00\n\"L\"=hex(7):61,00,62,00,00\n";
+        let c = convert(old, UserKeys::AllUsers).unwrap();
+        assert!(c.script.contains("%TEMP%\\å"), "{}", c.script);
+        assert!(
+            c.script.contains("'a', 'b'") || c.script.contains("'a','b'"),
+            "{}",
+            c.script
+        );
+        assert!(c.script.contains("HKLM\\SOFTWARE\\Malmö"), "{}", c.script);
+        let key = "HKEY_LOCAL_MACHINÅ\\x";
+        assert_eq!(short(key), key);
+    }
 
     const SAMPLE: &str = r#"Windows Registry Editor Version 5.00
 
@@ -540,7 +572,10 @@ mod tests {
             .into_iter()
             .chain("REGEDIT4".encode_utf16().flat_map(u16::to_le_bytes))
             .collect();
-        assert_eq!(decode(&bytes), "REGEDIT4");
+        let ansi = |b: &[u8]| b.iter().map(|b| char::from(*b)).collect::<String>();
+        assert_eq!(decode(&bytes, ansi), "REGEDIT4");
+        assert_eq!(decode("Malmö".as_bytes(), ansi), "Malmö");
+        assert_eq!(decode(b"Malm\xF6", ansi), "Malmö");
     }
 
     #[test]

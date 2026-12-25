@@ -97,9 +97,11 @@ pub fn apply_cleanup(
     project_dir: &Path,
     psadt_version: &str,
 ) -> Result<Vec<String>> {
-    let cleanup = cleanup_suggestions(company, project_dir, psadt_version)?;
-    let pd = adtwrap_core::ProjectDir::open(project_dir)?;
-    let _lock = crate::hold(&pd.root, &crate::Env::current())?;
+    // Read once more under the lock, so an edit made just before it is not written over.
+    let root = adtwrap_core::ProjectDir::open(project_dir)?.root;
+    let _lock = crate::hold(&root, &crate::Env::current())?;
+    let cleanup = cleanup_suggestions(company, &root, psadt_version)?;
+    let pd = adtwrap_core::ProjectDir::open(&root)?;
     let mut project = pd.project.clone();
     let mut added = Vec::new();
     for s in cleanup.suggestions {

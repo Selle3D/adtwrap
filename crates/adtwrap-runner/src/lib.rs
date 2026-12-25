@@ -571,12 +571,16 @@ pub struct Tool {
     pub what: String,
     /// The setup's file name in the package's Files folder.
     pub installer: String,
-    /// Its arguments, with `{out}` for the folder whose contents come back.
-    pub arguments: String,
+    /// Its arguments, with `{out}` for the folder whose contents come back. Each is tried
+    /// in turn until something comes back.
+    pub arguments: Vec<String>,
     /// It needs someone at the sandbox desktop: it runs as the signed-in user, with that
     /// user's administrator rights, and the sandbox window is shown.
     pub interactive: bool,
 }
+
+/// The exit code of a setup or step that was stopped because it did not end by itself.
+pub const TIMED_OUT: i64 = -2;
 
 /// Lays out a sandbox run of `tool` in `work`: the files of `files` (a package's Files
 /// folder) read-only, the setup run from there, nothing deployed and nothing recorded.
@@ -799,10 +803,9 @@ fn start_wsb(cli: &Path, config: &str) -> Result<String> {
         .ok_or_else(|| Error::Other(format!("wsb start gave no id: {started}")))
 }
 
-/// Opens the sandbox's window.
+/// Opens the sandbox's window, which stays open after adtwrap.
 fn connect_wsb(cli: &Path, id: &str) -> Result<()> {
-    hidden(Command::new(cli).args(["connect", "--id", id]))
-        .spawn()
+    adtwrap_process::spawn_apart(Command::new(cli).args(["connect", "--id", id]))
         .map(|_| ())
         .map_err(io(cli))
 }
@@ -1004,8 +1007,9 @@ pub struct SandboxSession {
     pub steps: u32,
 }
 
-/// How long one session step may take.
-const STEP_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+/// How long one session step may take: longer than the deployment in it, which `run.ps1`
+/// stops after 30 minutes and then still records.
+const STEP_TIMEOUT: Duration = Duration::from_secs(45 * 60);
 
 impl SandboxSession {
     /// Starts the sandbox for a session laid out by [`prepare_sandbox`] (its steps list is
@@ -1112,10 +1116,8 @@ impl SandboxSession {
         self.work.join("out").join(format!("step-{n}"))
     }
 
-    /// Replaces the package the sandbox sees with a new build: the folder is mapped live,
-    /// so the next step runs it.
-    /// Puts a new build into the session, with its detection script: the steps after this
-    /// detect with the script that belongs to the build. No script removes the old one.
+    /// Puts a new build into the session, with its detection script: the folder is mapped
+    /// live, so the next step runs it. The steps after this detect with the script that belongs to the build. No script removes the old one.
     pub fn update_package(&self, release: &Path, detection_script: Option<&Path>) -> Result<()> {
         if !release.join(LAUNCHER).is_file() {
             return Err(Error::NotBuilt(release.join(LAUNCHER)));
@@ -1290,7 +1292,7 @@ mod tests {
         let tool = Tool {
             what: "Unpacking the setup".into(),
             installer: "setup.exe".into(),
-            arguments: r#"/extract:"{out}""#.into(),
+            arguments: vec![r#"/extract:"{out}""#.into()],
             interactive: false,
         };
         let plan =

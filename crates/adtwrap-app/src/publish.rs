@@ -139,6 +139,7 @@ pub fn sccm_folder(
 /// reach it as environment variables, never as script text.
 const SITE_SESSION: &str = r#"
 $ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 $namespace = 'root\sms\site_' + $env:ADTWRAP_SITE_CODE
 $session = New-CimSession -ComputerName $env:ADTWRAP_SITE_SERVER -SessionOption (New-CimSessionOption -Protocol Dcom)
 try {
@@ -329,14 +330,14 @@ fn site_query_with(
         .output()
         .map_err(|e| Error::Other(format!("could not start PowerShell: {e}")))?;
     if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr);
+        let err = adtwrap_process::text(&out.stderr);
         let first = err.lines().map(str::trim).find(|l| !l.is_empty());
         return Err(Error::Other(format!(
             "could not read the {what} of site {code} on {server}: {}",
             first.unwrap_or("PowerShell failed")
         )));
     }
-    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    Ok(adtwrap_process::text(&out.stdout).trim().to_string())
 }
 
 /// What a console folder holds.

@@ -37,6 +37,10 @@ pub struct ToolOutcome {
 /// How long the setup may take; recording waits for someone to go through it.
 const LIMIT: Duration = Duration::from_secs(45 * 60);
 
+/// `STATUS_SYSTEM_INTEGRITY_POLICY_VIOLATION`, 0xC0E90002: Smart App Control or another code
+/// integrity policy blocked a file.
+const BLOCKED: i64 = 0xC0E9_0002_u32.cast_signed() as i64;
+
 /// Runs the package's setup in Windows Sandbox to unpack it or record an answer file, and
 /// copies what it wrote into Files: an unpacked setup into `Files\<setup>-unpacked`, an
 /// answer file to `Files\setup.iss` beside the setup, where InstallShield looks for it when
@@ -76,22 +80,29 @@ pub fn sandbox_tool(
     let (what, arguments, interactive) = match which {
         SandboxTool::Extract => (
             "Unpacking the setup",
-            framework.extract.ok_or_else(|| {
-                Error::Other(format!(
+            if framework.extract.is_empty() {
+                return Err(Error::Other(format!(
                     "adtwrap knows no way to unpack a {} setup",
                     framework.name
-                ))
-            })?,
+                )));
+            } else {
+                framework.extract.iter().map(ToString::to_string).collect()
+            },
             false,
         ),
         SandboxTool::Record => (
             "Recording an answer file",
-            framework.record.ok_or_else(|| {
-                Error::Other(format!(
-                    "a {} setup does not record an answer file",
-                    framework.name
-                ))
-            })?,
+            vec![
+                framework
+                    .record
+                    .ok_or_else(|| {
+                        Error::Other(format!(
+                            "a {} setup does not record an answer file",
+                            framework.name
+                        ))
+                    })?
+                    .to_string(),
+            ],
             true,
         ),
     };
@@ -121,7 +132,7 @@ pub fn sandbox_tool(
         &adtwrap_runner::Tool {
             what: what.into(),
             installer: installer.clone(),
-            arguments: arguments.into(),
+            arguments,
             interactive,
         },
         &work,
@@ -184,9 +195,13 @@ pub fn sandbox_tool(
                 }
             }
             if files.is_empty() {
-                return Err(Error::Other(format!(
-                    "the setup ended with {exit_code} and unpacked nothing; it may not carry an MSI, or need another way to unpack it"
-                )));
+                return Err(Error::Other(match exit_code {
+                    adtwrap_runner::TIMED_OUT => "the setup unpacked nothing and kept running, most likely with a window open; it needs another way to unpack it".into(),
+                    BLOCKED => "Windows blocked a file in the setup (0xC0E90002) and nothing was unpacked; Smart App Control does that to unsigned files: turn it off for the sandbox in Settings → Test and sandbox and try again".into(),
+                    _ => format!(
+                        "the setup ended with {exit_code} and unpacked nothing; it may not carry an MSI, or need another way to unpack it"
+                    ),
+                }));
             }
         }
     }

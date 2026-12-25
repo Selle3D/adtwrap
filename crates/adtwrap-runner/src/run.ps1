@@ -71,8 +71,10 @@ $copier = Start-Job -ScriptBlock {
                             $src.Position = $from
                             $dst.Position = $from - $skip
                             $src.CopyTo($dst)
+                            # What was read, not the length now: the log may have grown since.
+                            $from = $src.Position
                         }
-                        $copied[$f.Name] = $src.Length
+                        $copied[$f.Name] = $from
                     } finally { $dst.Dispose() }
                 } finally { $src.Dispose() }
             } catch { }
@@ -214,6 +216,8 @@ function Start-AsUser([string]$Exe, [string]$Arguments, [string]$WorkingDirector
 # How long a deployment step may take before it is stopped: an uninstaller waiting for an
 # app that is still open, or a dialog nobody answers, would otherwise hold the run for ever.
 $stepMinutes = 30
+# How long a setup may take to unpack.
+$toolMinutes = 10
 # The exit code a step that was stopped gets.
 $timedOut = -2
 
@@ -342,42 +346,52 @@ foreach ($step in $list) {
     # `Tool` runs the installer in Files with arguments from run\tool.json instead: to unpack
     # the MSI it carries, or to record an answer file on the sandbox desktop.
     $deploy = $step.kind -notin @('Detect', 'Snapshot', 'Launch', 'NewLogon', 'Tool')
-    if ($step.kind -eq 'Tool') {
-        $tool = Get-Content -LiteralPath 'C:\adtwrap\run\tool.json' -Raw | ConvertFrom-Json
-        $result = Join-Path $out 'result'
-        New-Item -ItemType Directory -Force -Path $result | Out-Null
-        $exe = Join-Path 'C:\adtwrap\package' ([string]$tool.installer)
-        $arguments = ([string]$tool.arguments).Replace('{out}', $result)
-        Write-Output "adtwrap: $($tool.what): $([string]$tool.installer) $arguments"
-        $clock = [Diagnostics.Stopwatch]::StartNew()
-        $code = -1
-        if ($tool.interactive) {
-            Write-Output 'adtwrap: the setup runs on the sandbox desktop; go through it there as for the deployment'
-            $code = Invoke-AsUser $exe $arguments 'C:\adtwrap\package' -Highest
-        } else {
-            $p = Start-Process -FilePath $exe -ArgumentList $arguments -WorkingDirectory 'C:\adtwrap\package' -PassThru
-            if ($p) {
-                $null = $p.Handle
-                $p.WaitForExit()
-                $code = [long]$p.ExitCode
-            }
-        }
-        $seconds = [math]::Round($clock.Elapsed.TotalSeconds, 1)
-        $files = @(Get-ChildItem -LiteralPath $result -Recurse -File -ErrorAction SilentlyContinue)
-        $passed = $files.Count -gt 0
-        $detail = if ($passed) {
-            "$($files.Count) file(s): " + (($files | Select-Object -First 8 | ForEach-Object { $_.FullName.Substring($result.Length + 1) }) -join ', ')
-        } else {
-            'the setup left nothing in the result folder'
-        }
-        Write-Output "adtwrap: exit code $code after $seconds s; $detail"
-    }
     $code = 0
     $seconds = $null
     $check = [string]$step.check
     $passed = $null
     $detail = $null
     $screenshot = $null
+    if ($step.kind -eq 'Tool') {
+        $tool = Get-Content -LiteralPath 'C:\adtwrap\run\tool.json' -Raw | ConvertFrom-Json
+        $result = Join-Path $out 'result'
+        New-Item -ItemType Directory -Force -Path $result | Out-Null
+        $exe = Join-Path 'C:\adtwrap\package' ([string]$tool.installer)
+        foreach ($try in @($tool.arguments)) {
+            $arguments = ([string]$try).Replace('{out}', $result)
+            Write-Output "adtwrap: $($tool.what): $([string]$tool.installer) $arguments"
+            $clock = [Diagnostics.Stopwatch]::StartNew()
+            $code = -1
+            if ($tool.interactive) {
+                Write-Output 'adtwrap: the setup runs on the sandbox desktop; go through it there as for the deployment'
+                $code = Invoke-AsUser $exe $arguments 'C:\adtwrap\package' -Highest
+            } else {
+                $p = Start-Process -FilePath $exe -ArgumentList $arguments -WorkingDirectory 'C:\adtwrap\package' -PassThru
+                if ($p) {
+                    $null = $p.Handle
+                    # A setup that does not know the switch opens a window nobody sees.
+                    if ($p.WaitForExit($toolMinutes * 60 * 1000)) {
+                        $code = [long]$p.ExitCode
+                    } else {
+                        & taskkill.exe /PID $p.Id /T /F | Out-Null
+                        Write-Output "adtwrap: stopped after $toolMinutes minutes: it was still running, waiting for something"
+                        $code = $timedOut
+                    }
+                }
+            }
+            $seconds = [math]::Round($clock.Elapsed.TotalSeconds, 1)
+            $files = @(Get-ChildItem -LiteralPath $result -Recurse -File -ErrorAction SilentlyContinue)
+            $passed = $files.Count -gt 0
+            $detail = if ($passed) {
+                "$($files.Count) file(s): " + (($files | Select-Object -First 8 | ForEach-Object { $_.FullName.Substring($result.Length + 1) }) -join ', ')
+            } else {
+                'the setup left nothing in the result folder'
+            }
+            Write-Output "adtwrap: exit code $code after $seconds s; $detail"
+            # 0xC0E90002: Windows blocked a file in the setup, as it would with any switch.
+            if ($passed -or $code -eq -1058471934) { break }
+        }
+    }
     $program = $null
     $running = @()
     if ($check -in @('repair', 'close_running', 'launch')) {

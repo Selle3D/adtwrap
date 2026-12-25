@@ -70,7 +70,7 @@ Project arguments default to the current folder.
 | `inspect <installer>` | Show what adtwrap reads from an installer. |
 | `validate [project] [--strict]` | Check a project; exits non-zero on errors (on warnings too with `--strict`). |
 | `build [project] [--psadt-version] [--source auto\|local-module\|download] [--note "text"]` | Build `Release\`. `--note` adds a line to the changelog. |
-| `test [project] [--place sandbox\|local] [--steps] [--previous] [--check] [--apply-findings] [--network] [--keep-open] [--no-footprint] [--prerequisites-missing]` | Run the built package. `local` installs on this machine. A sandbox run installs the package's prerequisites before the first step unless `--prerequisites-missing` is given. |
+| `test [project] [--place sandbox\|local] [--steps] [--previous] [--check] [--apply-findings] [--network] [--keep-open] [--no-footprint] [--prerequisites-missing]` | Run the built package. `local` installs on this machine. A sandbox run installs the package's prerequisites before the first step unless `--prerequisites-missing` is given. Exits non-zero when a step or check failed or the uninstall left something behind. |
 | `new-version <project> <version> [--from file]` | Start a new version from the previous one. |
 | `sandbox start` / `step` / `changes` / `update` / `connect` / `status` / `end` | One sandbox that stays open between steps (see Sessions). |
 | `sandbox unpack [project]` / `sandbox record [project]` | Run the package's EXE setup in a sandbox of its own: unpack the MSI it carries into `Files\<setup>-unpacked`, or record an InstallShield `setup.iss` into Files while you go through the setup. |
@@ -236,7 +236,7 @@ Network access in the sandbox is off by default; Settings → Test and sandbox t
 - **Unpacking and recording.** For an EXE setup the Actions step lists its framework's
   switches (install folder, log, components and tasks, answer file) under the install step,
   and can run the setup in a sandbox of its own: "Unpack in Windows Sandbox" (Advanced
-  Installer `/extract`, InstallShield `/extract_all`) brings the MSI it
+  Installer `/extract`, InstallShield `/b`, or `/extract_all` for InstallScript ones) brings the MSI it
   carries back into `Files\<setup>-unpacked`, nothing installed; "Record setup.iss in Windows
   Sandbox" opens an InstallShield setup on the sandbox desktop with `/r`, you go through it, and
   `setup.iss` comes back into Files beside the setup, where `/s` alone finds it.
@@ -254,6 +254,9 @@ Network access in the sandbox is off by default; Settings → Test and sandbox t
 & $a sandbox step uninstall   # fails if something is left behind
 & $a sandbox end              # closes the sandbox
 ```
+
+  A step ends with exit code 1 when the deployment failed (a restart asked for, 3010 or 1641,
+  is a success), its check did not pass or something was left behind, so a script can stop.
 
 ### How the script is made
 

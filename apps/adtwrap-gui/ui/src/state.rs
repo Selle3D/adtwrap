@@ -439,6 +439,10 @@ pub struct Ctx {
     pub step: RwSignal<Step>,
     pub span: RwSignal<Option<String>>,
     pub save: RwSignal<Save>,
+    /// The template open under Settings, and its saves (see `templates::Tp`).
+    pub template_open: RwSignal<Option<crate::dto::TemplateView>>,
+    pub template_conflict: RwSignal<bool>,
+    pub template_queue: StoredValue<(u64, u64)>,
     pub modal: RwSignal<Modal>,
     pub toast: RwSignal<Option<Toast>>,
     /// An error that stays at the bottom right until it is closed; see [`Ctx::fail`].
@@ -588,6 +592,9 @@ impl Ctx {
             step: RwSignal::new(Step::General),
             span: RwSignal::new(None),
             save: RwSignal::new(Save::Saved),
+            template_open: RwSignal::new(None),
+            template_conflict: RwSignal::new(false),
+            template_queue: StoredValue::new((0, 0)),
             modal: RwSignal::new(Modal::None),
             toast: RwSignal::new(None),
             alert: RwSignal::new(None),
@@ -1101,23 +1108,72 @@ impl Ctx {
     }
 
     /// Saves what is still waiting: the project's last edits and NOTES.md. Everything that
-    /// replaces the open package (close, open, company switch, reload, quit) awaits it.
-    pub async fn flush(self) {
-        for (what, why) in self.flush_quiet().await {
-            self.fail(format!(
-                "{} was not saved: {why}",
-                crate::docfile::capital(&what)
-            ));
+    /// replaces the open package (close, open, company switch, quit) awaits it, through
+    /// [`Ctx::may_leave`]. What was not saved, and why, is returned.
+    async fn flush(self) -> Vec<(String, String)> {
+        let mut unsaved = self.flush_quiet().await;
+        if let Err(why) = self.flush_project().await {
+            unsaved.insert(0, ("the package".to_string(), why));
         }
+        unsaved
     }
 
-    /// Like [`Ctx::flush`]; what of the company's files waiting was not saved, and why, is
-    /// returned instead of said.
-    async fn flush_quiet(self) -> Vec<(String, String)> {
-        if let Some((dir, text)) = self.take_notes() {
-            self.save_notes(dir, text).await;
+    /// Saves what is waiting before something that drops it, trying a save that failed
+    /// once more. When it still cannot be saved the packager is asked; `false`: stay, so
+    /// nothing is lost. `ok` is the button that goes on without saving.
+    async fn may_leave(self, ok: &str) -> bool {
+        const TITLE: &str = "Changes not saved";
+        let unsaved = self.flush().await;
+        if unsaved.is_empty() {
+            return true;
         }
+        let what = unsaved
+            .iter()
+            .map(|(what, why)| format!("{} was not saved: {why}", crate::docfile::capital(what)))
+            .collect::<Vec<_>>()
+            .join("\n");
+        self.log(what.clone());
+        let yes = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let answer = yes.clone();
+        self.confirm_danger(
+            TITLE,
+            format!("{what}\n\nGoing on loses these changes. Cancel keeps them here, to save again with Ctrl+S."),
+            ok,
+            move || answer.store(true, std::sync::atomic::Ordering::Relaxed),
+        );
+        // The dialog closes and its action runs in one go, so the answer is in once it is gone.
+        while self
+            .modal
+            .with_untracked(|m| matches!(m, Modal::Confirm { title, .. } if title == TITLE))
+        {
+            pause(50).await;
+        }
+        yes.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Saves the project before the backend rewrites its file. `false`, and said, when it
+    /// cannot be saved: the rewrite would start from an older project than the window
+    /// shows, and the edits would be gone once it is read again.
+    pub async fn saved(self) -> bool {
+        self.save_now().await;
+        if let Save::Failed(why) = self.save.get_untracked() {
+            self.fail(format!(
+                "Not done: the latest changes could not be saved ({why})"
+            ));
+            return false;
+        }
+        true
+    }
+
+    /// Saves NOTES.md and the company's files that are waiting; what was not saved, and
+    /// why, is returned.
+    async fn flush_quiet(self) -> Vec<(String, String)> {
         let mut unsaved = Vec::new();
+        if let Some((dir, text)) = self.take_notes()
+            && let Err(why) = self.save_notes(dir, text).await
+        {
+            unsaved.push(("NOTES.md".to_string(), why));
+        }
         for doc in self.docs.get_value() {
             if let Some(text) = doc.take_pending()
                 && let Err(why) = doc.write(text).await
@@ -1125,16 +1181,26 @@ impl Ctx {
                 unsaved.push((doc.what(), why));
             }
         }
-        self.flush_project().await;
         unsaved
     }
 
-    /// Saves the project's last edits now, if any wait.
-    async fn flush_project(self) {
-        if self.save.get_untracked() == Save::Pending {
+    /// Saves the project if an edit is waiting or its last save failed.
+    async fn flush_project(self) -> Result<(), String> {
+        loop {
+            // Read-only, a package has nothing of its own to save.
+            if self.project_dir().is_none()
+                || self.read_only()
+                || self.save.get_untracked() == Save::Saved
+            {
+                return Ok(());
+            }
             // The debounce timer finds a newer generation and does nothing.
             self.generation.update_value(|n| *n += 1);
             self.save_now().await;
+            // Still waiting: an edit came in during the save, which goes too.
+            if let Save::Failed(why) = self.save.get_untracked() {
+                return Err(why);
+            }
         }
     }
 
@@ -1201,7 +1267,11 @@ impl Ctx {
                 if me.notes_gen.get_value() == n
                     && let Some((dir, text)) = me.take_notes()
                 {
-                    spawn_local(async move { me.save_notes(dir, text).await });
+                    spawn_local(async move {
+                        if let Err(why) = me.save_notes(dir, text).await {
+                            me.say(why);
+                        }
+                    });
                 }
             },
             Duration::from_millis(600),
@@ -1231,7 +1301,7 @@ impl Ctx {
         pending
     }
 
-    async fn save_notes(self, dir: String, text: String) {
+    async fn save_notes(self, dir: String, text: String) -> Result<(), String> {
         match api::run(
             "notes_save",
             json!({ "project_dir": dir, "text": text.clone() }),
@@ -1247,10 +1317,15 @@ impl Ctx {
                         o.notes = text
                     }
                 });
+                Ok(())
             }
             Err(e) => {
                 self.notes_state.set("not saved");
-                self.say(e);
+                // Kept for the next save, unless something newer was typed.
+                self.notes_pending.update_value(|p| {
+                    p.get_or_insert((dir, text));
+                });
+                Err(e)
             }
         }
     }
@@ -1267,6 +1342,7 @@ impl Ctx {
         let (Some(dir), Some(project)) = (self.project_dir(), self.project.get_untracked()) else {
             return;
         };
+        let generation = self.generation.get_value();
         let mut keys = Vec::new();
         self.pending_keys.update_value(|k| keys = std::mem::take(k));
         let unkeyed = self.pending_unkeyed.get_value();
@@ -1285,20 +1361,29 @@ impl Ctx {
             self.saving.set_value(false);
             match saved {
                 Ok(written) => {
-                    self.disk.set_value(Some(written.clone()));
+                    let edited = self
+                        .project
+                        .with_untracked(|p| p.as_ref() != Some(&project));
+                    // What the next save is compared with. After an edit meanwhile that is
+                    // what the window sent: compared with the file, changes from outside
+                    // that the window does not show would look taken back by the edit.
+                    self.disk.set_value(Some(if edited {
+                        project.clone()
+                    } else {
+                        written.clone()
+                    }));
                     // The file had changes from outside the window: they were kept, and the
                     // window shows them now, unless an edit came in meanwhile.
-                    if written != project
-                        && self
-                            .project
-                            .with_untracked(|p| p.as_ref() == Some(&project))
-                    {
+                    if written != project && !edited {
                         self.project.set(Some(written));
                         self.note(
                             "adtwrap.toml was changed outside the window; those changes are kept",
                         );
                     }
-                    self.save.set(Save::Saved);
+                    // An edit that came in during the save waits for its own.
+                    if self.generation.get_value() == generation {
+                        self.save.set(Save::Saved);
+                    }
                     // The admin center values on the Publish step are read from the file.
                     if self.step.get_untracked() == Step::Publish {
                         self.load_release(false);
@@ -1494,7 +1579,9 @@ impl Ctx {
         // packages, say), with whatever it last answered still in it.
         self.modal.set(Modal::None);
         spawn_local(async move {
-            self.close_package().await;
+            if !self.close_package().await {
+                return;
+            }
             match api::call::<Settings>("company_use", json!({ "name": name })).await {
                 Ok(s) => {
                     self.set_settings(s);
@@ -1813,7 +1900,9 @@ impl Ctx {
         then: impl FnOnce(Ctx) + 'static,
     ) {
         spawn_local(async move {
-            self.flush().await;
+            if !self.may_leave("Open without saving").await {
+                return;
+            }
             self.remember_step();
             match api::call::<OpenView>(
                 "open_project",
@@ -1840,6 +1929,7 @@ impl Ctx {
                     self.preview.set(None);
                     self.shown_file.set(files::SCRIPT.to_string());
                     self.save.set(Save::Saved);
+                    self.take_notes();
                     self.notes_state.set("saved");
                     self.test_info.set(None);
                     self.build_log.set(Vec::new());
@@ -1949,7 +2039,17 @@ impl Ctx {
         if let Some(dir) = self.project_dir() {
             // The step stays as it is: a reload never moves the window to another step.
             spawn_local(async move {
-                self.flush().await;
+                // What cannot be saved stays in the window rather than being read over.
+                let unsaved = self.flush().await;
+                if !unsaved.is_empty() {
+                    for (what, why) in unsaved {
+                        self.fail(format!(
+                            "{} was not saved: {why}",
+                            crate::docfile::capital(&what)
+                        ));
+                    }
+                    return;
+                }
                 if let Ok(o) = api::call::<OpenView>(
                     "open_project",
                     json!({ "project_dir": dir, "mode": "normal" }),
@@ -2015,16 +2115,23 @@ impl Ctx {
         });
     }
 
-    /// Saves what is pending, then closes the package and releases its lock.
-    pub async fn close_package(self) {
-        self.flush().await;
+    /// Saves what is pending, then closes the package and releases its lock. `false` when
+    /// something could not be saved and the packager chose to stay.
+    pub async fn close_package(self) -> bool {
+        if !self.may_leave("Close without saving").await {
+            return false;
+        }
+        // What was given up goes with the package.
+        self.take_notes();
         self.remember_step();
         let _ = api::run("close_project", api::None {}).await;
         self.open.set(None);
         self.project.set(None);
+        self.save.set(Save::Saved);
         self.preview.set(None);
         self.clear_history();
         self.catalog_follows();
+        true
     }
 
     /// Re-reads the test runs of the open package and the sandbox session.
@@ -2044,8 +2151,6 @@ impl Ctx {
         });
     }
 
-    /// Reads what the last build left in Release. `opening`: the package was just opened,
-    /// and a release built from the project as it is on disk counts as up to date.
     /// Reads the files `wanted` (role and name) as the last build wrote them, for the
     /// Changes tab of the Build step.
     pub fn load_built_files(self, wanted: Vec<(String, String)>) {
@@ -2068,6 +2173,8 @@ impl Ctx {
         });
     }
 
+    /// Reads what the last build left in Release. `opening`: the package was just opened,
+    /// and a release built from the project as it is on disk counts as up to date.
     pub fn load_release(self, opening: bool) {
         let Some(dir) = self.project_dir() else {
             return;
@@ -2111,7 +2218,16 @@ impl Ctx {
 
     fn quit_now(self) {
         spawn_local(async move {
-            self.flush().await;
+            // The window closes on its own after a while. Not while something is saved or
+            // asked about: a share that is away takes its time to say so.
+            if self.save.get_untracked() != Save::Saved
+                || self.notes_pending.with_value(Option::is_some)
+            {
+                let _ = api::run("close_wait", api::None {}).await;
+            }
+            if !self.may_leave("Close without saving").await {
+                return;
+            }
             let _ = api::run("quit", api::None {}).await;
         });
     }

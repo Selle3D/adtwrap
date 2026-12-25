@@ -108,7 +108,8 @@ pub fn render_tagged(project: &Project, generator: &str, style: Style) -> Tagged
         for (l, parts) in rule_body(rule) {
             let mut keys = vec![whole.to_string()];
             keys.extend(parts.iter().map(|p| format!("{whole}.{p}")));
-            out.push_keys(&format!("    {l}\r\n"), &keys);
+            // A line may be a whole script, kept as it is written (`script_lines`).
+            out.push_keys(&format!("    {}\r\n", l.replace('\n', "\r\n")), &keys);
         }
         out.push_keys("}\r\n", &[whole]);
     };
@@ -161,12 +162,48 @@ pub fn render_tagged(project: &Project, generator: &str, style: Style) -> Tagged
     out.finish()
 }
 
+/// What to return for a version check. A version that is not there matches nothing:
+/// PowerShell counts `$null` as less than, and not equal to, every version, so those
+/// checks ask for the version first.
 fn version_compare(left: &str, op: VersionOp, right: &str) -> String {
-    format!(
+    if !has_version(right) {
+        return NOT_A_VERSION.into();
+    }
+    let compare = format!(
         "(ConvertTo-DetectVersion {left}) {} (ConvertTo-DetectVersion {})",
         op.powershell(),
         quote(right)
-    )
+    );
+    match op {
+        VersionOp::LessThan | VersionOp::LessThanOrEqual | VersionOp::NotEquals => {
+            format!("$null -ne (ConvertTo-DetectVersion {left}) -and {compare}")
+        }
+        VersionOp::Equals | VersionOp::GreaterThan | VersionOp::GreaterThanOrEqual => compare,
+    }
+}
+
+/// Whether the scripts' `ConvertTo-DetectVersion` reads a version out of `s`: its first
+/// number with up to three more after dots, each one that fits.
+pub fn has_version(s: &str) -> bool {
+    let Some(at) = s.find(|c: char| c.is_ascii_digit()) else {
+        return false;
+    };
+    s[at..]
+        .split('.')
+        .take(4)
+        .map(|part| {
+            let end = part
+                .find(|c: char| !c.is_ascii_digit())
+                .unwrap_or(part.len());
+            (&part[..end], end == part.len())
+        })
+        // The version ends at the first part that is not a number from end to end.
+        .scan(true, |more, (digits, whole)| {
+            let go = *more && !digits.is_empty();
+            *more = whole;
+            go.then_some(digits)
+        })
+        .all(|digits| digits.parse::<i32>().is_ok())
 }
 
 /// The parts of a rule (`check`, `op`, ...) that change a line, beside the rule itself.
@@ -252,11 +289,23 @@ pub(crate) fn rule_body(rule: &DetectionRule) -> Vec<(String, Parts)> {
                 }
                 RegistryCheck::StringEquals => {
                     out.push(read);
-                    out.push(ret(format!("return [string]$value -eq {}", quote(data))));
+                    // A value that is not there would equal an empty text.
+                    let there = if data.is_empty() {
+                        "$null -ne $value -and "
+                    } else {
+                        ""
+                    };
+                    out.push(ret(format!(
+                        "return {there}[string]$value -eq {}",
+                        quote(data)
+                    )));
                 }
                 RegistryCheck::StringNotEquals => {
                     out.push(read);
-                    out.push(ret(format!("return [string]$value -ne {}", quote(data))));
+                    out.push(ret(format!(
+                        "return $null -ne $value -and [string]$value -ne {}",
+                        quote(data)
+                    )));
                 }
                 RegistryCheck::Version(op) => {
                     out.push(read);
@@ -287,7 +336,7 @@ pub(crate) fn rule_body(rule: &DetectionRule) -> Vec<(String, Parts)> {
             wow6432,
         } => {
             let folder = if *wow6432 {
-                path.replace("%ProgramFiles%", "%ProgramFiles(x86)%")
+                x86_folder(path)
             } else {
                 path.clone()
             };
@@ -336,8 +385,8 @@ pub(crate) fn rule_body(rule: &DetectionRule) -> Vec<(String, Parts)> {
         DetectionRule::Script { script } => {
             let mut out: Vec<(String, Parts)> = vec![("$output = & {".to_string(), &[])];
             out.extend(
-                script
-                    .lines()
+                script_lines(script)
+                    .into_iter()
                     .map(|l| (format!("    {l}"), &["script"] as Parts)),
             );
             out.push(("}".into(), &[]));
@@ -349,6 +398,20 @@ pub(crate) fn rule_body(rule: &DetectionRule) -> Vec<(String, Parts)> {
 
 /// What a numeric check with no number to compare with returns: not installed.
 const NOT_A_NUMBER: &str = "return $false  # the value to compare with is not a number";
+
+/// What a version check with no version to compare with returns: not installed.
+const NOT_A_VERSION: &str = "$false  # the value to compare with is not a version";
+
+/// The lines of a packager's script, to be indented one by one. A script with a
+/// here-string comes as a single piece with `\n` in it, so only its first line is
+/// indented: its closing mark must start a line, and its text is data.
+pub(crate) fn script_lines(script: &str) -> Vec<String> {
+    let here = script
+        .lines()
+        .any(|l| l.trim_end().ends_with("@'") || l.trim_end().ends_with("@\""));
+    let lines: Vec<String> = script.lines().map(str::to_string).collect();
+    if here { vec![lines.join("\n")] } else { lines }
+}
 
 /// A finite decimal number, as PowerShell reads it.
 pub fn number(s: &str) -> Option<f64> {
@@ -368,9 +431,25 @@ fn wow_key(key: &str) -> String {
     }
 }
 
-/// A property access that survives names with spaces or dots.
+/// `path` with `%ProgramFiles%`, however it is written, as the 32-bit folder.
+fn x86_folder(path: &str) -> String {
+    const NAME: &str = "%ProgramFiles%";
+    let mut out = String::with_capacity(path.len() + 6);
+    let mut rest = path;
+    // ASCII lower case keeps every byte where it was.
+    while let Some(at) = rest.to_ascii_lowercase().find("%programfiles%") {
+        out.push_str(&rest[..at]);
+        out.push_str("%ProgramFiles(x86)%");
+        rest = &rest[at + NAME.len()..];
+    }
+    out + rest
+}
+
+/// A property access that survives names with spaces or dots, or that start with a digit.
 fn ps_member(name: &str) -> String {
-    if name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+    if name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && !name.starts_with(|c: char| c.is_ascii_digit())
+    {
         name.to_string()
     } else {
         quote(name)
@@ -703,6 +782,113 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    /// Rules about something that is not on the computer, or that compare with nothing,
+    /// never say it is installed; the scripts run whatever the value is called and
+    /// whatever strings a script rule holds.
+    #[test]
+    fn what_is_not_there_is_not_installed() {
+        if !cfg!(windows) {
+            return;
+        }
+        let registry = |key: &str, value: &str, check: RegistryCheck, data: &str| {
+            let mut p = Project::new(App::new("V", "App", "1.0"));
+            p.detection.push(DetectionRule::Registry {
+                hive: "HKLM".into(),
+                key: key.into(),
+                value: Some(value.into()),
+                check,
+                data: Some(data.into()),
+                wow6432: false,
+            });
+            p
+        };
+        const NONE: &str = r"SOFTWARE\adtwrap-is-not-here";
+        const NT: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
+        let version = RegistryCheck::Version;
+        let mut here = registry(NT, "CurrentVersion", version(VersionOp::LessThan), "999.0");
+        here.detection.push(DetectionRule::Script {
+            script: "$text = @'\n  one\n'@\nif ($text -eq '  one') { 'yes' }".into(),
+        });
+        let file = |op: VersionOp| {
+            let mut p = Project::new(App::new("V", "App", "1.0"));
+            p.detection.push(DetectionRule::File {
+                path: r"C:\Windows\System32".into(),
+                // There, but without a version.
+                file: r"drivers\etc\hosts".into(),
+                check: FileCheck::Version(op),
+                value: Some("nothing".into()),
+                wow6432: false,
+            });
+            p
+        };
+        for (p, installed) in [
+            (
+                registry(NONE, "7zip", version(VersionOp::LessThan), "2.0"),
+                false,
+            ),
+            (
+                registry(NONE, "Ver", version(VersionOp::LessThanOrEqual), "2.0"),
+                false,
+            ),
+            (
+                registry(NONE, "Ver", version(VersionOp::NotEquals), "2.0"),
+                false,
+            ),
+            (
+                registry(NONE, "Ver", version(VersionOp::GreaterThanOrEqual), ""),
+                false,
+            ),
+            (
+                registry(NONE, "Ver", RegistryCheck::StringNotEquals, "x"),
+                false,
+            ),
+            (
+                registry(NONE, "Ver", RegistryCheck::StringEquals, ""),
+                false,
+            ),
+            (
+                registry(NT, "ProductName", RegistryCheck::StringNotEquals, "x"),
+                true,
+            ),
+            (file(VersionOp::GreaterThanOrEqual), false),
+            (here, true),
+        ] {
+            let said = if installed { "Installed" } else { "" };
+            assert_eq!(
+                run(&render(&p, "t")),
+                (0, said.to_string()),
+                "{:?}",
+                p.detection
+            );
+        }
+    }
+
+    #[test]
+    fn program_files_is_found_however_it_is_written() {
+        assert_eq!(x86_folder(r"%PROGRAMFILES%\Å"), r"%ProgramFiles(x86)%\Å");
+        assert_eq!(
+            x86_folder(r"%ProgramFiles(x86)%\A"),
+            r"%ProgramFiles(x86)%\A"
+        );
+    }
+
+    #[test]
+    fn a_version_is_read_as_the_script_reads_it() {
+        for s in [
+            "2",
+            "24.09",
+            "v1.2.3-beta",
+            "1.2.3.4.99999999999",
+            "1.",
+            "7.x",
+        ] {
+            assert!(has_version(s), "{s}");
+        }
+        for s in ["", "abc", "99999999999.1", "1.99999999999"] {
+            assert!(!has_version(s), "{s}");
         }
     }
 

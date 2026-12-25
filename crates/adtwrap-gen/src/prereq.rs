@@ -27,6 +27,9 @@ pub(crate) fn found_block(i: usize, p: &Prerequisite) -> Vec<KeyedLine> {
             "    $ErrorActionPreference = 'SilentlyContinue'".into(),
             k(&[]),
         ),
+        // The toolkit's strict mode makes a value that is not there an error, and a rule
+        // that says it should not be there would never match.
+        ("    Set-StrictMode -Off".into(), k(&[])),
         ("    try".into(), k(&[])),
         ("    {".into(), k(&[])),
     ];
@@ -147,7 +150,8 @@ pub fn install_script(project: &Project, files: &str) -> Option<String> {
             None => lines.extend(body),
         }
     }
-    let mut text = lines.join("\r\n");
+    // A rule's script may be one piece with line breaks of its own.
+    let mut text = lines.join("\n").replace('\n', "\r\n");
     text.push_str("\r\n");
     Some(text)
 }
