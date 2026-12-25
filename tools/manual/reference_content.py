@@ -186,8 +186,8 @@ CHAPTERS = [
                     ("Search", "Searches the winget source by name or WinGet ID (Enter searches). The hits are listed with "
                                "name, ID and latest version; click a row, or Tab to it and press Enter, to pick it."),
                     ("Version and installer type", "The version to package and, optionally, the installer type. Without a "
-                                                   "type an MSI is asked for first, then whatever winget picks; a machine-wide "
-                                                   "installer comes first."),
+                                                   "type an MSI is asked for first (WinGet lists one built with WiX as "
+                                                   "<i>wix</i>), then whatever winget picks; a machine-wide installer comes first."),
                     ("Download", "<b>winget download</b> fetches the installer and checks its SHA-256 against the manifest. "
                                  "The package is then made as from a chosen installer, with the manifest's publisher, name, "
                                  "version and architecture. An EXE's silent switches become the install step's arguments and "
@@ -638,8 +638,9 @@ CHAPTERS = [
                                     "step through the runs."),
                     ("Log", "Follows a test, a session step or Build and test as it runs: what is going on and for how "
                             "long, the run's steps as a timeline (done, running, failed, with exit code, detection and "
-                            "changes), then the toolkit's log. When the run is recorded the pane shows its details; a "
-                            "failed run stays on the log."),
+                            "changes), then the toolkit's log. When the run is recorded the pane shows its details, "
+                            "also when a step failed; a run that could not be completed stays on the log, which "
+                            "says why."),
                     ("Script", "The live preview, as on the other steps."),
                 ],
             },

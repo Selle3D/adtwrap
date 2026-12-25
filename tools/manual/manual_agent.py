@@ -464,10 +464,14 @@ def tour(w: Window) -> dict[str, str]:
     for step, name in STEPS:
         w.step(step)
         if step == "Publish":
-            # The scenario publishes to Intune: its tab, and its values in the pane.
-            w.click("Intune", "[role=tab][id^=publish-tab]", exact=False)
+            # The scenario publishes to Intune: its tab, and its values in the pane. A
+            # company with Intune off has no such tab; the step is pictured all the same.
+            try:
+                w.click("Intune", "[role=tab][id^=publish-tab]", exact=False)
+            except RuntimeError as e:
+                print(f"  skipped the Intune tab: {e}")
             # The click scrolled the step to the tab; the shot starts at the checklist.
-            w.js("document.querySelector('.view.editor > .panel').scrollTop = 0")
+            w.js("(() => { const p = document.querySelector('.view.editor > .panel'); if (p) p.scrollTop = 0; })()")
             w.settle(0.5)
         take(name)
         if step == "Build":

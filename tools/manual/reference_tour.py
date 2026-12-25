@@ -268,25 +268,32 @@ class Tour:
         self.safe("build changes", self.build_changes)
 
     def build_changes(self) -> None:
-        """A change after the build, as the Changes tab shows it; then cleared again, so
-        the rest of the tour sees the package as built. Undo is not used: it could take
-        back more than this one edit."""
+        """A change after the build, as the Changes tab shows it; then cleared again, also
+        when a part of this fails, so the rest of the tour sees the package as built. Undo
+        is not used: it could take back more than this one edit. A package with a custom
+        message of its own is left alone, as clearing the field would take that away."""
         w = self.w
         field = "[aria-label='Custom message in the dialog']"
+        value = f"document.querySelector({json.dumps(field)}).value"
         w.step("Behaviour")
-        w.type_into(field, "Please save your work first.")
-        w.settle(1.5)
-        w.step("Build")
-        w.click("Changes", f"{SIDE} [role=tab]")
-        w.wait_for(f"document.querySelector('{SIDE} .chg-file')", 15)
-        w.settle(1)
-        self.full("r19c_build_changes", SIDE)
-        w.step("Behaviour")
-        w.js(f"document.querySelector({json.dumps(field)}).focus(); document.querySelector({json.dumps(field)}).select()")
-        w.key("Backspace", "Backspace", 8)
-        w.settle(1.5)
-        if w.js(f"document.querySelector({json.dumps(field)}).value"):
-            raise RuntimeError("the custom message could not be cleared")
+        if w.js(value):
+            raise RuntimeError("the package has a custom message of its own")
+        try:
+            w.type_into(field, "Please save your work first.")
+            w.settle(1.5)
+            w.step("Build")
+            w.click("Changes", f"{SIDE} [role=tab]")
+            w.wait_for(f"document.querySelector('{SIDE} .chg-file')", 15)
+            w.settle(1)
+            self.full("r19c_build_changes", SIDE)
+        finally:
+            w.step("Behaviour")
+            if w.js(value):
+                w.js(f"document.querySelector({json.dumps(field)}).focus(); document.querySelector({json.dumps(field)}).select()")
+                w.key("Backspace", "Backspace", 8)
+                w.settle(1.5)
+            if w.js(value):
+                raise RuntimeError("the custom message could not be cleared")
         w.step("Build")
         w.click("Changes", f"{SIDE} [role=tab]")
         w.wait_for(f"!document.querySelector('{SIDE} .chg-file')", 15)
