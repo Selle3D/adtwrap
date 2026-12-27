@@ -43,6 +43,8 @@ const SIGNED_KINDS: &[&str] = &["ps1", "psm1", "psd1", "ps1xml", "dll", "exe"];
 pub enum Error {
     #[error("{0}: {1}")]
     Io(String, std::io::Error),
+    #[error("\"{0}\" is not a PSAppDeployToolkit version: it has to be a folder name, not a path")]
+    Version(String),
     #[error("PSAppDeployToolkit {0} is not installed as a PowerShell module")]
     NoLocalModule(String),
     #[error("New-ADTTemplate failed: {0}")]
@@ -137,6 +139,13 @@ fn version_dir(cache: &Path, version: &str) -> PathBuf {
     cache.join("psadt").join(version)
 }
 
+/// Whether `version` names one folder, as it does in the cache and in the module folders. It
+/// may come from a company's shared settings, and joined to a folder a path would lead out of
+/// it: to a module of someone else's, which would be imported, or to another computer.
+fn is_folder_name(version: &str) -> bool {
+    !version.contains(['/', '\\', ':', '\0']) && !version.chars().all(|c| matches!(c, '.' | ' '))
+}
+
 /// Where the packager's records of verified toolkits are kept: per user, whatever cache
 /// folder the settings name. A new toolkit is built and verified here too.
 pub fn records_dir() -> PathBuf {
@@ -159,6 +168,9 @@ fn acquire_with(
     records: &Path,
     now: &str,
 ) -> Result<Toolkit> {
+    if !is_folder_name(version) {
+        return Err(Error::Version(version.into()));
+    }
     if let Some(t) = checked_cache(cache, records, version)? {
         return Ok(t);
     }
@@ -194,6 +206,9 @@ fn acquire_with(
 
 /// A toolkit already in the cache, if complete.
 pub fn cached(cache: &Path, version: &str) -> Option<Toolkit> {
+    if !is_folder_name(version) {
+        return None;
+    }
     let dir = version_dir(cache, version);
     let marker = std::fs::read_to_string(dir.join(MARKER)).ok()?;
     let mut t: Toolkit = serde_json::from_str(&marker).ok()?;
@@ -1174,6 +1189,62 @@ mod tests {
         let third = toolkit_folder(&tmp, "made on the third day");
         place(records.path(), &tmp, &target, &third).unwrap();
         assert_eq!(checked().unwrap().unwrap().files, third);
+    }
+
+    /// The version may come from a company's shared settings: a path in it would lead to a
+    /// toolkit or a module outside the folders adtwrap looks in.
+    #[test]
+    fn a_path_is_not_a_version() {
+        for path in [
+            "",
+            " ",
+            ".",
+            "..",
+            ". .",
+            "...",
+            "../x",
+            r"..\x",
+            "/x",
+            r"\x",
+            "4.1.8/x",
+            r"\\192.0.2.1\share\x",
+            "//192.0.2.1/share/x",
+            r"\\?\C:\x",
+            r"C:\x",
+            "C:x",
+            "4.1.8\0",
+        ] {
+            assert!(!is_folder_name(path), "{path:?}");
+        }
+
+        let cache = tempfile::tempdir().unwrap();
+        let records = tempfile::tempdir().unwrap();
+        let add = |version: &str| {
+            let dir = version_dir(cache.path(), version);
+            let files = toolkit_folder(&dir, "x");
+            write_record(records.path(), &dir, &files).unwrap();
+        };
+        let get = |version: &str| {
+            acquire_with(
+                version,
+                Source::LocalModule,
+                cache.path(),
+                records.path(),
+                "2026-10-17",
+            )
+        };
+
+        // Any one folder name is a version, not only digits and dots.
+        for name in ["4.1.8", "4.1.8_custom", "4.1.8+1", "4.1.8 - Copy"] {
+            add(name);
+            assert!(cached(cache.path(), name).is_some(), "{name}");
+            assert!(get(name).is_ok(), "{name}");
+        }
+
+        // A complete toolkit beside the cached ones, with a record, is not reached by a path.
+        add("../outside");
+        assert!(cached(cache.path(), "../outside").is_none());
+        assert!(matches!(get("../outside"), Err(Error::Version(_))));
     }
 
     /// A new toolkit is filled, verified and hashed in the packager's own folder, never in
