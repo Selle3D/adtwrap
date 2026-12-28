@@ -1417,7 +1417,7 @@ fn publishing_tab(co: Co) -> impl IntoView {
                         let on = event_target_checked(&ev);
                         co.save_at("require_approval", patch_at("require_approval", if on { Value::Bool(true) } else { Value::Null }));
                     } />
-                    <span>"Require an approval before publishing"<small>"Publishing to Intune and Configuration Manager, and making the files for Workspace ONE, waits until one of the reviewers below, other than the packager who built the package, approves the build in the Publish step. A new build needs a new approval."</small></span></label>
+                    <span>"Require an approval before publishing"<small>"Publishing to Intune and Configuration Manager, and making the files to upload to Intune or Workspace ONE by hand, waits until one of the reviewers below, other than the packager who built the package, approves the build in the Publish step. A new build needs a new approval."</small></span></label>
             </div></fieldset>
             {reviewers(co)}</section>
             <section class="group"><h3>"Code signing"</h3><fieldset class="lock" prop:disabled=move || !co.writable()><div class="grid">

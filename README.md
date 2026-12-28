@@ -476,7 +476,7 @@ leaves open is each packager's own choice.
 
 **Four eyes.** With "Require an approval before publishing" (Settings → Publishing → Review,
 `require_approval` in `company.toml`) nothing goes to Intune or Configuration Manager, and no
-files are made for Workspace ONE, until a reviewer has approved the build:
+upload files are made for Intune or Workspace ONE, until a reviewer has approved the build:
 
 - The reviewers are listed in `company.toml` with their name, Windows account and the SHA-256
   of a certificate, so those who may write in `.adtwrap` decide who they are. That includes
