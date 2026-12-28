@@ -1572,6 +1572,68 @@ mod tests {
         assert!(relationships(None, &[]).is_empty());
     }
 
+    /// An app id says nothing to whoever approves: the app must be called what they saw, and
+    /// it is checked before anything is made. The script refuses requests it does not expect.
+    #[test]
+    fn a_dependency_with_another_name_than_approved_stops_the_publish() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = package(tmp.path());
+        let publish = |approved: Option<&str>, called: &str, goes_on: bool| {
+            let mut a = app();
+            a.delivery.dependencies.push(Dependency {
+                app_id: "dep".into(),
+                label: "Microsoft\\VC++".into(),
+                auto_install: true,
+                name: approved.map(str::to_string),
+            });
+            let mut steps = vec![
+                (
+                    "GET",
+                    "/mobileApps?$filter=",
+                    resp(200, json!({"value": []})),
+                ),
+                (
+                    "GET",
+                    "/mobileApps/dep?$select=",
+                    resp(
+                        200,
+                        json!({"@odata.type": "#microsoft.graph.win32LobApp", "id": "dep",
+                            "displayName": called}),
+                    ),
+                ),
+            ];
+            if goes_on {
+                // Far enough: the app would be made now.
+                steps.push(("POST", "/mobileApps", resp(400, json!({}))));
+            }
+            let http = Script::new(steps);
+            let cancel = AtomicBool::new(false);
+            let e = quick(&http, &cancel)
+                .publish(&a, &file, None, &mut |_| {})
+                .unwrap_err()
+                .to_string();
+            http.done();
+            e
+        };
+        for called in ["Contoso Remote Admin", ""] {
+            let e = publish(Some("Microsoft VC++"), called, false);
+            assert!(
+                e.contains(&format!(
+                    "is \"{called}\" in Intune, not \"Microsoft VC++\" as approved"
+                )),
+                "{e}"
+            );
+        }
+        // The same name, and one nobody approved by name: the publish goes on.
+        for (approved, called) in [
+            (Some("Microsoft VC++"), "microsoft vc++ "),
+            (None, "Anything"),
+        ] {
+            let e = publish(approved, called, true);
+            assert!(!e.contains("as approved"), "{e}");
+        }
+    }
+
     #[test]
     fn a_wrong_previous_app_is_not_superseded() {
         let tmp = tempfile::tempdir().unwrap();

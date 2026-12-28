@@ -1061,6 +1061,64 @@ mod tests {
         }
     }
 
+    /// With an approval, the app sent to Intune is the one the build names, whatever the
+    /// dependency's folder says by then; one the build does not know stops the publish.
+    #[test]
+    fn an_approved_dependency_is_the_one_in_the_build() {
+        use crate::resolved::{IntuneApp, Target, Targets};
+        const APPROVED: &str = "00000000-0000-0000-0000-000000001440";
+        const BY_ID: &str = "11111111-2222-3333-4444-555555555555";
+        let tmp = tempfile::tempdir().unwrap();
+        let company = Company {
+            name: "Contoso".into(),
+            root: tmp.path().into(),
+            config: Default::default(),
+        };
+        let vc = PackagePath::new(tmp.path(), "Microsoft", "VC++", "14.42").unwrap();
+        publish_record(&vc, INTUNE, Some("00000000-0000-0000-0000-000000000666"));
+        let this = PackagePath::new(tmp.path(), "Contoso", "Viewer", "1.0").unwrap();
+        let mut project = adtwrap_types::Project::new(adtwrap_types::App::new("V", "A", "1.0"));
+        for (package, id, auto_install) in [
+            (Some(r"Microsoft\VC++"), None, false),
+            (None, Some(BY_ID), true),
+        ] {
+            project.dependencies.push(adtwrap_types::Dependency {
+                package: package.map(str::to_string),
+                intune_app_id: id.map(str::to_string),
+                auto_install,
+                ..Default::default()
+            });
+        }
+        let d = project.intune_delivery();
+        let targets = Targets::from([(
+            r"Microsoft\VC++".to_string(),
+            Target {
+                intune: Some(IntuneApp {
+                    app_id: APPROVED.into(),
+                    name: "Microsoft VC++".into(),
+                }),
+                configmgr: None,
+            },
+        )]);
+        let sent = delivery(&company, &this, &d, Some(&targets))
+            .unwrap()
+            .dependencies;
+        assert_eq!(sent.len(), 2);
+        assert_eq!(sent[0].app_id, APPROVED);
+        // Intune is asked whether the app is called this.
+        assert_eq!(sent[0].name.as_deref(), Some("Microsoft VC++"));
+        assert!(!sent[0].auto_install);
+        assert_eq!((sent[1].app_id.as_str(), &sent[1].name), (BY_ID, &None));
+
+        let not_there = Targets::from([(r"Microsoft\VC++".to_string(), Target::default())]);
+        for targets in [Targets::new(), not_there] {
+            let e = delivery(&company, &this, &d, Some(&targets))
+                .unwrap_err()
+                .to_string();
+            assert!(e.contains("was not published to Intune when"), "{e}");
+        }
+    }
+
     /// Rules Intune has a rule of its own for become that rule; one it has not keeps the
     /// whole detection in the script.
     #[test]
