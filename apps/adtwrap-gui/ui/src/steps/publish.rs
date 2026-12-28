@@ -513,7 +513,7 @@ fn approval() -> impl IntoView {
             {required.then(|| view! { <p class="note">"The company requires an approval by someone other than the packager who built it before publishing."</p> })}
             {(own && s(&v, "state") != "approved").then(|| view! { <p class="hint">{if built_account.is_empty() { "Build the package again before it is approved: this build does not say which Windows account built it.".to_string() } else { format!("You built this package ({user}); someone else approves it.") }}</p> })}
             {(open && !listed).then(|| view! { <p class="hint">"You are not one of the company's reviewers. Settings › Publishing › Review shows who is, and makes the certificate a reviewer signs with."</p> })}
-            {(built && !about.is_empty()).then(|| view! { <ul class="ready">{about.into_iter().map(|l| view! { <li>{l}</li> }).collect_view()}</ul> })}
+            {built.then(|| about.into_iter().map(|l| view! { <p class="hint">{l}</p> }).collect_view())}
             <Show when=move || can>
                 <div class="grid mt-12">
                     <div class="field wide">
@@ -524,7 +524,7 @@ fn approval() -> impl IntoView {
                 </div>
                 <div class="row-actions">
                     <button type="button" class="btn small" prop:disabled=move || busy.get() on:click=approve>
-                        {let user = user.clone(); move || if busy.get() { "Comparing the build with the project…".to_string() } else { format!("Approve as {user}") }}</button>
+                        {let user = user.clone(); move || if busy.get() { if required { "Comparing the build with the project…" } else { "Approving…" }.to_string() } else { format!("Approve as {user}") }}</button>
                 </div>
             </Show>
         }
