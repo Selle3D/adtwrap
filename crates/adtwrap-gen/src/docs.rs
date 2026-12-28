@@ -1766,6 +1766,22 @@ mod tests {
         assert!(r.contains("6. User experience: installation program visibility Hidden, maximum run time 60 minutes, estimated run time 15 minutes.
 7. Device restart: determine behavior based on return codes.
 "), "{r}");
+        // The files on the share are named only to keep people from using them.
+        assert!(
+            r.contains("Do not run `Release\\SCCM\\Publish-SCCM.ps1` yourself"),
+            "{r}"
+        );
+        assert!(r.contains("They run as SYSTEM on the clients."), "{r}");
+        assert!(
+            r.contains(
+                "1. Content: the checked copy of `Release\\PSADT`, under `\\\\cm01\\Sources`."
+            ),
+            "{r}"
+        );
+        assert!(
+            r.contains("the checked copy of `Detect-7-Zip.ps1`.\n5. Return codes:"),
+            "{r}"
+        );
         p.configmgr.min_memory_mb = Some(4096);
         p.configmgr.supersedes.push(adtwrap_types::CmSupersedence {
             application: "7-Zip 24.08".into(),
