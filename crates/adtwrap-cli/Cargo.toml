@@ -11,6 +11,9 @@ publish = false
 name = "adtwrap"
 path = "src/main.rs"
 
+[build-dependencies]
+embed-resource = "3"
+
 [dependencies]
 adtwrap-app.workspace = true
 adtwrap-process.workspace = true

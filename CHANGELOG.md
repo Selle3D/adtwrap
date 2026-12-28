@@ -5,6 +5,17 @@ All notable changes to adtwrap are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- The MSI and the zip include the licences of the libraries in adtwrap
+  (`THIRD-PARTY-NOTICES.txt`), and the MSI installs adtwrap's own LICENSE.
+- `adtwrap.exe` shows its product name and version in the file's properties, as the window does.
+- A code signing policy, a privacy policy and how to report a security problem.
+
+### Changed
+
+- The programs no longer contain the source paths of the computer that built them.
+
 ## [0.7.0] - 2026-12-28
 
 A package built by an earlier adtwrap is built again before it can be published. Where a

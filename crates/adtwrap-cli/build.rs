@@ -15,4 +15,21 @@ fn main() {
         "cargo:rustc-link-arg-bins=/MANIFESTINPUT:{}",
         manifest.display()
     );
+    // The product name and version in the file's properties, which code signing checks.
+    println!("cargo:rerun-if-changed=adtwrap.rc");
+    let part = |name: &str| std::env::var(name).expect("package version");
+    embed_resource::compile(
+        "adtwrap.rc",
+        [
+            format!(
+                "VERSION_NUMBERS={},{},{},0",
+                part("CARGO_PKG_VERSION_MAJOR"),
+                part("CARGO_PKG_VERSION_MINOR"),
+                part("CARGO_PKG_VERSION_PATCH")
+            ),
+            format!("VERSION_TEXT=\"{}\"", part("CARGO_PKG_VERSION")),
+        ],
+    )
+    .manifest_required()
+    .expect("adtwrap.rc");
 }

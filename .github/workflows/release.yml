@@ -1,0 +1,54 @@
+name: release
+
+# Builds the MSI and the zip from a version tag and keeps them with the run. It publishes
+# nothing and signs nothing; signing is added here once the project has a certificate
+# (CODE-SIGNING.md).
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: The tag is the version
+        if: github.ref_type == 'tag'
+        shell: pwsh
+        run: |
+          foreach ($file in 'Cargo.toml', 'apps\adtwrap-gui\Cargo.toml') {
+            $version = (Select-String $file -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+            if ($env:GITHUB_REF_NAME -ne "v$version") { throw "$file is $version, the tag $env:GITHUB_REF_NAME" }
+          }
+      - name: Toolchain
+        run: rustup show active-toolchain
+      # The versions in the README; wasm-bindgen-cli must match the crate (ui\Trunk.toml).
+      # Trunk and the packaging run offline, so the crates are fetched first.
+      - name: Build tools
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          cargo install --locked trunk@0.21.14
+          cargo install --locked tauri-cli@2.12.3
+          cargo install --locked wasm-bindgen-cli@0.2.129
+          cargo fetch --locked
+          cargo fetch --locked --manifest-path apps\adtwrap-gui\Cargo.toml
+      - name: MSI and zip
+        shell: powershell
+        run: .\tools\Build-Release.ps1
+      # v7.0.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: adtwrap-unsigned
+          path: release/
+          if-no-files-found: error
+          retention-days: 30

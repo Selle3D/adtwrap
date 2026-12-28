@@ -560,6 +560,18 @@ the same two executables. The window needs the Microsoft Edge WebView2 runtime, 
 Windows 11 includes; the MSI does not download it. Neither file is code-signed yet, so
 Windows may warn when you run them. See [CHANGELOG.md](CHANGELOG.md) for each release.
 
+The script needs the pinned tools `trunk` 0.21.14, `tauri-cli` 2.12.3 and `wasm-bindgen-cli`
+0.2.129 (`cargo install --locked`). It shortens the source paths in the programs and stops if
+one from the build computer is left. A version tag (`v0.7.0`) makes the same build on GitHub
+(`.github\workflows\release.yml`) and keeps the files with that run; publishing them is done by
+hand.
+
+## Policies
+
+- [Code signing policy](CODE-SIGNING.md)
+- [Privacy policy](PRIVACY.md): what adtwrap sends, and to whom.
+- [Reporting a security problem](SECURITY.md)
+
 ## Development
 
 ```powershell
@@ -578,5 +590,12 @@ cargo deny check
 
 Licensed under the GNU General Public License v3.0 only; see LICENSE.
 
-PSAppDeployToolkit is licensed separately (LGPL-3.0) by its authors; adtwrap downloads or
-generates the official toolkit and ships none of it.
+PSAppDeployToolkit is licensed separately (LGPL-3.0) by its authors. adtwrap fetches the
+official toolkit, or uses the module installed on the computer, and ships none of its code. The
+built-in command catalog (`catalog\psadt-4.1.8.json`) holds the names, parameters and help texts
+of its commands; those texts are the PSAppDeployToolkit Team's, under
+[LGPL-3.0](catalog/COPYING.LESSER).
+
+The MSI and the zip include `THIRD-PARTY-NOTICES.txt`, with the licences of the libraries in
+adtwrap (`tools\Write-ThirdPartyNotices.ps1`). `testdata\7z2409-x64.msi` is 7-Zip 24.09 by Igor
+Pavlov, unchanged and used by the tests only; see [its licence](https://www.7-zip.org/license.txt).

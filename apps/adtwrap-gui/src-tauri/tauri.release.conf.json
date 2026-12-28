@@ -3,6 +3,8 @@
   "bundle": {
     "resources": {
       "bin/adtwrap.exe": "adtwrap.exe",
+      "bin/THIRD-PARTY-NOTICES.txt": "THIRD-PARTY-NOTICES.txt",
+      "../../../LICENSE": "LICENSE",
       "pses/": "pses/"
     }
   }

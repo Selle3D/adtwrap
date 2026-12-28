@@ -7,12 +7,17 @@
     1. Builds adtwrap.exe (the command line) from the core workspace.
     2. Fetches PowerShell Editor Services (Get-Pses.ps1), then builds the window and its
        MSI with Tauri; the MSI installs both executables and PSES.
-    3. Packs the same two executables and PSES with README and LICENSE into a portable zip.
+    3. Packs the same two executables and PSES with README, LICENSE and
+       THIRD-PARTY-NOTICES.txt into a portable zip.
        PSES sits next to adtwrap-gui.exe as in the MSI, where the window looks for it; the
        source-tree copy is only used by debug builds.
 
     Needs trunk, tauri-cli and wasm-bindgen-cli (see README). The MSI step downloads the WiX
     toolset the first time, as Tauri does; everything else builds offline.
+
+    The compiler writes the source paths into the programs (they name the file in a panic
+    message). They are shortened here, so a release does not say whose computer built it, and
+    the script stops if one is left.
 
 .PARAMETER OutputPath
     Where the MSI and the zip end up. Defaults to .\release.
@@ -39,26 +44,67 @@ $version = (Select-String -Path (Join-Path $root 'Cargo.toml') -Pattern '^versio
 Write-Host '== PowerShell Editor Services'
 & (Join-Path $PSScriptRoot 'Get-Pses.ps1')
 
-# From the repository, so cargo reads .cargo\config.toml (static C runtime).
-Push-Location $root
-try {
-    Invoke-Step 'command line' { cargo build --release --locked -p adtwrap-cli }
-}
-finally {
-    Pop-Location
-}
-$cli = Join-Path $root 'target\release\adtwrap.exe'
 New-Item -ItemType Directory -Force (Join-Path $tauri 'bin') | Out-Null
-Copy-Item $cli (Join-Path $tauri 'bin\adtwrap.exe') -Force
+$notices = Join-Path $tauri 'bin\THIRD-PARTY-NOTICES.txt'
+Write-Host '== third-party notices'
+& (Join-Path $PSScriptRoot 'Write-ThirdPartyNotices.ps1') -OutputPath $notices
 
-# Trunk reads NO_COLOR as true/false and rejects the common NO_COLOR=1.
-if ($env:NO_COLOR) { $env:NO_COLOR = 'true' }
-Push-Location $tauri
+# Cargo adds these to the flags in .cargo\config.toml; RUSTFLAGS would replace them, and the
+# static C runtime with them. Cargo splits the value at spaces.
+$cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }
+if ("$cargoHome$root" -match '\s') { throw "The paths '$cargoHome' and '$root' must not contain spaces." }
+$remap = "--remap-path-prefix=$cargoHome=cargo --remap-path-prefix=$root=adtwrap"
+$flagNames = 'CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS', 'CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS'
+$flagsBefore = @{}
+foreach ($name in $flagNames) {
+    $flagsBefore[$name] = [Environment]::GetEnvironmentVariable($name)
+    [Environment]::SetEnvironmentVariable($name, "$($flagsBefore[$name]) $remap".Trim())
+}
+
 try {
-    Invoke-Step 'window and MSI' { cargo tauri build --config tauri.release.conf.json -- --locked }
+    # From the repository, so cargo reads .cargo\config.toml (static C runtime).
+    Push-Location $root
+    try {
+        Invoke-Step 'command line' { cargo build --release --locked -p adtwrap-cli }
+    }
+    finally {
+        Pop-Location
+    }
+    $cli = Join-Path $root 'target\release\adtwrap.exe'
+    Copy-Item $cli (Join-Path $tauri 'bin\adtwrap.exe') -Force
+
+    # Trunk reads NO_COLOR as true/false and rejects the common NO_COLOR=1.
+    if ($env:NO_COLOR) { $env:NO_COLOR = 'true' }
+    Push-Location $tauri
+    try {
+        Invoke-Step 'window and MSI' { cargo tauri build --config tauri.release.conf.json -- --locked }
+    }
+    finally {
+        Pop-Location
+    }
 }
 finally {
-    Pop-Location
+    foreach ($name in $flagNames) { [Environment]::SetEnvironmentVariable($name, $flagsBefore[$name]) }
+}
+
+# The front end is compressed inside the window's executable, so its own file is read.
+$window = Join-Path $gui 'target\release\adtwrap-gui.exe'
+$latin1 = [System.Text.Encoding]::GetEncoding(28591)
+foreach ($file in @($cli, $window) + @(Get-ChildItem (Join-Path $gui 'ui\dist\*.wasm')).FullName) {
+    $text = $latin1.GetString([System.IO.File]::ReadAllBytes($file))
+    foreach ($path in $cargoHome, $env:USERPROFILE, $root.Path) {
+        foreach ($form in $path, ($path -replace '\\', '/')) {
+            if ($text.IndexOf($form, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
+                throw "$file contains the path $form"
+            }
+        }
+    }
+}
+foreach ($file in $cli, $window) {
+    $info = (Get-Item $file).VersionInfo
+    if ($info.ProductName -ne 'adtwrap' -or $info.ProductVersion -ne $version) {
+        throw "$file says it is '$($info.ProductName)' '$($info.ProductVersion)', not adtwrap $version"
+    }
 }
 
 New-Item -ItemType Directory -Force $OutputPath | Out-Null
@@ -69,8 +115,7 @@ Copy-Item $msi.FullName $OutputPath -Force
 $stage = Join-Path ([System.IO.Path]::GetTempPath()) "adtwrap-portable-$PID"
 Remove-Item $stage -Recurse -Force -ErrorAction SilentlyContinue
 New-Item -ItemType Directory $stage | Out-Null
-Copy-Item (Join-Path $gui 'target\release\adtwrap-gui.exe') $stage
-Copy-Item $cli $stage
+Copy-Item $window, $cli, $notices $stage
 Copy-Item (Join-Path $tauri 'pses') (Join-Path $stage 'pses') -Recurse
 Copy-Item (Join-Path $root 'README.md'), (Join-Path $root 'LICENSE') $stage
 Set-Content -Path (Join-Path $stage 'PORTABLE.txt') -Encoding UTF8 -Value @(
