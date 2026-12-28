@@ -47,20 +47,24 @@ fn attributes(xml: &str, tag: &str) -> Option<Vec<(String, String)>> {
     }
 }
 
-/// Every `<tag ...>` in `xml`.
+/// Every `<tag ...>` in `xml`. A tag ends at the next `>` or, when it is not closed, at the
+/// next `<`: no text is read as part of two tags, so what is kept grows with the manifest's
+/// size and not with its square.
 fn all_attributes(xml: &str, tag: &str) -> Vec<Vec<(String, String)>> {
     let mut out = Vec::new();
     let mut rest = xml;
     while let Some(start) = rest.find('<') {
         rest = &rest[start + 1..];
-        let name_end = rest
-            .find(|c: char| c.is_whitespace() || c == '>' || c == '/')
-            .unwrap_or(rest.len());
-        let name = &rest[..name_end];
-        if name.rsplit(':').next() == Some(tag)
-            && let Some(end) = rest.find('>')
-        {
-            out.push(parse_attributes(&rest[name_end..end]));
+        let Some(end) = rest.find(['<', '>']) else {
+            break;
+        };
+        let (inside, after) = rest.split_at(end);
+        rest = after;
+        let name_end = inside
+            .find(|c: char| c.is_whitespace() || c == '/')
+            .unwrap_or(inside.len());
+        if inside[..name_end].rsplit(':').next() == Some(tag) {
+            out.push(parse_attributes(&inside[name_end..]));
         }
     }
     out
@@ -376,6 +380,15 @@ mod tests {
         assert_eq!(m.display_name.as_deref(), Some("Contoso Notes & More"));
         assert_eq!(m.executables, ["bin\\Notes.exe"]);
         assert_eq!(m.logo.as_deref(), Some("Assets\\StoreLogo.png"));
+    }
+
+    /// Otherwise a small manifest of unclosed tags takes all the memory there is.
+    #[test]
+    fn an_unclosed_tag_does_not_take_the_next_ones_attributes() {
+        let xml = format!("{}>", "<Application a=\"\"".repeat(100));
+        let tags = all_attributes(&xml, "Application");
+        assert_eq!(tags.len(), 100);
+        assert!(tags.iter().all(|t| t.len() == 1));
     }
 
     /// Checked against package family names Windows gives.
