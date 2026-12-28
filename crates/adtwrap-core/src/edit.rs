@@ -204,10 +204,7 @@ impl Editor {
     /// Validates and writes the file.
     pub fn save(&self) -> Result<Project> {
         let (text, project) = self.finish()?;
-        crate::write_atomic(&self.path, text.as_bytes()).map_err(|source| Error::Write {
-            path: self.path.clone(),
-            source,
-        })?;
+        crate::write_project(&self.path, &text)?;
         Ok(project)
     }
 }

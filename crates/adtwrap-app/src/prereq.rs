@@ -269,7 +269,7 @@ pub fn add_prerequisite(
     ed.finish()?;
     let mut changes = Vec::new();
     let dir = pd.files_dir().join(PREREQUISITES_DIR);
-    let inside = crate::new::project_folder(&pd.root);
+    let inside = adtwrap_core::project_inside(&pd.root);
     inside.create_dir_all(&dir).map_err(io(&dir))?;
     let dest = dir.join(&info.file_name);
     inside.check(&dest).map_err(io(&dest))?;

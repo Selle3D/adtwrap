@@ -171,12 +171,6 @@ fn missing_in(files: &Path, name: &str) -> bool {
     adtwrap_core::join_inside(files, name).is_some_and(|f| !f.is_file())
 }
 
-/// The folder of the project at `root` for writing, through no link: neither in it nor in
-/// its place.
-pub(crate) fn project_folder(root: &Path) -> adtwrap_core::Inside {
-    adtwrap_core::Inside::new(root.parent().unwrap_or(root))
-}
-
 /// Reads an installer into an existing project: copies it into `Files`, records it, and
 /// fills in what the project does not have yet. Steps and rules the packager wrote are
 /// kept; the project file is rewritten from the model, so comments in it are lost.
@@ -190,7 +184,7 @@ pub fn import_installer(project_dir: &Path, installer: &Path) -> Result<Vec<Stri
     let s = proposal.project;
 
     let dest = pd.root.join(adtwrap_core::FILES_DIR).join(&info.file_name);
-    let inside = project_folder(&pd.root);
+    let inside = adtwrap_core::project_inside(&pd.root);
     inside.copy_in(installer, &dest).map_err(io(&dest))?;
     changes.push(format!("copied {} into Files", info.file_name));
     if let Some(note) = crate::attest::signer_change(
@@ -290,7 +284,7 @@ pub fn import_variant(project_dir: &Path, installer: &Path) -> Result<Vec<String
         )));
     }
     let dest = pd.root.join(adtwrap_core::FILES_DIR).join(&info.file_name);
-    let inside = project_folder(&pd.root);
+    let inside = adtwrap_core::project_inside(&pd.root);
     inside.copy_in(installer, &dest).map_err(io(&dest))?;
     changes.push(format!("copied {} into Files", info.file_name));
     changes.extend(crate::attest::signer_change(

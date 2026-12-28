@@ -50,6 +50,32 @@ pub fn join_inside(root: &Path, rel: &str) -> Option<PathBuf> {
         .then(|| root.join(rel))
 }
 
+/// The project folder at `root` for writing, through no link: neither in it nor in its
+/// place, nor in that of the version folder a package's `Project` lies in.
+pub fn project_inside(root: &Path) -> Inside {
+    let up = match root.file_name() {
+        Some(n) if n.eq_ignore_ascii_case("Project") => 2,
+        _ => 1,
+    };
+    let at = [up, 1]
+        .into_iter()
+        .filter_map(|n| root.ancestors().nth(n))
+        .find(|p| !p.as_os_str().is_empty());
+    Inside::new(at.unwrap_or(root))
+}
+
+/// Writes the project file `path`, whole or not at all and through no link.
+pub(crate) fn write_project(path: &Path, text: &str) -> Result<()> {
+    // Absolute, so the folders above it are known also when it was named without them.
+    let full = std::path::absolute(path).unwrap_or_else(|_| path.into());
+    project_inside(full.parent().unwrap_or(&full))
+        .write(&full, text.as_bytes())
+        .map_err(|source| Error::Write {
+            path: path.into(),
+            source,
+        })
+}
+
 /// A project folder: `adtwrap.toml` plus `Files`, `SupportFiles` and `Assets`.
 #[derive(Debug, Clone)]
 pub struct ProjectDir {
@@ -125,9 +151,7 @@ impl ProjectDir {
     /// Rewrites the whole project file from the model. Comments are lost; use
     /// [`edit`] for changes to an existing file.
     pub fn write_fresh(&self) -> Result<()> {
-        let path = self.file();
-        let text = to_toml(&self.project);
-        write_atomic(&path, text.as_bytes()).map_err(|source| Error::Write { path, source })
+        write_project(&self.file(), &to_toml(&self.project))
     }
 
     /// File names in `Files` and `SupportFiles`, for completion and validation.
@@ -208,6 +232,54 @@ mod tests {
         let opened = ProjectDir::open(&root.join(PROJECT_FILE)).unwrap();
         assert_eq!(opened.project, created.project);
         assert_eq!(opened.package_files(), vec!["7z.msi".to_string()]);
+    }
+
+    /// The project file is not written through a link in the place of the project's folder
+    /// or the version's, nor over one in its own.
+    #[cfg(windows)]
+    #[test]
+    fn the_project_file_is_not_written_through_a_link() {
+        let tmp = tempfile::tempdir().unwrap();
+        let version = tmp.path().join("App").join("1.0");
+        let root = version.join("Project");
+        let pd = ProjectDir::create(&root, Project::new(App::new("V", "App", "1.0"))).unwrap();
+        let elsewhere = tmp.path().join("elsewhere");
+        for linked in [&root, &version] {
+            std::fs::rename(linked, &elsewhere).unwrap();
+            let made = std::process::Command::new("cmd.exe")
+                .args(["/c", "mklink", "/J"])
+                .arg(linked)
+                .arg(&elsewhere)
+                .output()
+                .unwrap();
+            assert!(made.status.success());
+            let before = std::fs::read_to_string(pd.file()).unwrap();
+            let mut changed = pd.clone();
+            changed.project.app.version = "2.0".into();
+            let mut ed = edit::Editor::open(&pd.file()).unwrap();
+            ed.set(&["app", "version"], Some(&"2.0")).unwrap();
+            for e in [
+                changed.write_fresh().unwrap_err(),
+                ed.save().map(drop).unwrap_err(),
+            ] {
+                assert!(e.to_string().contains("is a link"), "{e}");
+            }
+            assert_eq!(std::fs::read_to_string(pd.file()).unwrap(), before);
+            std::fs::remove_dir(linked).unwrap();
+            std::fs::rename(&elsewhere, linked).unwrap();
+        }
+        // Without the links it is saved, by its full name and by a shorter one.
+        let mut ed = edit::Editor::open(&pd.file()).unwrap();
+        ed.set(&["app", "version"], Some(&"2.0")).unwrap();
+        assert_eq!(ed.save().unwrap().app.version, "2.0");
+        for (folder, up) in [
+            (root.as_path(), tmp.path().join("App")),
+            (Path::new(r"C:\Project"), r"C:\".into()),
+            (Path::new(r"D:\Work\Own"), r"D:\Work".into()),
+            (Path::new("Project"), "Project".into()),
+        ] {
+            assert_eq!(project_inside(folder).root(), up);
+        }
     }
 
     #[test]

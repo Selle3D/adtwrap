@@ -107,8 +107,10 @@ fn busy_retry<T>(mut f: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T
 
 /// The lock file opened so that nobody else can open it until it is closed: reading it,
 /// deciding and writing it back is one step, and a takeover in another window cannot land
-/// between the read and the write and be overwritten. Shares honour this too.
+/// between the read and the write and be overwritten. Shares honour this too. A link in the
+/// way is refused: what it leads to would be written over.
 fn open_exclusive(p: &Path, create: bool) -> std::io::Result<std::fs::File> {
+    adtwrap_core::project_inside(p.parent().unwrap_or(p)).check(p)?;
     busy_retry(|| {
         let mut o = std::fs::OpenOptions::new();
         o.read(true).write(true).create(create);
@@ -321,6 +323,27 @@ mod tests {
             since_epoch: at,
             token: format!("{user}@{machine}").to_lowercase(),
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_lock_is_not_written_through_a_link() {
+        let tmp = tempfile::tempdir().unwrap();
+        let elsewhere = tmp.path().join("elsewhere");
+        std::fs::create_dir(&elsewhere).unwrap();
+        let project = tmp.path().join("Project");
+        crate::package::tests::junction(&project, &elsewhere);
+        let me = who("A. Selle", "PKG-01", 1000);
+        for r in [
+            acquire(&project, &me),
+            take_over(&project, &me),
+            refresh(&project, &me),
+            hold(&project, &me).map(drop),
+        ] {
+            let e = r.unwrap_err().to_string();
+            assert!(e.contains("is a link"), "{e}");
+        }
+        assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 0);
     }
 
     /// A takeover that comes while another window is refreshing waits for it and lands
