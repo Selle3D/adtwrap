@@ -7,6 +7,11 @@ Version 0.7.0. Download the MSI or the portable zip from
 [Releases](https://github.com/Selle3D/adtwrap/releases); see [CHANGELOG.md](CHANGELOG.md) for
 what changed.
 
+**Smart App Control:** adtwrap is not signed yet. On a computer where Smart App Control is on,
+the MSI installs, slowly and without an error, but Windows then blocks adtwrap from starting;
+the portable zip is blocked too. Check Windows Security → App & browser control → Smart App
+Control before you roll it out.
+
 **What works**
 
 - An MSI, MSIX or EXE becomes a verified PSAppDeployToolkit 4.1.8 release with detection, manifest
