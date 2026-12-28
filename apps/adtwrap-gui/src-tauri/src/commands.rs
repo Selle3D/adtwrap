@@ -500,6 +500,8 @@ pub struct CompanyView {
     /// Whether this packager may change the company's settings and templates: whether the
     /// folder's permissions let them write in `.adtwrap`.
     writable: bool,
+    /// Whether they cannot be changed because `.adtwrap` is a link.
+    linked: bool,
     /// Why the templates could not be listed, when they could not.
     templates_problem: Option<String>,
 }
@@ -518,6 +520,7 @@ fn company_view(c: &Company) -> CompanyView {
     };
     CompanyView {
         writable: c.writable(),
+        linked: c.linked(),
         templates_problem,
         name: c.name.clone(),
         root: c.root.display().to_string(),

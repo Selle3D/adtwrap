@@ -2948,6 +2948,7 @@ mod tests {
             legacy_defaults: false,
             pfx_password_set: false,
             writable: true,
+            linked: false,
             templates_problem: None,
         };
         let v = view(json!({ "features": { "sccm": false }, "psadt_version": " 4.1.7 " }));

@@ -312,8 +312,14 @@ impl Company {
         Ok(c)
     }
 
+    /// Whether `.adtwrap` is a link, through which nothing is written.
+    pub fn linked(&self) -> bool {
+        std::fs::symlink_metadata(self.meta_dir()).is_ok_and(|m| m.file_type().is_symlink())
+    }
+
     /// Whether this packager may change the company's settings and templates: whether a
-    /// file can be made in `.adtwrap`. The folder's permissions decide, nothing else.
+    /// file can be made in `.adtwrap`. The folder's permissions decide, and that it is no
+    /// link ([`Company::linked`]).
     pub fn writable(&self) -> bool {
         static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -375,6 +381,8 @@ pub struct Found {
     pub templates: usize,
     /// Whether this packager may change its settings and templates.
     pub writable: bool,
+    /// Whether they cannot be changed because `.adtwrap` is a link.
+    pub linked: bool,
     /// Why its settings could not be read, when they could not; it cannot be joined then.
     pub problem: Option<String>,
 }
@@ -401,6 +409,7 @@ pub fn discover(root: &Path) -> Result<Vec<Found>> {
             root: dir.to_path_buf(),
             templates: c.templates().len(),
             writable: c.writable(),
+            linked: c.linked(),
             problem: None,
         },
         Err(e) => Found {
@@ -408,6 +417,7 @@ pub fn discover(root: &Path) -> Result<Vec<Found>> {
             root: dir.to_path_buf(),
             templates: 0,
             writable: false,
+            linked: false,
             problem: Some(if unreadable_company(dir) {
                 format!("its {DIR} folder cannot be opened with this account")
             } else {

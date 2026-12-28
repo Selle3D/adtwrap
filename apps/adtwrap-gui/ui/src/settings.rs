@@ -679,16 +679,26 @@ fn is_domain(s: &str) -> bool {
         })
 }
 
+/// Why the settings and templates of the company in `root` cannot be changed.
+pub(crate) fn why_read_only(root: &str, linked: bool) -> String {
+    if linked {
+        format!(
+            "{root}\\.adtwrap is a link, and adtwrap does not write through links, so the company's settings and templates are read-only. Replace the link with the folder itself to change them."
+        )
+    } else {
+        format!(
+            "You do not have write access to {root}\\.adtwrap, so the company's settings and templates are read-only for you."
+        )
+    }
+}
+
 /// The one line a company tab shows when the company's folder does not let this packager
 /// change it.
 pub(crate) fn read_only_note(view: RwSignal<Option<CompanyView>>) -> impl IntoView {
     move || {
         view.with(|v| {
             v.as_ref().filter(|v| !v.writable).map(|v| {
-                let text = format!(
-                    "You do not have write access to {}\\.adtwrap, so the company's settings and templates are read-only here.",
-                    v.root
-                );
+                let text = why_read_only(&v.root, v.linked);
                 view! { <p class="warn-text gap-below-12" role="note">{text}</p> }
             })
         })
@@ -1643,5 +1653,18 @@ fn pfx_password(company: String, co: Co) -> impl IntoView {
             </div>
             {move || pw_error.get().map(|e| view! { <span class="field-error" role="alert">{e}</span> })}
         </section>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::why_read_only;
+
+    #[test]
+    fn a_link_is_not_called_missing_access() {
+        let link = why_read_only(r"D:\Labb", true);
+        assert!(link.starts_with(r"D:\Labb\.adtwrap is a link") && !link.contains("access"));
+        let access = why_read_only(r"D:\Labb", false);
+        assert!(access.contains(r"write access to D:\Labb\.adtwrap") && !access.contains("link"));
     }
 }

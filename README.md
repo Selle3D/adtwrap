@@ -467,7 +467,8 @@ colleague sets up another company there, Settings → Company says so.
 **Who may change what** is decided by the folder's permissions, not by adtwrap. A packager
 without write access to a company's `.adtwrap` folder sees its settings and templates
 read-only and can still make, build and test packages. Give write access to `.adtwrap` to
-those who look after the templates, and to the package folders to everyone who packages.
+those who look after the templates, and to the package folders to everyone who packages. An
+`.adtwrap` that is a link is read-only for everyone: adtwrap does not write through links.
 
 **What the company decides for everyone** is set in Settings by someone with write access and
 kept in `company.toml`: which deployment tools are used (Intune, Configuration Manager,

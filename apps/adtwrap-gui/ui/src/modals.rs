@@ -1382,8 +1382,8 @@ fn find_companies(start: Option<String>) -> impl IntoView {
         };
         let read_only = (can && !f.writable).then(|| {
             let tip = format!(
-                "You do not have write access to {}\\.adtwrap: its settings and templates are read-only for you. Packages work as usual.",
-                f.root_text
+                "{} Packages work as usual.",
+                crate::settings::why_read_only(&f.root_text, f.linked)
             );
             view! { <span class="badge warn" title=tip.clone() aria-label=tip>"read-only"</span> }
         });

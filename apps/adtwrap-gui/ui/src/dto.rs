@@ -143,6 +143,9 @@ pub struct CompanyView {
     /// permissions decide.
     #[serde(default = "yes")]
     pub writable: bool,
+    /// They cannot be changed because `.adtwrap` is a link.
+    #[serde(default)]
+    pub linked: bool,
     /// Why the templates could not be listed (the share is away), when they could not.
     #[serde(default)]
     pub templates_problem: Option<String>,
@@ -229,6 +232,8 @@ pub struct FoundCompany {
     pub root_text: String,
     pub templates: usize,
     pub writable: bool,
+    /// Its settings cannot be changed because `.adtwrap` is a link.
+    pub linked: bool,
     /// Why its settings cannot be read; it cannot be added then.
     pub problem: Option<String>,
     /// The name it is added under here, when it is added already.

@@ -400,7 +400,9 @@ mod tests {
             }
             assert_eq!(listing(&elsewhere), before);
             if linked == c.meta_dir() {
-                assert!(c.save().is_err() && !c.writable());
+                assert!(c.save().is_err() && !c.writable() && c.linked());
+                let found = crate::company::discover(&c.root).unwrap();
+                assert!(found[0].linked && !found[0].writable);
                 assert!(crate::index::Index::default().save(&c.root).is_err());
                 assert!(crate::lock::company(&c.root).is_err());
                 assert!(Company::init("Contoso", &c.root).is_err());
@@ -409,6 +411,7 @@ mod tests {
             std::fs::remove_dir(&linked).unwrap();
             std::fs::rename(&elsewhere, &linked).unwrap();
         }
+        assert!(c.writable() && !c.linked());
         c.delete_template("standard").unwrap();
         assert!(!logo.exists());
     }
