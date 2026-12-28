@@ -172,12 +172,8 @@ impl Index {
     }
 
     pub fn save(&self, root: &Path) -> Result<()> {
-        let dir = root.join(DIR);
-        std::fs::create_dir_all(&dir).map_err(io(&dir))?;
-        crate::write_file(
-            &dir.join(FILE),
-            &serde_json::to_string(self).expect("index serialises"),
-        )
+        let text = serde_json::to_string(self).expect("index serialises");
+        crate::write_in_company(root, &root.join(DIR).join(FILE), text.as_bytes())
     }
 
     pub fn upsert(&mut self, entry: Entry) {

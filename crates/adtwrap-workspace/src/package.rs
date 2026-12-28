@@ -126,9 +126,11 @@ impl PackagePath {
                 self.vendor
             )));
         }
-        if let Some(app) = dir.parent() {
-            std::fs::create_dir_all(app).map_err(io(app))?;
-        }
+        // Neither the vendor's nor the application's folder may be a link that leads elsewhere.
+        let app = self.app_dir();
+        Inside::new(&self.root)
+            .create_dir_all(&app)
+            .map_err(io(&app))?;
         match std::fs::create_dir(&dir) {
             Ok(()) => Ok(()),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
@@ -141,12 +143,15 @@ impl PackagePath {
     /// Creates the folders and writes the project. Refuses to touch an existing package.
     pub fn create(&self, project: Project, notes_template: &str) -> Result<ProjectDir> {
         self.claim()?;
+        let inside = Inside::new(&self.root);
         for d in [self.documentation(), self.release()] {
-            std::fs::create_dir_all(&d).map_err(io(&d))?;
+            inside.create_dir_all(&d).map_err(io(&d))?;
         }
         let pd = ProjectDir::create(&self.project(), project)?;
         let notes = self.documentation().join(NOTES);
-        std::fs::write(&notes, notes_template).map_err(io(&notes))?;
+        inside
+            .write(&notes, notes_template.as_bytes())
+            .map_err(io(&notes))?;
         Ok(pd)
     }
 
@@ -302,7 +307,7 @@ fn copy_version(previous: &PackagePath, next: &PackagePath, version: &str) -> Re
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use adtwrap_types::App;
 
@@ -456,7 +461,7 @@ mod tests {
         );
     }
 
-    fn junction(link: &Path, target: &Path) {
+    pub(crate) fn junction(link: &Path, target: &Path) {
         let made = std::process::Command::new("cmd.exe")
             .arg("/c")
             .arg("mklink")
@@ -466,6 +471,34 @@ mod tests {
             .output()
             .unwrap();
         assert!(made.status.success());
+    }
+
+    /// No package or version is made where a linked vendor or application folder leads.
+    #[test]
+    fn a_package_is_not_made_through_a_link() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("Contoso");
+        let p = PackagePath::new(&root, "V", "App", "1.0").unwrap();
+        p.create(Project::new(App::new("V", "App", "1.0")), "")
+            .unwrap();
+        for linked in [p.app_dir(), root.join("V")] {
+            let elsewhere = tmp.path().join("elsewhere");
+            std::fs::rename(&linked, &elsewhere).unwrap();
+            junction(&linked, &elsewhere);
+            let count = || walkdir::WalkDir::new(&elsewhere).into_iter().count();
+            let before = count();
+            let new = PackagePath::new(&root, "V", "App", "2.0").unwrap();
+            let project = Project::new(App::new("V", "App", "2.0"));
+            for e in [
+                new.create(project, "").err().unwrap(),
+                new_version_from(&p, "3.0").unwrap_err(),
+            ] {
+                assert!(e.to_string().contains("is a link"), "{e}");
+            }
+            assert_eq!(count(), before);
+            std::fs::remove_dir(&linked).unwrap();
+            std::fs::rename(&elsewhere, &linked).unwrap();
+        }
     }
 
     /// A link in the previous version is refused, not followed into the new one, and no

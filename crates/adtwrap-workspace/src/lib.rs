@@ -79,14 +79,22 @@ pub(crate) fn write_toml<T: serde::Serialize>(path: &Path, value: &T, header: &s
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(io(parent))?;
     }
-    let body = toml::to_string_pretty(value).expect("settings serialise");
-    write_file(path, &format!("{header}\n\n{body}"))
+    adtwrap_core::write_atomic(path, toml_text(value, header).as_bytes()).map_err(io(path))
 }
 
-/// Writes a file others read and write too, whole or not at all
-/// ([`adtwrap_core::write_atomic`]).
-pub(crate) fn write_file(path: &Path, text: &str) -> Result<()> {
-    adtwrap_core::write_atomic(path, text.as_bytes()).map_err(io(path))
+pub(crate) fn toml_text<T: serde::Serialize>(value: &T, header: &str) -> String {
+    let body = toml::to_string_pretty(value).expect("settings serialise");
+    format!("{header}\n\n{body}")
+}
+
+/// Writes a file in the company folder at `root`, and the folders on the way to it, whole
+/// or not at all and through no link.
+pub(crate) fn write_in_company(root: &Path, path: &Path, bytes: &[u8]) -> Result<()> {
+    let inside = adtwrap_core::Inside::new(root);
+    if let Some(dir) = path.parent() {
+        inside.create_dir_all(dir).map_err(io(dir))?;
+    }
+    inside.write(path, bytes).map_err(io(path))
 }
 
 /// A Vendor, Application or Version folder name. Characters Windows does not allow

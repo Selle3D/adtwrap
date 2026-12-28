@@ -10,7 +10,7 @@ use adtwrap_types::{
     TemplateDeployment, TemplatePortal, TemplateSettings,
 };
 
-use crate::{Company, Error, Result, io, read_toml, write_toml};
+use crate::{Company, Error, Result, io, read_toml};
 
 /// The template a package without one gets when the company names no default.
 pub const BUILTIN: &str = "builtin";
@@ -121,11 +121,14 @@ impl Company {
 
     fn write_template(&self, name: &str, settings: &TemplateSettings) -> Result<()> {
         check_name(name)?;
-        write_toml(
-            &self.templates_dir().join(name).join(TEMPLATE_FILE),
+        let text = crate::toml_text(
             settings,
             "# adtwrap template. A package takes these settings when the template is chosen;\n\
              # the other files in this folder are laid over Release\\PSADT at build.",
+        );
+        self.write_file(
+            &self.templates_dir().join(name).join(TEMPLATE_FILE),
+            text.as_bytes(),
         )
     }
 
@@ -145,9 +148,9 @@ impl Company {
         match from {
             Some(src) => {
                 let src = self.template(src)?;
-                copy_dir(&src.dir, &dir)?;
+                copy_dir(&self.inside(), &src.dir, &dir)?;
             }
-            None => std::fs::create_dir_all(&dir).map_err(io(&dir))?,
+            None => self.inside().create_dir_all(&dir).map_err(io(&dir))?,
         }
         if from.is_none() || !settings.is_empty() {
             self.write_template(name, settings)?;
@@ -173,6 +176,9 @@ impl Company {
         if dest.exists() {
             return Err(Error::Exists(format!("template `{to}`")));
         }
+        let inside = self.inside();
+        inside.check(&src).map_err(io(&src))?;
+        inside.check(&dest).map_err(io(&dest))?;
         std::fs::rename(&src, &dest).map_err(io(&src))?;
         if self.config.default_template.as_deref() == Some(from) {
             self.config.default_template = Some(to.into());
@@ -186,7 +192,7 @@ impl Company {
         let _turn = crate::lock::company(&self.root)?;
         self.reread()?;
         let dir = self.template(name)?.dir;
-        std::fs::remove_dir_all(&dir).map_err(io(&dir))?;
+        self.inside().remove_dir_all(&dir).map_err(io(&dir))?;
         if self.config.default_template.as_deref() == Some(name) {
             self.config.default_template = None;
             self.save()?;
@@ -201,10 +207,14 @@ impl Company {
         let file = src
             .file_name()
             .ok_or_else(|| Error::Invalid(format!("{} is not a file", src.display())))?;
-        std::fs::create_dir_all(&dir).map_err(io(&dir))?;
+        let inside = self.inside();
+        inside.create_dir_all(&dir).map_err(io(&dir))?;
         let dest = dir.join(file);
-        if dest != src {
-            std::fs::copy(src, &dest).map_err(io(src))?;
+        // The image that is there already, under whatever name for its folder, is left alone:
+        // the old file goes before the new one is written.
+        let real = |p: &Path| std::fs::canonicalize(p).ok();
+        if real(&dest).is_none_or(|d| real(src) != Some(d)) {
+            inside.copy_in(src, &dest).map_err(io(src))?;
         }
         Ok(format!(r"{BRANDING_DIR}\{}", file.to_string_lossy()))
     }
@@ -318,15 +328,19 @@ fn changed_elsewhere(name: &str) -> Error {
     ))
 }
 
-fn copy_dir(src: &Path, dest: &Path) -> Result<()> {
+/// Copies the folder `src` to `dest`, both in `inside`. Links in it are left out.
+fn copy_dir(inside: &adtwrap_core::Inside, src: &Path, dest: &Path) -> Result<()> {
+    inside.check(src).map_err(io(src))?;
     for entry in walkdir::WalkDir::new(src) {
         let entry = entry.map_err(|e| Error::Invalid(e.to_string()))?;
         let rel = entry.path().strip_prefix(src).expect("under the walk root");
         let to = dest.join(rel);
         if entry.file_type().is_dir() {
-            std::fs::create_dir_all(&to).map_err(io(&to))?;
+            inside.create_dir_all(&to).map_err(io(&to))?;
         } else if entry.file_type().is_file() {
-            std::fs::copy(entry.path(), &to).map_err(io(entry.path()))?;
+            inside
+                .copy_from(inside, entry.path(), &to)
+                .map_err(io(entry.path()))?;
         }
     }
     Ok(())
@@ -336,6 +350,68 @@ fn copy_dir(src: &Path, dest: &Path) -> Result<()> {
 mod tests {
     use super::*;
     use adtwrap_types::DeployMode;
+
+    /// `templates`, or the settings folder itself, swapped for a junction: nothing is made,
+    /// changed or removed where it leads.
+    #[cfg(windows)]
+    #[test]
+    fn templates_and_settings_are_not_changed_through_a_link() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut c = Company::init("Contoso", &tmp.path().join("Contoso")).unwrap();
+        let s = TemplateSettings::default();
+        c.create_template("standard", None, &s).unwrap();
+        let image = tmp.path().join("logo.png");
+        std::fs::write(&image, "new").unwrap();
+        c.add_template_image("standard", &image).unwrap();
+        // The image that is already there stays, also named another way.
+        let logo = c.templates_dir().join(r"standard\branding\logo.png");
+        let upper = PathBuf::from(logo.display().to_string().to_uppercase());
+        c.add_template_image("standard", &upper).unwrap();
+        assert_eq!(std::fs::read(&logo).unwrap(), b"new");
+        std::fs::write(&image, "newer").unwrap();
+
+        let listing = |dir: &Path| -> Vec<(PathBuf, Vec<u8>)> {
+            walkdir::WalkDir::new(dir)
+                .sort_by_file_name()
+                .into_iter()
+                .map(|e| e.unwrap().into_path())
+                .map(|p| (p.clone(), std::fs::read(&p).unwrap_or_default()))
+                .collect()
+        };
+        for linked in [c.templates_dir(), c.meta_dir()] {
+            let elsewhere = tmp.path().join("elsewhere");
+            std::fs::rename(&linked, &elsewhere).unwrap();
+            crate::package::tests::junction(&linked, &elsewhere);
+            let before = listing(&elsewhere);
+            let script = c.templates_dir().join(r"standard\x.ps1");
+            let results = [
+                c.save_template("standard", &s, None).map(drop),
+                c.create_template("other", None, &s).map(drop),
+                c.create_template("other", Some("standard"), &s).map(drop),
+                c.rename_template("standard", "other"),
+                c.delete_template("standard"),
+                c.add_template_image("standard", &image).map(drop),
+                c.write_file(&script, b"x"),
+                c.remove_file(&logo),
+            ];
+            for (i, r) in results.into_iter().enumerate() {
+                let e = r.expect_err(&format!("change {i} in {}", linked.display()));
+                assert!(e.to_string().contains("is a link"), "{i}: {e}");
+            }
+            assert_eq!(listing(&elsewhere), before);
+            if linked == c.meta_dir() {
+                assert!(c.save().is_err() && !c.writable());
+                assert!(crate::index::Index::default().save(&c.root).is_err());
+                assert!(crate::lock::company(&c.root).is_err());
+                assert!(Company::init("Contoso", &c.root).is_err());
+                assert_eq!(listing(&elsewhere), before);
+            }
+            std::fs::remove_dir(&linked).unwrap();
+            std::fs::rename(&elsewhere, &linked).unwrap();
+        }
+        c.delete_template("standard").unwrap();
+        assert!(!logo.exists());
+    }
 
     #[test]
     fn a_template_saved_by_someone_else_is_not_written_over() {

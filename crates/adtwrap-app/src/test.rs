@@ -13,7 +13,7 @@ use adtwrap_types::{DetectionRule, ParamValue, Project};
 use adtwrap_workspace::{Company, PackagePath, Settings};
 use serde::{Deserialize, Serialize};
 
-use crate::build::{REPORT_INFO, config_value, read_tests, write_inside, write_text};
+use crate::build::{REPORT_INFO, config_value, read_tests, write_inside};
 use crate::{Env, Error, Log, Result, io};
 
 pub use adtwrap_workspace::package::TEST_RUNS;
@@ -1061,8 +1061,7 @@ pub fn ignore_for_company(company: &Company, pattern: &str) -> Result<()> {
         return Err(Error::Other("not an ignore pattern".into()));
     }
     let _turn = adtwrap_workspace::lock::company(&company.root)?;
-    let path = company.meta_dir().join(FOOTPRINT_IGNORE);
-    let mut text = std::fs::read_to_string(&path).unwrap_or_else(|_| {
+    let mut text = read_ignore_list(company)?.unwrap_or_else(|| {
         "# Footprint entries adtwrap leaves out for every package of this company (Windows\n# noise, shared runtimes). One pattern per line; see [test] ignore in adtwrap.toml.\n".into()
     });
     if text.lines().any(|l| l.trim().eq_ignore_ascii_case(pattern)) {
@@ -1073,8 +1072,25 @@ pub fn ignore_for_company(company: &Company, pattern: &str) -> Result<()> {
     }
     text.push_str(pattern);
     text.push('\n');
-    std::fs::create_dir_all(company.meta_dir()).map_err(io(company.meta_dir()))?;
-    write_text(&path, &text)
+    write_ignore_list(company, &text)
+}
+
+/// The company's ignore list as it is, for changing it; `None` when there is none. A list
+/// that cannot be read is an error: written over, the patterns in it would be gone.
+fn read_ignore_list(company: &Company) -> Result<Option<String>> {
+    let path = company.meta_dir().join(FOOTPRINT_IGNORE);
+    company.inside().check(&path).map_err(io(&path))?;
+    match std::fs::read_to_string(&path) {
+        Ok(text) => Ok(Some(text)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(io(&path)(e)),
+    }
+}
+
+/// Writes the company's ignore list, through no link: every packager can change the folder.
+fn write_ignore_list(company: &Company, text: &str) -> Result<()> {
+    let path = company.meta_dir().join(FOOTPRINT_IGNORE);
+    Ok(company.write_file(&path, text.as_bytes())?)
 }
 
 /// The patterns in the company's footprint ignore list, without comments and blank lines.
@@ -1100,6 +1116,7 @@ pub fn set_company_ignore(
     was: Option<&[String]>,
 ) -> Result<Vec<String>> {
     let _turn = adtwrap_workspace::lock::company(&company.root)?;
+    let old = read_ignore_list(company)?.unwrap_or_default();
     let merged;
     let patterns = match was {
         None => patterns,
@@ -1120,8 +1137,6 @@ pub fn set_company_ignore(
             &merged[..]
         }
     };
-    let path = company.meta_dir().join(FOOTPRINT_IGNORE);
-    let old = std::fs::read_to_string(&path).unwrap_or_default();
     let mut comments: Vec<&str> = old
         .lines()
         .map(str::trim_end)
@@ -1149,8 +1164,7 @@ pub fn set_company_ignore(
         text.push_str(p);
         text.push('\n');
     }
-    std::fs::create_dir_all(company.meta_dir()).map_err(io(company.meta_dir()))?;
-    write_text(&path, &text)?;
+    write_ignore_list(company, &text)?;
     Ok(kept)
 }
 
@@ -1416,6 +1430,39 @@ mod tests {
             detection("not installed", "installed"),
             "not installed; 1.0 installed"
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_company_ignore_list_is_not_written_through_a_link_or_over_a_damaged_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let company = Company::init("Contoso", &tmp.path().join("Contoso")).unwrap();
+        let path = company.meta_dir().join(FOOTPRINT_IGNORE);
+        let refused = |why: &str| {
+            for e in [
+                ignore_for_company(&company, "a").unwrap_err(),
+                set_company_ignore(&company, &["a".into()], None).unwrap_err(),
+                set_company_ignore(&company, &["a".into()], Some(&[])).unwrap_err(),
+            ] {
+                assert!(e.to_string().contains(why), "{e}");
+            }
+        };
+        std::fs::write(&path, b"b\xff\n").unwrap();
+        refused(FOOTPRINT_IGNORE);
+        assert_eq!(std::fs::read(&path).unwrap(), b"b\xff\n");
+
+        let elsewhere = tmp.path().join("elsewhere");
+        std::fs::rename(company.meta_dir(), &elsewhere).unwrap();
+        std::fs::remove_file(elsewhere.join(FOOTPRINT_IGNORE)).unwrap();
+        let made = std::process::Command::new("cmd.exe")
+            .args(["/c", "mklink", "/J"])
+            .arg(company.meta_dir())
+            .arg(&elsewhere)
+            .output()
+            .unwrap();
+        assert!(made.status.success());
+        refused("is a link");
+        assert!(!elsewhere.join(FOOTPRINT_IGNORE).exists());
     }
 
     #[test]

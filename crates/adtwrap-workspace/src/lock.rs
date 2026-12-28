@@ -217,8 +217,10 @@ pub struct CompanyGuard {
 /// Waits for the company's turn to change its shared files, for up to about ten seconds.
 pub fn company(root: &Path) -> Result<CompanyGuard> {
     let dir = root.join(crate::company::DIR);
-    std::fs::create_dir_all(&dir).map_err(io(&dir))?;
     let p = dir.join(".write.lock");
+    let inside = adtwrap_core::Inside::new(root);
+    inside.create_dir_all(&dir).map_err(io(&dir))?;
+    inside.check(&p).map_err(io(&p))?;
     let file = adtwrap_core::busy_retry(400, || {
         let mut o = std::fs::OpenOptions::new();
         o.write(true).create(true).truncate(false);

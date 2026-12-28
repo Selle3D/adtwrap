@@ -779,7 +779,7 @@ pub fn template_script_get(
         // In the company's turn: a colleague may be adding the script at the same moment.
         let _turn = adtwrap_workspace::lock::company(&c.root).map_err(e)?;
         if !path.is_file() {
-            adtwrap_core::write_atomic(&path, &script).map_err(e)?;
+            c.write_file(&path, &script).map_err(e)?;
         }
     }
     let text = std::fs::read_to_string(&path).map_err(e)?;
@@ -851,9 +851,7 @@ pub fn extensions_get(
         // In the company's turn: a colleague may be adding it at the same moment.
         let _turn = adtwrap_workspace::lock::company(&c.root).map_err(e)?;
         if !path.is_file() {
-            let dir = path.parent().expect("a file in a folder");
-            std::fs::create_dir_all(dir).map_err(e)?;
-            adtwrap_core::write_atomic(&path, &example).map_err(e)?;
+            c.write_file(&path, &example).map_err(e)?;
         }
     }
     let text = std::fs::read_to_string(&path).map_err(e)?;
@@ -891,13 +889,11 @@ pub fn extensions_save(
                         .into(),
                 );
             }
-            std::fs::remove_file(&path).map_err(e)?;
+            c.remove_file(&path).map_err(e)?;
         }
         return Ok(None);
     }
-    let dir = path.parent().expect("a file in a folder");
-    std::fs::create_dir_all(dir).map_err(e)?;
-    adtwrap_core::write_atomic(&path, text.as_bytes()).map_err(e)?;
+    c.write_file(&path, text.as_bytes()).map_err(e)?;
     Ok(Some(extensions_view(&path, text)))
 }
 
@@ -932,14 +928,14 @@ pub fn template_script_save(
                         .into(),
                 );
             }
-            std::fs::remove_file(&path).map_err(e)?;
+            c.remove_file(&path).map_err(e)?;
         }
         return Ok(ScriptSaved {
             problems: Vec::new(),
             mark: String::new(),
         });
     }
-    adtwrap_core::write_atomic(&path, text.as_bytes()).map_err(e)?;
+    c.write_file(&path, text.as_bytes()).map_err(e)?;
     Ok(ScriptSaved {
         problems: adtwrap_gen::script::skeleton_problems(&text),
         mark: adtwrap_workspace::template::file_mark(&path),

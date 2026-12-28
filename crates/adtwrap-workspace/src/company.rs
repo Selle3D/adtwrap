@@ -6,10 +6,11 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use adtwrap_core::Inside;
 use adtwrap_types::ParamValue;
 use serde::{Deserialize, Serialize};
 
-use crate::{Error, PackageDefaults, Result, io, read_toml, write_toml};
+use crate::{Error, PackageDefaults, Result, io, read_toml};
 
 pub const DIR: &str = ".adtwrap";
 pub const FILE: &str = "company.toml";
@@ -226,11 +227,29 @@ impl Company {
     }
 
     pub fn save(&self) -> Result<()> {
-        write_toml(
-            &self.root.join(DIR).join(FILE),
+        let text = crate::toml_text(
             &self.config,
             "# adtwrap company settings. Secrets are kept in Windows Credential Manager, never here.",
-        )
+        );
+        self.write_file(&self.root.join(DIR).join(FILE), text.as_bytes())
+    }
+
+    /// The company folder for writing without being led out of it: every packager can write
+    /// there, and could put a link in the way.
+    pub fn inside(&self) -> Inside {
+        Inside::new(&self.root)
+    }
+
+    /// Writes a file of the company's, and the folders on the way to it, whole or not at all
+    /// and through no link.
+    pub fn write_file(&self, path: &Path, bytes: &[u8]) -> Result<()> {
+        crate::write_in_company(&self.root, path, bytes)
+    }
+
+    /// Removes a file of the company's, through no link.
+    pub fn remove_file(&self, path: &Path) -> Result<()> {
+        self.inside().check(path).map_err(io(path))?;
+        std::fs::remove_file(path).map_err(io(path))
     }
 
     pub fn meta_dir(&self) -> PathBuf {
@@ -301,11 +320,7 @@ impl Company {
         let probe = self
             .meta_dir()
             .join(format!(".write-{}-{n}.tmp", std::process::id()));
-        let made = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&probe)
-            .is_ok();
+        let made = self.inside().create_new(&probe).is_ok();
         if made {
             let _ = std::fs::remove_file(&probe);
         }
@@ -322,8 +337,13 @@ impl Company {
 
     /// Creates the company folder layout when it is missing.
     pub fn init(name: &str, root: &Path) -> Result<Self> {
-        std::fs::create_dir_all(root.join(DIR).join("templates")).map_err(io(root))?;
-        std::fs::create_dir_all(root.join(DIR).join("assets")).map_err(io(root))?;
+        std::fs::create_dir_all(root).map_err(io(root))?;
+        let inside = Inside::new(root);
+        for dir in ["templates", "assets"] {
+            inside
+                .create_dir_all(&root.join(DIR).join(dir))
+                .map_err(io(root))?;
+        }
         let c = Self::open(name, root)?;
         if !root.join(DIR).join(FILE).is_file() {
             c.save()?;
