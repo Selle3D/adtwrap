@@ -36,8 +36,15 @@ const MODULE: &str = "PSAppDeployToolkit";
 /// client a package reaches.
 pub const PSADT_SIGNERS: &[&str] = &["Patch My PC, LLC"];
 
-/// Files that carry Authenticode signatures and must, inside the module folder.
+/// Files that carry Authenticode signatures.
 const SIGNED_KINDS: &[&str] = &["ps1", "psm1", "psd1", "ps1xml", "dll", "exe"];
+
+/// The kinds of files the module has without a signature, none of which it runs or loads.
+/// Every other file in the module folder must be signed (a `.config` has its own check), not
+/// only [`SIGNED_KINDS`]: the module loads `PSADT*.dll`, which Windows also finds as `x.dllx`
+/// or `x.d ll`, through their short names.
+const UNSIGNED_MODULE_KINDS: &[&str] =
+    &["txt", "png", "pdb", "xml", "admx", "adml", "cer", "lesser"];
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -525,9 +532,44 @@ fn copy_dir(from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Every script and binary in the module folder and the launcher must be validly signed;
-/// the module manifest, the module and the launcher by one of [`PSADT_SIGNERS`]. The files
-/// the toolkit bundles from others (.NET, Json.NET) keep their own publishers' signatures.
+/// Who else than [`PSADT_SIGNERS`] may have signed the module file `name`: the publishers of
+/// the libraries the toolkit bundles, each for its own files only.
+fn bundled_signers(name: &str) -> &'static [&'static str] {
+    let name = name.to_ascii_lowercase();
+    if name == "newtonsoft.json.dll" {
+        &["Json.NET (.NET Foundation)"]
+    } else if name.starts_with("system.") && name.ends_with(".dll") {
+        &[".NET", "Microsoft Corporation"]
+    } else {
+        &[]
+    }
+}
+
+/// `signer`, the name on the file's valid signature, when it is one that file may have. The
+/// module loads every validly signed `PSADT*.dll` in its `lib` folder, whoever signed it, so
+/// a valid signature alone says too little.
+fn expected_signer(path: &Path, signer: Option<String>) -> Result<String> {
+    let Some(signer) = signer else {
+        return Err(Error::Verify(format!(
+            "{} has no signer name",
+            path.display()
+        )));
+    };
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    if PSADT_SIGNERS.contains(&signer.as_str()) || bundled_signers(name).contains(&signer.as_str())
+    {
+        return Ok(signer);
+    }
+    Err(Error::Verify(format!(
+        "{} is signed by {signer}, not by PSAppDeployToolkit's publisher ({})",
+        path.display(),
+        PSADT_SIGNERS.join(", ")
+    )))
+}
+
+/// Every script and binary in the module folder and the launcher must be validly signed by
+/// one of [`PSADT_SIGNERS`]. Only the libraries the toolkit bundles from others (.NET,
+/// Json.NET) keep their own publishers' signatures ([`bundled_signers`]).
 /// The toolkit's signer.
 fn verify_toolkit(dir: &Path) -> Result<Option<String>> {
     let required = [
@@ -549,22 +591,9 @@ fn verify_toolkit(dir: &Path) -> Result<Option<String>> {
     ];
     let mut signer = None;
     for f in &core {
-        let sig = signed(f)?;
-        match sig {
-            Some(s) if PSADT_SIGNERS.iter().any(|p| s == *p) => signer = Some(s),
-            Some(s) => {
-                return Err(Error::Verify(format!(
-                    "{} is signed by {s}, not by PSAppDeployToolkit's publisher ({})",
-                    f.display(),
-                    PSADT_SIGNERS.join(", ")
-                )));
-            }
-            None => {
-                return Err(Error::Verify(format!("{} has no signer name", f.display())));
-            }
-        }
+        signer = Some(expected_signer(f, signed(f)?)?);
     }
-    // Everything else in the module folder that can carry a signature must.
+    // Everything in the module folder must be signed, but for the kinds known not to be.
     let module = dir.join(MODULE);
     let mut stack = vec![module];
     while let Some(d) = stack.pop() {
@@ -579,10 +608,10 @@ fn verify_toolkit(dir: &Path) -> Result<Option<String>> {
                 .and_then(|e| e.to_str())
                 .map(str::to_ascii_lowercase)
                 .unwrap_or_default();
-            if SIGNED_KINDS.contains(&kind.as_str()) && !core.contains(&path) {
-                signed(&path)?;
-            } else if kind == "config" {
+            if kind == "config" {
                 config_names_no_code(&path)?;
+            } else if !UNSIGNED_MODULE_KINDS.contains(&kind.as_str()) {
+                expected_signer(&path, signed(&path)?)?;
             }
         }
     }
@@ -1211,6 +1240,37 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn a_module_file_signed_by_someone_else_is_refused() {
+        const PSADT: &str = "Patch My PC, LLC";
+        const JSON: &str = "Json.NET (.NET Foundation)";
+        let check = |name: &str, signer: &str| {
+            expected_signer(&Path::new("lib").join(name), Some(signer.to_string())).is_ok()
+        };
+        for (name, signer) in [
+            ("PSADT.dll", PSADT),
+            ("PSAppDeployToolkit.psm1", PSADT),
+            ("System.Memory.dll", ".NET"),
+            ("System.Memory.dll", "Microsoft Corporation"),
+            ("Newtonsoft.Json.dll", JSON),
+        ] {
+            assert!(check(name, signer), "{name}: {signer}");
+        }
+        for (name, signer) in [
+            ("PSADT.dll", "Contoso"),
+            ("PSADT.X.dll", ".NET"),
+            ("PSADT.X.dll", "Microsoft Corporation"),
+            ("PSAppDeployToolkit.psm1", "Microsoft Corporation"),
+            ("System.Memory.dll", "Contoso"),
+            ("System.Memory.dll", JSON),
+            ("System.ps1", ".NET"),
+            ("Newtonsoft.Json.dll", ".NET"),
+        ] {
+            assert!(!check(name, signer), "{name}: {signer}");
+        }
+        assert!(expected_signer(Path::new("PSADT.dll"), None).is_err());
+    }
+
     /// Builds the 4.1.8 toolkit from the locally installed module, when there is one.
     #[test]
     fn local_module_round_trip() {
@@ -1265,6 +1325,24 @@ mod tests {
         marker.files = hash_tree(&t.dir).unwrap();
         std::fs::write(t.dir.join(MARKER), serde_json::to_string(&marker).unwrap()).unwrap();
         assert!(acquire(cache.path()).is_err());
+
+        // So is a library with someone else's valid signature, under a name the module loads.
+        let lib = t.dir.join(MODULE).join("lib");
+        let dotnet = std::fs::read_dir(&lib)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .find(|p| {
+                p.extension().is_some_and(|e| e == "dll")
+                    && signed(p).is_ok_and(|s| s.as_deref() == Some(".NET"))
+            })
+            .expect("a library signed by .NET");
+        for name in ["PSADT.X.dll", "PSADT.X.dllx", "PSADT.X.d ll", "PSADT"] {
+            let copy = lib.join(name);
+            std::fs::copy(&dotnet, &copy).unwrap();
+            let e = verify_toolkit(&t.dir).unwrap_err().to_string();
+            assert!(e.contains(name) && e.contains("is signed by .NET"), "{e}");
+            std::fs::remove_file(&copy).unwrap();
+        }
 
         // A module `.config` that names an assembly is refused, with every signature valid.
         std::fs::write(
