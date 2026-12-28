@@ -1161,11 +1161,16 @@ pub fn rejudge_tests(company: &Company, project_dir: &Path) -> Result<Vec<TestRu
     let package = PackagePath::from_project_dir(&company.root, &pd.root)
         .ok_or_else(|| Error::Other(format!("{} is not a Project folder", pd.root.display())))?;
     let ignore = footprint_ignore(company, &pd.project);
-    let mut runs = read_tests(&package);
+    let mut runs = crate::build::read_tests_strict(&package)?;
     for fp in runs.iter_mut().filter_map(|r| r.footprint.as_mut()) {
         footprint::refilter(fp, &ignore);
     }
-    write_text(
+    let inside = package.inside();
+    inside
+        .create_dir_all(&package.documentation())
+        .map_err(io(package.documentation()))?;
+    write_inside(
+        &inside,
         &package.documentation().join(TEST_RUNS),
         &serde_json::to_string_pretty(&runs).expect("test runs serialise"),
     )?;
@@ -1587,6 +1592,40 @@ mod tests {
         let mut q = with_switches();
         apply_findings(&mut q, &[e], "now");
         assert!(q.uninstall[0].params.contains_key("ArgumentList"));
+    }
+
+    /// Judging the runs again writes them in the package only, and keeps what it cannot read.
+    #[cfg(windows)]
+    #[test]
+    fn runs_are_not_judged_again_through_a_link_or_over_a_damaged_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let company = Company::init("Contoso", &tmp.path().join("Contoso")).unwrap();
+        let p = PackagePath::new(&company.root, "V", "App", "1.0").unwrap();
+        let project = Project::new(adtwrap_types::App::new("V", "App", "1.0"));
+        p.create(project, docs::NOTES_TEMPLATE).unwrap();
+        let docs = p.documentation();
+        let runs = docs.join(TEST_RUNS);
+        assert!(rejudge_tests(&company, &p.project()).unwrap().is_empty());
+        assert_eq!(std::fs::read_to_string(&runs).unwrap(), "[]");
+
+        std::fs::write(&runs, "[{").unwrap();
+        let e = rejudge_tests(&company, &p.project()).unwrap_err();
+        assert!(e.to_string().contains("cannot be read"), "{e}");
+        assert_eq!(std::fs::read_to_string(&runs).unwrap(), "[{");
+
+        let elsewhere = tmp.path().join("elsewhere");
+        std::fs::create_dir(&elsewhere).unwrap();
+        std::fs::remove_dir_all(&docs).unwrap();
+        let made = std::process::Command::new("cmd.exe")
+            .args(["/c", "mklink", "/J"])
+            .arg(&docs)
+            .arg(&elsewhere)
+            .output()
+            .unwrap();
+        assert!(made.status.success());
+        let e = rejudge_tests(&company, &p.project()).unwrap_err();
+        assert!(e.to_string().contains("is a link"), "{e}");
+        assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 0);
     }
 
     #[test]

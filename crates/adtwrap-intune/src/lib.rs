@@ -83,6 +83,22 @@ pub struct Encryption {
 
 /// Packs `source` (with `setup_file` inside it) into `out`.
 pub fn pack(source: &Path, setup_file: &str, out: &Path) -> Result<Package> {
+    pack_with(source, setup_file, out, |out| {
+        if let Some(dir) = out.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        std::fs::File::create(out)
+    })
+}
+
+/// [`pack`] into the file `create` makes for `out`, for a folder others can write to. It is
+/// called once the content is packed, right before the file is written.
+pub fn pack_with(
+    source: &Path,
+    setup_file: &str,
+    out: &Path,
+    create: impl FnOnce(&Path) -> std::io::Result<std::fs::File>,
+) -> Result<Package> {
     if !source.join(setup_file).is_file() {
         return Err(Error::NoSetup(setup_file.into(), source.into()));
     }
@@ -103,10 +119,7 @@ pub fn pack(source: &Path, setup_file: &str, out: &Path) -> Result<Package> {
     let (content, enc) = encrypt(&inner, key, mac_key, iv);
     let xml = detection_xml(setup_file, inner.len() as u64, &enc);
 
-    if let Some(dir) = out.parent() {
-        std::fs::create_dir_all(dir).map_err(io(dir))?;
-    }
-    let file = std::fs::File::create(out).map_err(io(out))?;
+    let file = create(out).map_err(io(out))?;
     let mut z = zip::ZipWriter::new(file);
     // The content is encrypted and does not compress; store it as the tool does.
     let stored = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
@@ -123,9 +136,9 @@ pub fn pack(source: &Path, setup_file: &str, out: &Path) -> Result<Package> {
     z.add_directory("IntuneWinPackage/Metadata/", stored)?;
     z.start_file("IntuneWinPackage/Metadata/Detection.xml", deflated)?;
     z.write_all(xml.as_bytes()).map_err(io(out))?;
-    z.finish()?;
+    let file = z.finish()?;
     Ok(Package {
-        size: std::fs::metadata(out).map_err(io(out))?.len(),
+        size: file.metadata().map_err(io(out))?.len(),
     })
 }
 
@@ -502,6 +515,22 @@ mod tests {
         }
         assert!(decode_base64("Zg=").is_none());
         assert!(decode_base64("Z!==").is_none());
+    }
+
+    /// The file is asked for last, and nothing is written where it is refused.
+    #[test]
+    fn a_refused_output_file_is_not_written() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("src");
+        std::fs::create_dir(&src).unwrap();
+        std::fs::write(src.join("setup.exe"), "MZ").unwrap();
+        let out = tmp.path().join("out").join("x.intunewin");
+        let refuse = |_: &Path| Err(std::io::Error::other("is a link"));
+        let e = pack_with(&src, "setup.exe", &out, refuse).unwrap_err();
+        assert!(e.to_string().contains("is a link"), "{e}");
+        assert!(!out.parent().unwrap().exists());
+        let never = |_: &Path| unreachable!("there is nothing to pack");
+        assert!(pack_with(&src, "other.exe", &out, never).is_err());
     }
 
     #[test]

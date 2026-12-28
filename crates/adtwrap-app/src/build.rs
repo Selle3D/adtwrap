@@ -526,8 +526,12 @@ pub fn build(
             .create_dir_all(&intune_dir)
             .map_err(io(&intune_dir))?;
         let out = intune_dir.join(format!("{package_name}.intunewin"));
-        let p = adtwrap_intune::pack(&release, "Invoke-AppDeployToolkit.exe", &out)
-            .map_err(|e| Error::Other(format!("Intune package: {e}")))?;
+        // Opened only when the content is packed, and checked then: the folder may have been
+        // swapped for a link meanwhile.
+        let p = adtwrap_intune::pack_with(&release, "Invoke-AppDeployToolkit.exe", &out, |out| {
+            inside.create(out)
+        })
+        .map_err(|e| Error::Other(format!("Intune package: {e}")))?;
         log(&format!(
             "wrote Intune\\{} ({} KB)",
             out.file_name().unwrap_or_default().to_string_lossy(),
@@ -539,7 +543,10 @@ pub fn build(
     // (`publish::ws1_upload`), not this file.
     let ws1_zip = format!("{package_name}.zip");
     if settings.features.workspaceone {
-        let size = crate::publish::ws1_zip(&release, &ws1_dir.join(&ws1_zip))?;
+        // The folder was made and checked long before; it may be a link by now.
+        let out = ws1_dir.join(&ws1_zip);
+        let file = inside.create(&out).map_err(io(&out))?;
+        let size = crate::publish::ws1_zip(&release, file, &out)?;
         log(&format!(
             "wrote WorkspaceONE\\{ws1_zip} ({} KB)",
             size / 1024
@@ -1478,6 +1485,84 @@ mod tests {
         );
         let fine = "Write-ADTLogEntry 'fine'\n";
         assert!(parse_problems(fine, &script.fields, &mut |_| {}).is_empty());
+    }
+
+    /// `Release\WorkspaceONE` is swapped for a junction once the detection script is in it:
+    /// the zip is not written through it.
+    #[cfg(windows)]
+    #[test]
+    fn a_folder_swapped_during_the_build_gets_no_zip() {
+        use adtwrap_workspace::settings::PsadtSource;
+        if adtwrap_psadt::local_module_versions()
+            .iter()
+            .all(|v| v != "4.1.8")
+        {
+            eprintln!("PSAppDeployToolkit 4.1.8 is not installed; the test is skipped");
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let mut company = Company::init("Contoso", &tmp.path().join("Contoso")).unwrap();
+        company.config.psadt_version = Some("4.1.8".into());
+        company.config.features.intune = Some(true);
+        company.config.features.sccm = Some(false);
+        company.config.features.workspaceone = Some(true);
+        company.save().unwrap();
+        let mut settings = Settings::default();
+        settings.paths.psadt_cache = Some(tmp.path().join("cache"));
+        settings.psadt.source = PsadtSource::LocalModule;
+        let env = Env::fixed("tester", "2026-11-19");
+        let made = crate::new_package(
+            &company,
+            &crate::NewRequest {
+                installer: Some(
+                    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/7z2409-x64.msi"),
+                ),
+                ..Default::default()
+            },
+            &env,
+        )
+        .unwrap();
+        let package = PackagePath::from_project_dir(&company.root, &made.project_dir).unwrap();
+        let run = |log: Log<'_>| {
+            build(
+                &settings,
+                &company,
+                &made.project_dir,
+                &BuildOptions::default(),
+                &env,
+                log,
+            )
+        };
+        let has = |dir: &Path, ext: &str| {
+            std::fs::read_dir(dir)
+                .unwrap()
+                .any(|e| e.unwrap().path().extension().is_some_and(|x| x == ext))
+        };
+        run(&mut |_| {}).unwrap();
+        assert!(has(&package.release_workspaceone(), "zip"));
+        assert!(has(&package.release_intune(), "intunewin"));
+
+        let elsewhere = tmp.path().join("elsewhere");
+        std::fs::create_dir(&elsewhere).unwrap();
+        let ws1 = package.release_workspaceone();
+        let mut swapped = false;
+        let e = run(&mut |line| {
+            if line.ends_with("and the manifest") {
+                std::fs::rename(&ws1, tmp.path().join("moved")).unwrap();
+                let made = std::process::Command::new("cmd.exe")
+                    .args(["/c", "mklink", "/J"])
+                    .arg(&ws1)
+                    .arg(&elsewhere)
+                    .output()
+                    .unwrap();
+                swapped = made.status.success();
+            }
+        })
+        .err()
+        .unwrap();
+        assert!(swapped);
+        assert!(e.to_string().contains("is a link"), "{e}");
+        assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 0);
     }
 
     /// A junction in SupportFiles pointing outside the package is refused, not followed.

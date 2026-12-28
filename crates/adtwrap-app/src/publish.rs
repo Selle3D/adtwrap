@@ -612,7 +612,8 @@ pub fn ws1_upload_to(
     }
     let package_name = adtwrap_gen::package_name(&settings.package_pattern, &project.app);
     let zip = dir.join(format!("{package_name}.zip"));
-    ws1_zip(&checked.content, &zip)?;
+    let file = std::fs::File::create(&zip).map_err(io(&zip))?;
+    ws1_zip(&checked.content, file, &zip)?;
     Ok(Ws1Upload { zip, detect_script })
 }
 
@@ -675,10 +676,9 @@ pub fn intune_upload_to(
     })
 }
 
-/// Zips `content` (`Release\PSADT`) to `out` with the launcher at its root, and gives the
-/// size. It is written straight to the file, never held in memory.
-pub(crate) fn ws1_zip(content: &Path, out: &Path) -> Result<u64> {
-    let file = std::fs::File::create(out).map_err(io(out))?;
+/// Zips `content` (`Release\PSADT`) to `file`, opened as `out`, with the launcher at its
+/// root, and gives the size. It is written straight to the file, never held in memory.
+pub(crate) fn ws1_zip(content: &Path, file: std::fs::File, out: &Path) -> Result<u64> {
     Ok(
         adtwrap_intune::zip_folder_to(content, std::io::BufWriter::new(file))
             .map_err(|e| Error::Other(format!("Workspace ONE package: {e}")))?
