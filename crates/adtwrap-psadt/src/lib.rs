@@ -581,6 +581,8 @@ fn verify_toolkit(dir: &Path) -> Result<Option<String>> {
                 .unwrap_or_default();
             if SIGNED_KINDS.contains(&kind.as_str()) && !core.contains(&path) {
                 signed(&path)?;
+            } else if kind == "config" {
+                config_names_no_code(&path)?;
             }
         }
     }
@@ -588,16 +590,72 @@ fn verify_toolkit(dir: &Path) -> Result<Option<String>> {
     Ok(signer)
 }
 
-/// What outside the module folder PowerShell runs or reads as code or data.
-const TEMPLATE_CODE_KINDS: &[&str] = &[
-    "ps1", "psm1", "psd1", "ps1xml", "cdxml", "dll", "exe", "cmd", "bat", "vbs", "js", "wsf",
+/// What a .NET `.config` file in the module folder may hold: which runtime the program wants
+/// and which version of an assembly stands in for another. Elements that name code to load
+/// (`codeBase`, `probing`, `appDomainManagerAssembly`, `linkedConfiguration`) are not here.
+const CONFIG_ELEMENTS: &[&str] = &[
+    "configuration",
+    "startup",
+    "supportedRuntime",
+    "runtime",
+    "assemblyBinding",
+    "dependentAssembly",
+    "assemblyIdentity",
+    "bindingRedirect",
 ];
+
+/// .NET Framework reads `<program>.exe.config` before the program's own code runs and loads
+/// the assemblies it names, whatever their extension. The module's own carry no signature, so
+/// one that has anything but [`CONFIG_ELEMENTS`] is refused.
+fn config_names_no_code(path: &Path) -> Result<()> {
+    let bytes = std::fs::read(path).map_err(io(path.display()))?;
+    if std::str::from_utf8(&bytes).is_ok_and(only_config_elements) {
+        return Ok(());
+    }
+    Err(Error::Verify(format!(
+        "{} may name code to load: it holds more than version redirects",
+        path.display()
+    )))
+}
+
+/// Whether every element of the XML `text` is one of [`CONFIG_ELEMENTS`]. A `<` stands only
+/// where markup starts, so what follows each one is all there is to check; comments, CDATA, a
+/// DOCTYPE and prefixed names are not on the list. Neither is a declaration of another
+/// encoding, in which the same bytes could read as other elements.
+fn only_config_elements(text: &str) -> bool {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let body = match text.strip_prefix("<?xml") {
+        Some(rest) => match rest.split_once("?>") {
+            Some((declaration, body))
+                if [r#"version="1.0""#, r#"version="1.0" encoding="utf-8""#]
+                    .contains(&declaration.trim().to_ascii_lowercase().as_str()) =>
+            {
+                body
+            }
+            _ => return false,
+        },
+        None => text,
+    };
+    body.split('<').skip(1).all(|tag| {
+        let tag = tag.strip_prefix('/').unwrap_or(tag);
+        let end = tag
+            .find(|c: char| c.is_ascii_whitespace() || matches!(c, '/' | '>'))
+            .unwrap_or(tag.len());
+        CONFIG_ELEMENTS.contains(&&tag[..end])
+    })
+}
+
+/// Kinds of files outside the module folder that nothing runs, loads or takes settings from.
+const HARMLESS_KINDS: &[&str] = &["txt", "png", "ico"];
 
 /// The template's own files (the launcher script, Config, Strings, the Extensions module) are
 /// unsigned by design, so a download is only as good as the digest GitHub's API reports, and
 /// whoever can change the traffic (a TLS-inspecting proxy, for one) can change both. The
-/// module carries signed copies of each, already checked: every script or data file outside
-/// the module folder must have the same text as one of them, or carry PSADT's own signature.
+/// module carries signed copies of each, already checked: every file outside the module folder
+/// must have the same text as one of them, or carry PSADT's own signature. Only
+/// [`HARMLESS_KINDS`] need neither; any other kind that carries no signature (a `.config`
+/// beside the launcher, for one) is refused, even with a copy in the module, which nothing
+/// has checked.
 /// The launcher may differ from its module copy only where `New-ADTTemplate` changes it:
 /// the module path and `AppScriptDate`.
 fn template_matches_module(dir: &Path) -> Result<()> {
@@ -618,7 +676,7 @@ fn template_matches_module(dir: &Path) -> Result<()> {
                 .and_then(|e| e.to_str())
                 .map(str::to_ascii_lowercase)
                 .unwrap_or_default();
-            if !TEMPLATE_CODE_KINDS.contains(&kind.as_str()) {
+            if HARMLESS_KINDS.contains(&kind.as_str()) {
                 continue;
             }
             let rel = path.strip_prefix(dir).expect("inside the toolkit");
@@ -640,7 +698,7 @@ fn template_matches_module(dir: &Path) -> Result<()> {
                 if same || psadt_signed() {
                     continue;
                 }
-            } else {
+            } else if SIGNED_KINDS.contains(&kind.as_str()) {
                 let launcher = rel == Path::new("Invoke-AppDeployToolkit.ps1");
                 let text = template_text(&path, false)?;
                 let same = counterparts
@@ -961,6 +1019,106 @@ mod tests {
         }
     }
 
+    /// .NET Framework reads a `.config` beside the launcher before the launcher's own code and
+    /// loads the assembly it names, whatever its extension. Only kinds known to be harmless go
+    /// unchecked, and a copy in the module of a kind that is not checked there proves nothing.
+    #[test]
+    fn a_file_of_an_unchecked_kind_outside_the_module_is_refused() {
+        for rel in [
+            "Invoke-AppDeployToolkit.exe.config",
+            "Invoke-AppDeployToolkit.exe.CONFIG",
+            "SupportFiles/x.dat",
+            "SupportFiles/x.cmd",
+            "Files/no-extension",
+        ] {
+            for copy_in_module in [false, true] {
+                let t = template_tree();
+                let mut places = vec![t.path().join(rel)];
+                if copy_in_module {
+                    places.push(t.path().join(MODULE).join("Frontend/v4").join(rel));
+                }
+                for p in places {
+                    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+                    std::fs::write(&p, "x").unwrap();
+                }
+                let err = template_matches_module(t.path()).unwrap_err().to_string();
+                assert!(err.contains("is not the toolkit's own"), "{rel}: {err}");
+            }
+        }
+
+        let t = template_tree();
+        for rel in [
+            "Assets/AppIcon.png",
+            "Assets/AppIcon.ico",
+            "SupportFiles/Add Supporting Files Here.txt",
+        ] {
+            let p = t.path().join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(&p, "x").unwrap();
+        }
+        template_matches_module(t.path()).unwrap();
+    }
+
+    /// As PSADT 4.1.8 ships it beside the programs in the module's `lib` folder.
+    const MODULE_CONFIG: &str = r#"<?xml version="1.0" encoding="utf-8"?>
+<configuration>
+  <runtime>
+    <assemblyBinding xmlns="urn:schemas-microsoft-com:asm.v1">
+      <dependentAssembly>
+        <assemblyIdentity name="System.Numerics.Vectors" publicKeyToken="b03f5f7f11d50a3a" culture="neutral" />
+        <bindingRedirect oldVersion="0.0.0.0-4.1.6.0" newVersion="4.1.6.0" />
+      </dependentAssembly>
+    </assemblyBinding>
+  </runtime>
+</configuration>
+"#;
+
+    #[test]
+    fn a_module_config_that_may_name_code_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("PSADT.ClientServer.Client.exe.config");
+        let check = |bytes: &[u8]| {
+            std::fs::write(&path, bytes).unwrap();
+            config_names_no_code(&path)
+        };
+        let utf16 =
+            |text: &str| -> Vec<u8> { text.encode_utf16().flat_map(u16::to_le_bytes).collect() };
+
+        check(MODULE_CONFIG.as_bytes()).unwrap();
+        check(MODULE_CONFIG.replace('\n', "\r\n").as_bytes()).unwrap();
+        check(format!("\u{feff}{MODULE_CONFIG}").as_bytes()).unwrap();
+        check(br#"<configuration><startup><supportedRuntime version="v4.0"/></startup></configuration>"#)
+            .unwrap();
+
+        for added in [
+            r#"<appDomainManagerAssembly value="x, Version=1.0.0.0" />"#,
+            r#"<appDomainManagerType value="X" />"#,
+            r#"<assemblyBinding xmlns="urn:schemas-microsoft-com:asm.v1"><probing privatePath="x"/></assemblyBinding>"#,
+            r#"<codeBase version="1.0.0.0" href="x.dat"/>"#,
+            "<codeBase\nversion=\"1.0.0.0\" href=\"x.dat\"/>",
+            r#"<a:codeBase xmlns:a="urn:schemas-microsoft-com:asm.v1" href="x.dat"/>"#,
+            r#"<linkedConfiguration href="x.txt"/>"#,
+            "<!-- x -->",
+            "<![CDATA[x]]>",
+        ] {
+            let text = MODULE_CONFIG.replace("<runtime>", &format!("<runtime>{added}"));
+            assert!(
+                matches!(check(text.as_bytes()), Err(Error::Verify(_))),
+                "{added}"
+            );
+        }
+
+        // The same bytes in another encoding, or entities, could be other elements.
+        for text in [
+            MODULE_CONFIG.replace("utf-8", "utf-7"),
+            MODULE_CONFIG.replace("?>", "?><!DOCTYPE configuration [<!ENTITY x 'y'>]>"),
+        ] {
+            assert!(check(text.as_bytes()).is_err(), "{text}");
+        }
+        assert!(check(&utf16(MODULE_CONFIG)).is_err());
+        assert!(check(&utf16(&format!("\u{feff}{MODULE_CONFIG}"))).is_err());
+    }
+
     #[test]
     fn base64_matches_reference() {
         assert_eq!(base64(b""), "");
@@ -1048,6 +1206,15 @@ mod tests {
         marker.files = hash_tree(&t.dir).unwrap();
         std::fs::write(t.dir.join(MARKER), serde_json::to_string(&marker).unwrap()).unwrap();
         assert!(acquire(cache.path()).is_err());
+
+        // A module `.config` that names an assembly is refused, with every signature valid.
+        std::fs::write(
+            t.dir.join(MODULE).join("lib").join("x.exe.config"),
+            r#"<configuration><runtime><appDomainManagerAssembly value="x" /></runtime></configuration>"#,
+        )
+        .unwrap();
+        let e = verify_toolkit(&t.dir).unwrap_err().to_string();
+        assert!(e.contains("may name code to load"), "{e}");
     }
 
     #[test]
