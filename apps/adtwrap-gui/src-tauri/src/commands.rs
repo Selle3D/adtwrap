@@ -155,13 +155,34 @@ impl State {
     fn guard(&self, path: &str) -> R<(Company, PathBuf)> {
         let p = std::fs::canonicalize(path).map_err(|err| format!("{path}: {err}"))?;
         let s = self.settings();
-        let c = adtwrap_app::company_for(&s, &p)
-            .ok_or_else(|| format!("{path} is not inside a registered company folder"))?;
+        let c = adtwrap_app::company_for(&s, &p).ok_or_else(|| {
+            self.led_away(path)
+                .unwrap_or_else(|| format!("{path} is not inside a registered company folder"))
+        })?;
         // Both sides in the same canonical form, without the `\\?\` prefix, so the
         // package path can be taken relative to the root.
         let root = std::fs::canonicalize(&c.root).map_err(e)?;
         let company = Company::open(&c.name, Path::new(&display(&root))).map_err(e)?;
         Ok((company, PathBuf::from(display(&p))))
+    }
+
+    /// The package whose `Project` folder is `dir`, which [`State::guard`] made of `asked`.
+    fn package(&self, company: &Company, dir: &Path, asked: &str) -> R<PackagePath> {
+        PackagePath::from_project_dir(&company.root, dir).ok_or_else(|| {
+            self.led_away(asked)
+                .unwrap_or_else(|| "This is not a Project folder of a package".into())
+        })
+    }
+
+    /// Why `path`, which looks like one in a company folder, turned out to be elsewhere: the
+    /// link on the way to it. `None` when there is none.
+    fn led_away(&self, path: &str) -> Option<String> {
+        let s = self.settings();
+        let link = link_below(path, s.companies.iter().map(|c| c.root.as_path()))?;
+        Some(format!(
+            "{} is a link; replace it with the file or folder itself",
+            display(&link)
+        ))
     }
 
     pub fn release(&self) {
@@ -1281,6 +1302,23 @@ fn lexically_inside<'a>(path: &str, roots: impl IntoIterator<Item = &'a Path>) -
     })
 }
 
+/// The first link on the way from one of `roots` to `path`, which lies under it by its text.
+fn link_below<'a>(path: &str, roots: impl IntoIterator<Item = &'a Path>) -> Option<PathBuf> {
+    let depth = roots
+        .into_iter()
+        .filter(|r| lexically_inside(path, [*r]))
+        .map(|r| r.components().count())
+        .max()?;
+    let mut parts = Path::new(path).components();
+    let mut at: PathBuf = parts.by_ref().take(depth).collect();
+    parts.find_map(|part| {
+        at.push(part);
+        std::fs::symlink_metadata(&at)
+            .is_ok_and(|m| m.file_type().is_symlink())
+            .then(|| at.clone())
+    })
+}
+
 // ---------------------------------------------------------------- the open project
 
 #[derive(Serialize)]
@@ -1309,8 +1347,7 @@ pub async fn open_project(
 ) -> R<OpenView> {
     let (company, dir) = state.guard(&project_dir)?;
     let pd = ProjectDir::open(&dir).map_err(e)?;
-    let package = PackagePath::from_project_dir(&company.root, &pd.root)
-        .ok_or("This is not a Project folder of a package")?;
+    let package = state.package(&company, &pd.root, &project_dir)?;
     // Opening the package this window holds again (after an operation rewrote it) keeps
     // the lock, or finds it lost; it never takes it back from another window.
     let reopen = mode == "normal" && state.holds(&dir);
@@ -1824,8 +1861,7 @@ pub async fn notes_save(
     text: String,
 ) -> R<()> {
     let (company, dir) = writable(&state, &project_dir)?;
-    let p = PackagePath::from_project_dir(&company.root, &dir)
-        .ok_or("This is not a Project folder of a package")?;
+    let p = state.package(&company, &dir, &project_dir)?;
     let inside = p.inside();
     inside.create_dir_all(&p.documentation()).map_err(e)?;
     inside
@@ -2433,8 +2469,7 @@ pub struct Ws1Files {
 #[tauri::command(rename_all = "snake_case")]
 pub async fn publish_info(state: tauri::State<'_, State>, project_dir: String) -> R<PublishInfo> {
     let (company, dir) = state.guard(&project_dir)?;
-    let p = PackagePath::from_project_dir(&company.root, &dir)
-        .ok_or("This is not a Project folder of a package")?;
+    let p = state.package(&company, &dir, &project_dir)?;
     let intunewin = std::fs::read_dir(p.release_intune()).is_ok_and(|d| {
         d.flatten()
             .any(|e| e.path().extension().is_some_and(|x| x == "intunewin"))
@@ -2530,8 +2565,7 @@ pub async fn built_files(
     files: Vec<WantedFile>,
 ) -> R<BuiltFiles> {
     let (company, dir) = state.guard(&project_dir)?;
-    let p = PackagePath::from_project_dir(&company.root, &dir)
-        .ok_or("This is not a Project folder of a package")?;
+    let p = state.package(&company, &dir, &project_dir)?;
     let psadt = p.release_psadt();
     // The only PowerShell script in `dir` whose name ends with `suffix`: the detection
     // script of a build made before the app was renamed.
@@ -2749,8 +2783,7 @@ pub async fn publish_sccm(
     } else {
         writable(&state, &project_dir)?
     };
-    let p = PackagePath::from_project_dir(&company.root, &dir)
-        .ok_or("This is not a Project folder of a package")?;
+    let p = state.package(&company, &dir, &project_dir)?;
     confirmed(&app, &company, &adtwrap_app::trust::Setting::PUBLISH, true).await?;
     // Never the copy on the share: a checked one in a folder only this user can write.
     let run = adtwrap_app::publish::sccm_script_to_run(
@@ -3010,8 +3043,7 @@ pub struct IntuneStatus {
 #[tauri::command(rename_all = "snake_case")]
 pub async fn intune_status(state: tauri::State<'_, State>, project_dir: String) -> R<IntuneStatus> {
     let (company, dir) = state.guard(&project_dir)?;
-    let p = PackagePath::from_project_dir(&company.root, &dir)
-        .ok_or("This is not a Project folder of a package")?;
+    let p = state.package(&company, &dir, &project_dir)?;
     let problem = adtwrap_app::intune::client(&company).err().map(e);
     Ok(IntuneStatus {
         account: problem
@@ -3351,6 +3383,35 @@ mod tests {
         assert!(!inside(r"\\?\UNC\attacker\share\x.msi"));
         assert!(!inside(r"Pkg\x.msi"));
         assert!(!inside(r"C:Pkg\x.msi"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_link_that_leads_a_package_away_is_named() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("Labb");
+        let version = root.join("Vendor").join("App").join("1.0");
+        let project = version.join("Project");
+        std::fs::create_dir_all(&project).unwrap();
+        let path = project.to_str().unwrap();
+        let find = |path: &str| link_below(path, [root.as_path()]);
+        assert_eq!(find(path), None);
+        let elsewhere = tmp.path().join("elsewhere");
+        for linked in [&project, &version, &root.join("Vendor")] {
+            std::fs::rename(linked, &elsewhere).unwrap();
+            let made = std::process::Command::new("cmd.exe")
+                .args(["/c", "mklink", "/J"])
+                .arg(linked)
+                .arg(&elsewhere)
+                .output()
+                .unwrap();
+            assert!(made.status.success());
+            assert_eq!(find(path).as_ref(), Some(linked));
+            // Only what lies below a company folder is looked at.
+            assert_eq!(link_below(path, [tmp.path().join("Other").as_path()]), None);
+            std::fs::remove_dir(linked).unwrap();
+            std::fs::rename(&elsewhere, linked).unwrap();
+        }
     }
 
     #[test]
