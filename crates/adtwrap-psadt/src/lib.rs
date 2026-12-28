@@ -699,12 +699,11 @@ fn template_matches_module(dir: &Path) -> Result<()> {
                     continue;
                 }
             } else if SIGNED_KINDS.contains(&kind.as_str()) {
-                let launcher = rel == Path::new("Invoke-AppDeployToolkit.ps1");
-                let text = template_text(&path, false)?;
+                let text = template_text(&path)?;
                 let same = counterparts
                     .iter()
                     .filter(|c| c.is_file())
-                    .any(|c| template_text(c, launcher).is_ok_and(|t| t == text));
+                    .any(|c| signed_copy_text(c).is_ok_and(|t| t == text));
                 if same {
                     continue;
                 }
@@ -718,34 +717,59 @@ fn template_matches_module(dir: &Path) -> Result<()> {
     Ok(())
 }
 
-/// A script's text for [`template_matches_module`]: without its signature block, BOM and
-/// trailing space, with `\n` line ends and no `AppScriptDate` value. `launcher` also turns
-/// the module copy's path to the module (`..\..\..\PSAppDeployToolkit`) into the template's.
-fn template_text(path: &Path, launcher: bool) -> Result<String> {
+/// The whole text of a template's own script for [`template_matches_module`]. Nothing is cut
+/// from it but what [`comparable`] evens out: whatever is left out here is shipped unchecked.
+fn template_text(path: &Path) -> Result<String> {
+    let bytes = std::fs::read(path).map_err(io(path.display()))?;
+    Ok(comparable(&String::from_utf8_lossy(&bytes)))
+}
+
+/// The text a template's script must have, from the module's signed copy: without the
+/// signature block, and with the launcher's path to the module (`..\..\..\PSAppDeployToolkit`)
+/// turned into the template's. That is done to every copy, whatever the file's name: a
+/// launcher that kept the old path would look for its module outside the package.
+fn signed_copy_text(path: &Path) -> Result<String> {
     let bytes = std::fs::read(path).map_err(io(path.display()))?;
     let text = String::from_utf8_lossy(&bytes);
-    let text = text.trim_start_matches('\u{feff}');
     let text = match text.find("# SIG # Begin signature block") {
         Some(i) => &text[..i],
-        None => text,
+        None => &text,
     };
+    Ok(comparable(text).replace(
+        r"$PSScriptRoot\..\..\..\PSAppDeployToolkit",
+        r"$PSScriptRoot\PSAppDeployToolkit",
+    ))
+}
+
+/// `text` without BOM and trailing space, with `\n` line ends and one and the same
+/// `AppScriptDate`.
+fn comparable(text: &str) -> String {
+    let text = text.trim_start_matches('\u{feff}').replace("\r\n", "\n");
     let mut out = String::with_capacity(text.len());
-    for line in text.replace("\r\n", "\n").trim_end().split('\n') {
-        if line.trim_start().starts_with("AppScriptDate =") {
-            out.push_str("AppScriptDate =\n");
-            continue;
-        }
-        if launcher {
-            out.push_str(&line.replace(
-                r"$PSScriptRoot\..\..\..\PSAppDeployToolkit",
-                r"$PSScriptRoot\PSAppDeployToolkit",
-            ));
+    for line in text.trim_end().split('\n') {
+        out.push_str(if is_script_date(line) {
+            "AppScriptDate = '0000-00-00'"
         } else {
-            out.push_str(line);
-        }
+            line
+        });
         out.push('\n');
     }
-    Ok(out)
+    out
+}
+
+/// Whether `line` is `AppScriptDate = 'yyyy-MM-dd'` and nothing more. Anything else after the
+/// `=` could be code, and is compared like the rest of the script.
+fn is_script_date(line: &str) -> bool {
+    line.trim()
+        .strip_prefix("AppScriptDate = '")
+        .and_then(|rest| rest.strip_suffix('\''))
+        .is_some_and(|date| {
+            date.len() == 10
+                && date.bytes().enumerate().all(|(i, b)| match i {
+                    4 | 7 => b == b'-',
+                    _ => b.is_ascii_digit(),
+                })
+        })
 }
 
 /// A file's valid Authenticode signature: who signed it.
@@ -996,7 +1020,28 @@ mod tests {
     /// traffic can change both. A changed or added script outside the module is refused.
     #[test]
     fn a_changed_or_added_template_script_is_refused() {
-        let cases: [(&str, &str); 5] = [
+        const IMPORT: &str =
+            "Import-Module \"$PSScriptRoot\\PSAppDeployToolkit\\PSAppDeployToolkit.psd1\"\n";
+        let dated = |date: &str| format!("AppScriptDate = {date}\n{IMPORT}");
+        let (code, joined, no_date) = (
+            dated("$(New-Item C:\\pwned)"),
+            dated("'2026-01-14'; New-Item C:\\pwned"),
+            dated("'$(calc.exe)'"),
+        );
+        let cases: [(&str, &str); 10] = [
+            // Only the module's copy has a signature block; after a marker line in the
+            // template's own file anything could follow.
+            (
+                "PSAppDeployToolkit.Extensions/PSAppDeployToolkit.Extensions.psm1",
+                "function Get-X { 'x' }\r\n# SIG # Begin signature block \r\nNew-Item C:\\pwned\r\n",
+            ),
+            (
+                "PSAppDeployToolkit.Extensions/PSAppDeployToolkit.Extensions.psm1",
+                "function Get-X { 'x' }\r\n# SIG # Begin signature block\r\n# MIIabc\r\n# SIG # End signature block\r\n",
+            ),
+            ("Invoke-AppDeployToolkit.ps1", &code),
+            ("Invoke-AppDeployToolkit.ps1", &joined),
+            ("Invoke-AppDeployToolkit.ps1", &no_date),
             (
                 "PSAppDeployToolkit.Extensions/PSAppDeployToolkit.Extensions.psm1",
                 "function Get-X { 'x' }\r\nNew-Item C:\\pwned\r\n",
@@ -1016,6 +1061,20 @@ mod tests {
             std::fs::write(&p, text).unwrap();
             let err = template_matches_module(t.path()).unwrap_err().to_string();
             assert!(err.contains("is not the toolkit's own"), "{rel}: {err}");
+        }
+
+        // The module copy's own path to the module leads out of the package, also under a
+        // name that only Windows takes for the launcher's.
+        for name in ["Invoke-AppDeployToolkit.ps1", "invoke-appdeploytoolkit.ps1"] {
+            let t = template_tree();
+            std::fs::remove_file(t.path().join("Invoke-AppDeployToolkit.ps1")).unwrap();
+            std::fs::write(
+                t.path().join(name),
+                "AppScriptDate = '2026-01-14'\nImport-Module \"$PSScriptRoot\\..\\..\\..\\PSAppDeployToolkit\\PSAppDeployToolkit.psd1\"\n",
+            )
+            .unwrap();
+            let err = template_matches_module(t.path()).unwrap_err().to_string();
+            assert!(err.contains("is not the toolkit's own"), "{name}: {err}");
         }
     }
 
