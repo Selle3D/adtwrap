@@ -1,7 +1,7 @@
 //! Review and approval of a build. The approval holds the SHA-256 of the build's manifest,
-//! which lists every file of `Release\PSADT` with its own SHA-256; publishing checks the
-//! files against the manifest and, where the company requires it, the manifest against
-//! the approval. A new build is not approved until someone approves it again.
+//! which lists every file of `Release\PSADT` with its own SHA-256 and holds one of the
+//! detection and delivery settings; publishing checks the files and those settings against
+//! the manifest and, where the company requires it, the manifest against the approval. A new build is not approved until someone approves it again.
 
 use std::path::Path;
 
@@ -120,6 +120,10 @@ pub fn approve(company: &Company, project_dir: &Path, note: &str, env: &Env) -> 
             b.packager
         )));
     }
+    // What the reviewer sees in the project must be what the build, and so the approval, holds.
+    if required(company) {
+        crate::publish::check_delivery(&pd.project, &package)?;
+    }
     let a = Approval {
         by: env.user.clone(),
         at: env.datetime.clone(),
@@ -205,9 +209,13 @@ mod tests {
 
     fn build(p: &PackagePath, by: &str, at: &str) {
         std::fs::create_dir_all(p.release_detection()).unwrap();
+        let project = ProjectDir::open(&p.project()).unwrap().project;
+        let delivery = crate::build::delivery_sha256(&project);
         std::fs::write(
             manifest_path(p),
-            format!(r#"{{"packager":"{by}","built_at":"{at}","account":"TEST\\{by}","files":[]}}"#),
+            format!(
+                r#"{{"packager":"{by}","built_at":"{at}","account":"TEST\\{by}","delivery_sha256":"{delivery}","files":[]}}"#
+            ),
         )
         .unwrap();
     }
@@ -278,6 +286,16 @@ mod tests {
             .to_string();
         assert!(err.contains("build the package again"), "{err}");
         build(&p, "A. Selle", "2026-11-19T09:00:00+01:00");
+        // Nor one whose settings the reviewer sees otherwise than they were built.
+        let as_built = ProjectDir::open(&dir).unwrap().project;
+        let mut project = as_built.clone();
+        project.intune.requirement_scripts.push(Default::default());
+        crate::save_project(&dir, &project).unwrap();
+        let err = approve(&company, &dir, "", &env("B. Reviewer"))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("changed after the build"), "{err}");
+        crate::save_project(&dir, &as_built).unwrap();
         approve(&company, &dir, "", &env("B. Reviewer")).unwrap();
         check_publish(&company, &p).unwrap();
         // A file changed after the approval changes the manifest too, at the next build;

@@ -607,7 +607,36 @@ pub(crate) fn checked_copy(
     dir: &Path,
 ) -> Result<Checked> {
     crate::approval::check_publish(company, package)?;
+    check_delivery(project, package)?;
     checked_release(company, project, package, env, dir)
+}
+
+/// Refuses a `project` whose detection, requirement scripts or other delivery settings
+/// ([`crate::build::delivery_sha256`]) are not those the package was built with: they go to
+/// the deployment tools from `adtwrap.toml`, and the approval is of the build.
+pub(crate) fn check_delivery(project: &Project, package: &PackagePath) -> Result<()> {
+    #[derive(serde::Deserialize)]
+    struct Built {
+        delivery_sha256: Option<String>,
+    }
+    let manifest = package
+        .release_detection()
+        .join(adtwrap_workspace::index::MANIFEST);
+    let again = |what: String| Error::Other(format!("{what}. Build the package again first."));
+    let built: Built = std::fs::read_to_string(&manifest)
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .ok_or_else(|| again(format!("{} cannot be read", manifest.display())))?;
+    match built.delivery_sha256 {
+        Some(sha) if sha.eq_ignore_ascii_case(&crate::build::delivery_sha256(project)) => Ok(()),
+        Some(_) => Err(again(
+            "The detection, requirements, dependencies or other delivery settings were changed after the build".into(),
+        )),
+        None => Err(again(format!(
+            "{} was written by an earlier adtwrap, without the delivery settings",
+            manifest.display()
+        ))),
+    }
 }
 
 /// [`checked_copy`] without the approval check, for a test on this machine: the release
@@ -641,6 +670,15 @@ pub(crate) fn checked_release(
         &content,
         crate::sign::enabled(company),
     )?;
+    if crate::sign::enabled(company)
+        && !adtwrap_inspect::verify_signature(&private_detection).is_some_and(|s| s.valid)
+    {
+        return Err(Error::Other(format!(
+            "{} has no valid signature, though the company signs its builds. Build the \
+             package again first.",
+            detection.display()
+        )));
+    }
     Ok(Checked {
         content,
         detection: private_detection,
@@ -1097,7 +1135,7 @@ mod tests {
     }
 
     /// `Release\PSADT` with `files`, and a manifest that lists them as a build does.
-    fn write_built(release: &Path, files: &[(&str, &str)]) {
+    fn write_built(release: &Path, project: &Project, files: &[(&str, &str)]) {
         let psadt = release.join("PSADT");
         let mut listed = Vec::new();
         for (rel, text) in files {
@@ -1116,8 +1154,12 @@ mod tests {
         std::fs::create_dir_all(manifest.parent().unwrap()).unwrap();
         std::fs::write(
             &manifest,
-            serde_json::json!({ "schema": crate::build::MANIFEST_SCHEMA, "files": listed })
-                .to_string(),
+            serde_json::json!({
+                "schema": crate::build::MANIFEST_SCHEMA,
+                "delivery_sha256": crate::build::delivery_sha256(project),
+                "files": listed,
+            })
+            .to_string(),
         )
         .unwrap();
     }
@@ -1168,6 +1210,74 @@ mod tests {
         );
         assert!(script.contains(&format!("Name = '{newest}'")), "{script}");
         assert!(script.contains("Total physical memory"), "{script}");
+    }
+
+    /// The scripts and settings a publish takes from `adtwrap.toml` are those of the build,
+    /// also when the detection script on the share was changed to match.
+    #[test]
+    fn delivery_settings_changed_after_the_build_are_not_published() {
+        use adtwrap_types::{Dependency, DetectionRule, InstallAs, RequirementScript};
+        let tmp = tempfile::tempdir().unwrap();
+        let company = Company::init("Contoso", &tmp.path().join("Contoso")).unwrap();
+        let env = Env::fixed("A. Selle", "2026-10-25");
+        let p = PackagePath::new(&company.root, "V", "A", "1.0").unwrap();
+        let built = Project::new(adtwrap_types::App::new("V", "A", "1.0"));
+        let files = REQUIRED.map(|f| (f, "x"));
+        let check = |project: &Project| {
+            write_built(&p.release(), &built, &files);
+            std::fs::write(
+                p.release_detection()
+                    .join(crate::build::detect_script_name(project)),
+                adtwrap_gen::detect::render(project, &env.generator),
+            )
+            .unwrap();
+            let dir = tempfile::tempdir().unwrap();
+            checked_copy(&company, project, &p, &env, dir.path())
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        };
+        check(&built).unwrap();
+
+        // What is only shown may change without a new build.
+        let mut shown = built.clone();
+        shown.app.description = Some("Better words".into());
+        shown.portal.notes = Some("A note".into());
+        check(&shown).unwrap();
+
+        type Change = fn(&mut Project);
+        let changes: [(&str, Change); 6] = [
+            ("detection", |p| {
+                p.detection.push(DetectionRule::Script {
+                    script: "iex 'calc'".into(),
+                })
+            }),
+            ("requirement script", |p| {
+                p.intune.requirement_scripts.push(RequirementScript {
+                    name: "x".into(),
+                    script: "iex 'calc'; 'True'".into(),
+                    ..Default::default()
+                })
+            }),
+            ("native detection", |p| {
+                p.intune.native_detection = Some(true)
+            }),
+            ("account", |p| p.deployment.install_as = InstallAs::User),
+            ("dependency", |p| {
+                p.dependencies.push(Dependency {
+                    intune_app_id: Some("11111111-2222-3333-4444-555555555555".into()),
+                    ..Default::default()
+                })
+            }),
+            ("supersedence", |p| {
+                p.configmgr.supersedes.push(Default::default())
+            }),
+        ];
+        for (what, change) in changes {
+            let mut project = built.clone();
+            change(&mut project);
+            let err = check(&project).unwrap_err();
+            assert!(err.contains("changed after the build"), "{what}: {err}");
+        }
     }
 
     #[test]
@@ -1225,7 +1335,13 @@ mod tests {
             .err()
             .unwrap()
             .to_string();
-        assert!(err.contains("detection script"), "{err}");
+        assert!(err.contains("cannot be read"), "{err}");
+        write_built(&release, &project, &[]);
+        let err = sccm_script_to_run(&settings, &company, &made.project_dir, &env)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(err.contains("is not the detection script"), "{err}");
         let detection = release
             .join("Detection")
             .join(crate::build::detect_script_name(&project));
@@ -1236,7 +1352,7 @@ mod tests {
             .err()
             .unwrap()
             .to_string();
-        assert!(err.contains("cannot be read"), "{err}");
+        assert!(err.contains("does not list"), "{err}");
         let psadt_files = [
             ("Invoke-AppDeployToolkit.exe", "launcher"),
             (
@@ -1247,7 +1363,7 @@ mod tests {
             ("PSAppDeployToolkit/PSAppDeployToolkit.psd1", "@{}"),
             ("Files/7z2409-x64.msi", "msi"),
         ];
-        write_built(&release, &psadt_files);
+        write_built(&release, &project, &psadt_files);
         let run = sccm_script_to_run(&settings, &company, &made.project_dir, &env).unwrap();
         assert_eq!(run.release, release);
         assert!(!run.script.starts_with(&company.root));
@@ -1280,13 +1396,13 @@ mod tests {
         };
         std::fs::write(psadt.join("Files").join("7z2409-x64.msi"), "evil").unwrap();
         refused("was changed after the build");
-        write_built(&release, &psadt_files);
+        write_built(&release, &project, &psadt_files);
         std::fs::write(psadt.join("Files").join("evil.dll"), "evil").unwrap();
         refused("is not one of the files the build wrote");
         std::fs::remove_file(psadt.join("Files").join("evil.dll")).unwrap();
         std::fs::remove_file(psadt.join("Files").join("7z2409-x64.msi")).unwrap();
         refused("is missing");
-        write_built(&release, &psadt_files);
+        write_built(&release, &project, &psadt_files);
         let manifest = release
             .join("Detection")
             .join(adtwrap_workspace::index::MANIFEST);
@@ -1297,9 +1413,9 @@ mod tests {
         refused("earlier adtwrap");
         // An empty list (and an empty folder) would let robocopy empty the content share.
         std::fs::remove_dir_all(&psadt).unwrap();
-        write_built(&release, &[]);
+        write_built(&release, &project, &[]);
         refused("does not list Invoke-AppDeployToolkit.exe");
-        write_built(&release, &psadt_files);
+        write_built(&release, &project, &psadt_files);
         // A company that signs its builds: unsigned PowerShell is refused.
         let mut signing = company.clone();
         signing.config.signing.method = adtwrap_workspace::company::SigningMethod::Thumbprint;

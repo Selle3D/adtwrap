@@ -81,6 +81,8 @@ struct Manifest<'a> {
     commands: BTreeMap<&'static str, String>,
     detection: &'a [adtwrap_types::DetectionRule],
     detection_script: &'a str,
+    /// [`delivery_sha256`] of the project as it was built.
+    delivery_sha256: String,
     warnings: Vec<String>,
     files: Vec<ManifestFile>,
 }
@@ -92,6 +94,42 @@ pub(crate) struct ManifestFile {
     pub size: u64,
     #[serde(default)]
     pub sha256: Option<String>,
+}
+
+/// The SHA-256 of what the deployment tools are told about `project` beside its files, where
+/// it runs on the clients or decides what does: the detection script and rules, Intune's
+/// requirement scripts, the account it installs as, the return codes, the requirements, the
+/// dependencies and what it supersedes. A publish reads these from `adtwrap.toml`, so the
+/// manifest holds this for it to compare with, and an approval covers them. What is only
+/// shown (name, description, notes, logo) may be changed without a new build.
+pub(crate) fn delivery_sha256(project: &adtwrap_types::Project) -> String {
+    use sha2::{Digest, Sha256};
+    #[derive(Serialize)]
+    struct Delivery<'a> {
+        /// With the variants' rules in it.
+        detection_script: String,
+        detection: &'a [adtwrap_types::DetectionRule],
+        architectures: String,
+        deployment: &'a adtwrap_types::Deployment,
+        requirements: &'a adtwrap_types::Requirements,
+        dependencies: &'a [adtwrap_types::Dependency],
+        intune: &'a adtwrap_types::IntuneDelivery,
+        configmgr: &'a adtwrap_types::ConfigMgrDelivery,
+    }
+    let delivery = Delivery {
+        detection_script: adtwrap_gen::detect::render(project, ""),
+        detection: &project.detection,
+        architectures: project.os_architectures().join(","),
+        deployment: &project.deployment,
+        requirements: &project.requirements,
+        dependencies: &project.dependencies,
+        intune: &project.intune,
+        configmgr: &project.configmgr,
+    };
+    Sha256::digest(serde_json::to_vec(&delivery).expect("delivery serialises"))
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 pub fn build(
@@ -371,6 +409,7 @@ pub fn build(
             .collect(),
         detection: &project.detection,
         detection_script: &detect_name,
+        delivery_sha256: delivery_sha256(project),
         warnings: warnings.clone(),
         files: list_files(&release, &known_hashes)?,
     };

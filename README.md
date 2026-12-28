@@ -134,8 +134,13 @@ The **Publish** step hands a build to the deployment tools. Build first; it uses
   share file by file against the SHA-256 list in the build's manifest (as for Configuration
   Manager), refuses a detection script that is not the one it generates, and packs that checked
   copy again in a folder only you can write. The app's information (name, description,
-  information URL, notes, categories, logo, install behaviour) is read from `adtwrap.toml` when
-  you publish, not from the build, and the manifest lies on the same share as the release.
+  information URL, notes, categories, logo) is read from `adtwrap.toml` when you publish, not
+  from the build. So are the detection rules, requirement scripts, install behaviour, return
+  codes, requirements, dependencies and supersedence, but the manifest holds a SHA-256 of
+  these: a publish (to Configuration Manager too) and a required approval are refused when they
+  changed since the build, so build again after changing them. A package built by an earlier
+  adtwrap is built again before it is published. The manifest lies on the same share as the
+  release.
 
   **Signing in.** Each company uses its own app registration in Microsoft Entra ID, set in
   Settings → Publishing (`[intune] tenant_id` and `client_id` in `company.toml`): platform
