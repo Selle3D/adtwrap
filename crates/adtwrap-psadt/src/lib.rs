@@ -479,13 +479,15 @@ fn install(
 ) -> Result<Toolkit> {
     let target = version_dir(cache, version);
     // A cache on a share is written from several computers: the process id alone is not
-    // this packager's own.
+    // this packager's own. Two builds can also run in one process.
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let machine: String = std::env::var("COMPUTERNAME")
         .unwrap_or_default()
         .chars()
         .filter(char::is_ascii_alphanumeric)
         .collect();
-    let scratch = format!(".{version}.{machine}-{}.tmp", std::process::id());
+    let scratch = format!(".{version}.{machine}-{}-{n}.tmp", std::process::id());
     let own = records.join(&scratch);
     let tmp = cache.join("psadt").join(&scratch);
     let _ = std::fs::remove_dir_all(&own);
