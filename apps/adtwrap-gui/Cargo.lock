@@ -115,6 +115,7 @@ name = "adtwrap-intune"
 version = "0.6.0"
 dependencies = [
  "adtwrap-net",
+ "adtwrap-types",
  "aes",
  "cbc",
  "getrandom 0.4.3",

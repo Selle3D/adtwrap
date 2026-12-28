@@ -725,7 +725,8 @@ CHAPTERS = [
                                "<b>Publish to Intune</b> checks the release against the build's manifest, packs that copy and "
                                "uploads it through Microsoft Graph, superseding the previous version published from adtwrap. It "
                                "needs the tenant and app registration in Settings → Publishing (<b>Open Settings</b>). The app is "
-                               "still assigned in the admin center."),
+                               "still assigned in the admin center. <b>Make upload files</b> makes the .intunewin and the "
+                               "detection script from a checked copy, for adding the app by hand."),
                     ("Workspace ONE", "<i>On the Workspace ONE tab.</i> The zip and detection script to upload in the UEM console."),
                 ],
                 "note": "A deployment tool that is switched off in Settings → Publishing has no tab here and is skipped at build.",
@@ -910,7 +911,7 @@ CHAPTERS = [
                                                 "while the app's own installers stay with the old version."),
                     ("Release\\PSADT", "The PSADT package: Invoke-AppDeployToolkit.exe and .ps1, the toolkit module, Config, Strings, Assets and Files."),
                     ("Release\\Detection", "The detection script and the manifest."),
-                    ("Release\\Intune", "The .intunewin file (while Intune is on)."),
+                    ("Release\\Intune", "The .intunewin file (while Intune is on). Not for upload: Make upload files makes a checked one."),
                     ("Release\\SCCM", "Publish-SCCM.ps1 (while Configuration Manager is on)."),
                     ("Release\\WorkspaceONE", "The zip and its detection script (while Workspace ONE is on)."),
                     ("published.json", "In Documentation\\: which versions were published, shown in the Packages view."),

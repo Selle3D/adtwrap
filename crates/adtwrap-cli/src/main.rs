@@ -272,6 +272,12 @@ enum PublishCmd {
         #[arg(long, value_enum, default_value = "update")]
         supersede: SupersedeArg,
     },
+    /// Check the built package and make the .intunewin file and the detection script for
+    /// adding the app by hand in the Intune admin center, in a folder of your own.
+    IntuneFiles {
+        #[arg(default_value = ".")]
+        project: PathBuf,
+    },
     /// Check the built package and make the zip and the detection script to upload in the
     /// Workspace ONE UEM console, in a folder of your own.
     WorkspaceOne {
@@ -1253,6 +1259,13 @@ fn publish_cmd(
             let up = adtwrap_app::publish::ws1_upload(settings, &company, &project, env)?;
             println!("checked against the build; upload these in the UEM console:");
             println!("  {}", up.zip.display());
+            println!("  {}", up.detect_script.display());
+        }
+        PublishCmd::IntuneFiles { project } => {
+            let company = pick_company(settings, company, Some(&project))?;
+            let up = adtwrap_app::publish::intune_upload(settings, &company, &project, env)?;
+            println!("checked against the build; upload these in the Intune admin center:");
+            println!("  {}", up.intunewin.display());
             println!("  {}", up.detect_script.display());
         }
         PublishCmd::SignOut => {

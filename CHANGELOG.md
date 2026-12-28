@@ -22,9 +22,15 @@ until the list has a reviewer, and packages approved before are built and approv
   workspace-one`, checks the build and a required approval and makes the zip and the
   detection script to upload in a folder of your own. Upload those, not the ones on the
   share, which nothing checks.
+- Intune: the same for adding an app by hand, with "Make upload files" or `adtwrap publish
+  intune-files`. The window no longer points to the `.intunewin` on the share.
 
 ### Fixed
 
+- A publish to Intune supersedes only an earlier version. A changed `published.json` could
+  point it to a later one, which "Replace" would then have uninstalled.
+- The package index no longer says who approved a build: it took that from a file anyone can
+  write, without checking the signature.
 - A `company.toml` that is there but cannot be read, or a company folder that cannot be
   reached, is an error. The company's settings, a required approval among them, were taken as
   not set.

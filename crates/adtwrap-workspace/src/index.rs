@@ -47,9 +47,6 @@ pub struct Entry {
     /// When it was last published, as recorded in `Documentation\published.json`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub published: Option<String>,
-    /// Who approved the current build, and when: "A. Selle on 2026-11-19".
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub approved: Option<String>,
 }
 
 /// The outcome of the last test of a package: the runs recorded at the same time as the
@@ -164,8 +161,6 @@ pub struct Index {
 #[derive(Debug, Deserialize)]
 struct ManifestSummary {
     built: Option<String>,
-    #[serde(default)]
-    built_at: Option<String>,
     packager: Option<String>,
     #[serde(default)]
     warnings: Vec<serde_json::Value>,
@@ -282,7 +277,9 @@ impl Index {
     }
 }
 
-/// The index entry for one package, read from its folders.
+/// The index entry for one package, read from its folders. It says nothing of an approval:
+/// whether one counts takes its signature and the company's reviewers
+/// (`adtwrap-app`'s `approval::state`), and `approval.json` alone can be written by anyone.
 pub fn entry_for(p: &PackagePath) -> Entry {
     let manifest = std::fs::read_to_string(p.release().join("Detection").join(MANIFEST))
         .ok()
@@ -291,15 +288,6 @@ pub fn entry_for(p: &PackagePath) -> Entry {
         .and_then(|m| m.modified())
         .ok()
         .map(date_of);
-    // The approval of this build: the one it was given for, built at the same moment.
-    let approved = manifest
-        .as_ref()
-        .and_then(|m| m.built_at.clone())
-        .and_then(|at| {
-            crate::approval::read(p)
-                .filter(|a| a.built_at == at)
-                .map(|a| a.short())
-        });
     let (status, built, packager, warnings) = match manifest {
         None => (Status::None, None, None, 0),
         Some(m) => {
@@ -328,7 +316,6 @@ pub fn entry_for(p: &PackagePath) -> Entry {
         changed,
         tested,
         published,
-        approved,
     }
 }
 
@@ -506,15 +493,13 @@ mod tests {
             (e.tested, e.published.as_deref()),
             (Some(Tested::LeftBehind), Some("2026-10-24 12:00"))
         );
-        assert!(e.approved.is_none());
-        // An approval counts for the build it was given for, not for a later one.
-        let approval = |built_at: &str| crate::approval::Approval {
+        // An approval.json without a signature that counts leaves no trace in the index.
+        let approval = crate::approval::Approval {
             by: "B. Reviewer".into(),
             at: "2026-10-25T09:00:00+02:00".into(),
-            note: String::new(),
             manifest_sha256: "ab".into(),
             built_by: "A. Selle".into(),
-            built_at: built_at.into(),
+            built_at: "2026-10-17T10:00:00+02:00".into(),
             ..Default::default()
         };
         std::fs::write(
@@ -522,13 +507,15 @@ mod tests {
             r#"{"built":"2026-10-17","built_at":"2026-10-17T10:00:00+02:00","packager":"A. Selle","warnings":["x"]}"#,
         )
         .unwrap();
-        crate::approval::write(&p, &approval("2026-10-17T10:00:00+02:00")).unwrap();
-        assert_eq!(
-            entry_for(&p).approved.as_deref(),
-            Some("B. Reviewer on 2026-10-25")
-        );
-        crate::approval::write(&p, &approval("2026-10-16T10:00:00+02:00")).unwrap();
-        assert!(entry_for(&p).approved.is_none());
+        let before = entry_for(&p);
+        crate::approval::write(&p, &approval).unwrap();
+        assert_eq!(entry_for(&p), before);
+        // The index of an earlier adtwrap, which said so, is still read.
+        let old: Index = serde_json::from_str(
+            r#"{"schema":1,"entries":[{"vendor":"V","app":"A","version":"1","status":"built","approved":"B. Reviewer on 2026-10-25"}]}"#,
+        )
+        .unwrap();
+        assert!(!serde_json::to_string(&old).unwrap().contains("Reviewer"));
 
         idx.upsert(Entry {
             status: Status::Built,
@@ -592,7 +579,6 @@ mod tests {
                     changed: Some("2026-10-17".into()),
                     tested: Some(Tested::Passed),
                     published: None,
-                    approved: None,
                 });
             }
         }

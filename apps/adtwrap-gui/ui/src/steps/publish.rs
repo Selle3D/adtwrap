@@ -1002,7 +1002,7 @@ fn intune_card() -> impl IntoView {
                         <option value="replace">{format!("Replace {}: Intune uninstalls it first", p.version)}</option>
                         <option value="none">"Do not supersede it"</option>
                     </select>
-                    <span class="inherit">{format!("Intune app {}, as recorded for {} in published.json; adtwrap checks that it is this app in another version before linking them. Update suits a package whose install removes or upgrades the earlier version itself.", p.app_id, p.version)}</span>
+                    <span class="inherit">{format!("Intune app {}, as recorded for {} in published.json; adtwrap checks that it is this app in an earlier version before linking them. Update suits a package whose install removes or upgrades the earlier version itself.", p.app_id, p.version)}</span>
                 </div>
             }.into_any(),
         })
@@ -1031,7 +1031,7 @@ fn intune_card() -> impl IntoView {
         </div>
         {see_log("intune")}
         {result("intune")}
-        <p class="note">"adtwrap checks the release against the build's manifest, packs that checked copy and uploads it, so Intune gets exactly what was built. You can also add the app by hand with the file and the values under Preview."</p>
+        <p class="note">"adtwrap checks the release against the build's manifest, packs that checked copy and uploads it, so Intune gets exactly what was built."</p>
     }
 }
 
@@ -1475,23 +1475,67 @@ fn sccm_tab() -> impl IntoView {
 fn intune_tab() -> impl IntoView {
     let c = ctx();
     let info = c.release;
-    // None while the release is not read yet; Some(None) when it has no .intunewin.
-    let intunewin = Memo::new(move |_| info.with(|i| i.as_ref().map(|i| i.intunewin.clone())));
+    // None while the release is not read yet; Some(false) when it has no .intunewin.
+    let built = Memo::new(move |_| info.with(|i| i.as_ref().map(|i| i.intunewin)));
     view! {
         {crate::delivery::package_section()}
         <section class="group">
             <h3>"Publish"</h3>
-            // Keyed on the file: a new reading of the release must not rebuild the card, which
-            // would ask Intune again and forget the supersedence chosen.
-            {move || intunewin.get().map(|f| match f {
-                None => view! { <p class="note">"Build the package to create the .intunewin file."</p> }.into_any(),
-                Some(f) => view! {
-                    {intune_card()}
-                    <dl class="kv"><dt>"Package"</dt><dd class="mono">{f.clone()}</dd></dl>
-                    <div class="row-actions"><button class="btn" type="button" on:click=show_in_explorer(c, f)>"Show in Explorer"</button></div>
-                }.into_any(),
+            // Keyed on whether there is one: a new reading of the release must not rebuild the
+            // card, which would ask Intune again and forget the supersedence chosen.
+            {move || built.get().map(|b| if b {
+                intune_card().into_any()
+            } else {
+                view! { <p class="note">"Build the package to publish it to Intune."</p> }.into_any()
             })}
-            <p class="note">"Preview, beside the step, shows every value Intune gets, page by page, to copy into the admin center when adding the app by hand."</p>
+        </section>
+        {move || (built.get() == Some(true)).then(intune_by_hand)}
+    }
+}
+
+/// Makes the files for adding the app by hand in the admin center from a checked copy of
+/// the build. The .intunewin on the share is not pointed to: anyone who can write there can
+/// change it.
+fn intune_by_hand() -> impl IntoView {
+    use crate::dto::IntuneUpload;
+    let c = ctx();
+    let info = c.release;
+    let made = RwSignal::new(None::<Result<IntuneUpload, String>>);
+    let making = RwSignal::new(false);
+    // Another package, or a new build: the files made are not of it.
+    Effect::new(move |_| {
+        info.track();
+        made.set(None);
+    });
+    let make = move |_| {
+        let Some(dir) = c.project_dir() else { return };
+        making.set(true);
+        made.set(None);
+        spawn_local(async move {
+            let r =
+                api::call::<IntuneUpload>("intune_upload", json!({ "project_dir": dir.clone() }))
+                    .await;
+            making.try_set(false);
+            if c.project_dir().as_deref() == Some(dir.as_str()) {
+                made.try_set(Some(r));
+            }
+        });
+    };
+    view! {
+        <section class="group">
+            <h3>"Add it by hand"</h3>
+            <p class="note">"Checks the build, and the approval when the company requires one, and makes the .intunewin file and the detection script in a folder of your own. Upload those two in the admin center, not the ones in the package's Release folder. Preview, beside the step, shows every value to copy, page by page."</p>
+            <div class="row-actions"><button class="btn" type="button" prop:disabled=move || making.get() on:click=make>
+                {move || if making.get() { "Checking…" } else { "Make upload files" }}</button></div>
+            {move || made.get().map(|r| match r {
+                Ok(f) => view! {
+                    <dl class="kv">
+                        <dt>"Package"</dt><dd class="mono">{f.intunewin}</dd>
+                        <dt>"Detection"</dt><dd class="mono">{f.detect_script}</dd>
+                    </dl>
+                }.into_any(),
+                Err(e) => view! { <p class="err-text" role="alert">{e}</p> }.into_any(),
+            })}
         </section>
     }
 }

@@ -13,9 +13,10 @@
 //! PowerShell. Both are copied to the private folder as they are checked, and the script is
 //! given those copies, so nothing on the share is read after the check.
 //!
-//! Workspace ONE takes its files by hand, so for it the checked copies are what adtwrap
-//! hands over: [`ws1_upload`] zips the checked release anew in a folder of the user's own.
-//! The zip in `Release\WorkspaceONE` is in no manifest and is never pointed to.
+//! Workspace ONE takes its files by hand, and Intune can, so for them the checked copies are
+//! what adtwrap hands over: [`ws1_upload`] and [`intune_upload`] pack the checked release
+//! anew in a folder of the user's own. The zip in `Release\WorkspaceONE` and the
+//! `.intunewin` in `Release\Intune` are in no manifest and are never pointed to.
 //!
 //! The manifest lies on the same share. It is read once ([`BuiltManifest`]) and everything is
 //! compared with that reading. Where the company requires an approval, a reviewer's signature
@@ -612,6 +613,65 @@ pub fn ws1_upload_to(
     let zip = dir.join(format!("{package_name}.zip"));
     ws1_zip(&checked.content, &zip)?;
     Ok(Ws1Upload { zip, detect_script })
+}
+
+/// The files to upload by hand in the Intune admin center, in a folder of the user's own.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct IntuneUpload {
+    pub intunewin: PathBuf,
+    pub detect_script: PathBuf,
+}
+
+/// Makes the files for adding the package in `project_dir` to Intune by hand, in a new
+/// folder under `%LOCALAPPDATA%\adtwrap\Intune`, kept as [`ws1_upload`] keeps its own.
+pub fn intune_upload(
+    settings: &Settings,
+    company: &Company,
+    project_dir: &Path,
+    env: &Env,
+) -> Result<IntuneUpload> {
+    let dir = crate::winget::own_dir("Intune", "upload-")?;
+    intune_upload_to(settings, company, project_dir, env, &dir).inspect_err(|_| {
+        let _ = std::fs::remove_dir_all(&dir);
+    })
+}
+
+/// [`intune_upload`] into `dir`, which only the current user may be able to write. The build
+/// is checked as for a publish through Graph ([`checked_copy`]) and packed from that copy.
+pub fn intune_upload_to(
+    settings: &Settings,
+    company: &Company,
+    project_dir: &Path,
+    env: &Env,
+    dir: &Path,
+) -> Result<IntuneUpload> {
+    let settings = &crate::effective(settings, company);
+    if !settings.features.intune {
+        return Err(Error::Other(
+            "Intune is switched off in Settings → Publishing.".into(),
+        ));
+    }
+    let pd = ProjectDir::open(project_dir)?;
+    let project = &pd.project;
+    let package = PackagePath::from_project_dir(&company.root, &pd.root).ok_or_else(|| {
+        Error::Other(format!(
+            "{} is not a Project folder inside {}",
+            pd.root.display(),
+            company.root.display()
+        ))
+    })?;
+    let work = private_dir("adtwrap-intune-")?;
+    let checked = checked_copy(company, project, &package, env, work.path())?;
+    let detect_script = dir.join(crate::build::detect_script_name(project));
+    std::fs::copy(&checked.detection, &detect_script).map_err(io(&detect_script))?;
+    let package_name = adtwrap_gen::package_name(&settings.package_pattern, &project.app);
+    let intunewin = dir.join(format!("{package_name}.intunewin"));
+    adtwrap_intune::pack(&checked.content, "Invoke-AppDeployToolkit.exe", &intunewin)
+        .map_err(|e| Error::Other(format!("Intune package: {e}")))?;
+    Ok(IntuneUpload {
+        intunewin,
+        detect_script,
+    })
 }
 
 /// Zips `content` (`Release\PSADT`) to `out` with the launcher at its root, and gives the

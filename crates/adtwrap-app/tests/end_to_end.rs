@@ -244,12 +244,42 @@ fn msi_to_release_to_next_version() {
     let built_script = psadt.join("Invoke-AppDeployToolkit.ps1");
     assert_eq!(script, std::fs::read_to_string(&built_script).unwrap());
     assert_eq!(std::fs::read_to_string(&up.detect_script).unwrap(), detect);
+    // So are the files for adding the app to Intune by hand, and the same stops them.
+    let on_share = release.join("Intune");
+    std::fs::create_dir_all(&on_share).unwrap();
+    let planted = on_share.join("Igor_Pavlov_7-Zip_24.09_x64_EN_01.intunewin");
+    std::fs::write(&planted, "planted").unwrap();
+    let mut with_intune = settings.clone();
+    with_intune.features.intune = true;
+    let for_intune = |settings: &Settings, company: &Company| {
+        let mine = tempfile::tempdir().unwrap();
+        adtwrap_app::publish::intune_upload_to(
+            settings,
+            company,
+            &made.project_dir,
+            &env,
+            mine.path(),
+        )
+        .map(|up| (mine, up))
+        .map_err(|e| e.to_string())
+    };
+    let (_intune, up) = for_intune(&with_intune, &company).unwrap();
+    assert_eq!(up.intunewin.file_name(), planted.file_name());
+    assert!(std::fs::metadata(&up.intunewin).unwrap().len() > 1000);
+    assert!(up.detect_script.ends_with("Detect-7-Zip.ps1"));
+    let off = for_intune(&settings, &company).unwrap_err();
+    assert!(off.contains("switched off"), "{off}");
+    std::fs::remove_dir_all(&on_share).unwrap();
     // Not before a required approval, nor with a changed release or detection script.
     let mut four_eyes = company.clone();
     four_eyes.config.require_approval = Some(true);
     assert!(upload(&four_eyes).is_err());
+    let err = for_intune(&with_intune, &four_eyes).unwrap_err();
+    assert!(err.contains("approv"), "{err}");
     std::fs::write(&built_script, format!("{script}\ncalc")).unwrap();
     let err = upload(&company).unwrap_err();
+    assert!(err.contains("Invoke-AppDeployToolkit.ps1"), "{err}");
+    let err = for_intune(&with_intune, &company).unwrap_err();
     assert!(err.contains("Invoke-AppDeployToolkit.ps1"), "{err}");
     std::fs::write(&built_script, &script).unwrap();
     let ws1_script = ws1.join("Detect-7-Zip-WS1.ps1");

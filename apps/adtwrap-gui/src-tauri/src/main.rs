@@ -138,6 +138,7 @@ fn main() {
             commands::built_files,
             commands::publish_sccm,
             commands::ws1_upload,
+            commands::intune_upload,
             commands::sccm_folders,
             commands::sccm_applications,
             commands::sccm_dp_groups,

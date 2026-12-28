@@ -638,7 +638,8 @@ pub struct BuiltFile {
 /// still the project as it is.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct PublishInfo {
-    pub intunewin: Option<String>,
+    /// Whether the build made an Intune package.
+    pub intunewin: bool,
     pub sccm_script: Option<String>,
     pub workspaceone: Option<Ws1Files>,
     pub console: bool,
@@ -671,6 +672,13 @@ pub struct Ws1Files {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Ws1Upload {
     pub zip: String,
+    pub detect_script: String,
+}
+
+/// `intune_upload`'s answer: the checked files, in a folder of the user's own.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct IntuneUpload {
+    pub intunewin: String,
     pub detect_script: String,
 }
 

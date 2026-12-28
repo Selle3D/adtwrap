@@ -495,7 +495,8 @@ pub fn build(
     .map_err(io(&manifest_path))?;
     log(&format!("wrote Detection\\{detect_name} and the manifest"));
 
-    // 7c. The Intune package, when Intune is in use.
+    // 7c. The Intune package, when Intune is in use. What is uploaded is packed anew from a
+    // checked copy (`intune::publish`, `publish::intune_upload`), not this file.
     let intune_dir = package.release_intune();
     if intune_dir.exists() {
         std::fs::remove_dir_all(&intune_dir).map_err(io(&intune_dir))?;

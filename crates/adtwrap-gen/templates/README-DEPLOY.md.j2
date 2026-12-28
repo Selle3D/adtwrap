@@ -88,11 +88,15 @@ Configuration Manager console (try it with `-WhatIf` first). By hand:
 ## Intune
 
 adtwrap's Publish step (or `adtwrap publish intune`) adds the app with these values through
-Microsoft Graph and supersedes the previous version published from adtwrap. To add it by hand:
+Microsoft Graph and supersedes the previous version published from adtwrap.
 
-1. Upload `Release\Intune\{{ intunewin }}` as a Windows app (Win32).
+To add it by hand, make the files to upload in adtwrap: Publish > Intune > Make upload files,
+or `adtwrap publish intune-files`. adtwrap checks the build and puts both files in a folder of
+your own. Do not upload the copy in `Release\Intune`: nothing has checked it.
+
+1. Upload `{{ intunewin }}` as a Windows app (Win32).
 2. Install and uninstall commands: the command lines above. Install behaviour: {% if install_as == "user" %}User{% else %}System{% endif %}.
-3. Detection rules: custom script `Release\Detection\{{ detect_script }}`.
+3. Detection rules: custom script `{{ detect_script }}`.
 {% for line in intune_lines %}
 {{ loop.index + 3 }}. {{ line }}
 {% endfor %}

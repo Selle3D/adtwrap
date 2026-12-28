@@ -82,6 +82,7 @@ Project arguments default to the current folder.
 | `features [--intune on\|off] [--sccm on\|off] [--workspaceone on\|off]` | Turn the deployment tools on or off. |
 | `reviewer certificate` / `reviewer list` / `reviewer add NAME ACCOUNT SHA256` / `reviewer remove SHA256` | The certificate you sign approvals with, and the company's list of reviewers (see Working as a team). |
 | `publish intune [project] [--supersede update\|replace\|none]` | Add the built package to Intune as a Win32 app (see Publish). Opens the browser to sign in when needed. |
+| `publish intune-files [project]` | Check the built package and make the `.intunewin` file and detection script for adding the app by hand in the Intune admin center (see Publish). |
 | `publish workspace-one [project]` | Check the built package and make the zip and detection script to upload in the Workspace ONE UEM console (see Publish). |
 | `publish sign-in` / `publish sign-out` | Sign in to Intune for the company, or forget the sign-in on this machine. |
 
@@ -113,8 +114,8 @@ The **Publish** step hands a build to the deployment tools. Build first; it uses
   the detection script, then the content. It supersedes the closest earlier version that was
   published to Intune from adtwrap (Update installs over it, Replace has Intune uninstall it
   first). That app's id comes from the earlier version's `Documentation\published.json` on
-  the share, so adtwrap first checks in Intune that it is a Win32 app of the same name in
-  another version, and supersedes nothing (with a warning) when it is not. Intune refuses a
+  the share, so adtwrap first checks in Intune that it is a Win32 app of the same name in an
+  earlier version, and supersedes nothing (with a warning) when it is not. Intune refuses a
   version it already has; when adtwrap has that version on record as published, the window
   asks first, since the app may have been deleted in Intune since. Assign the app in the
   admin center: adtwrap never assigns it to anyone.
@@ -130,7 +131,11 @@ The **Publish** step hands a build to the deployment tools. Build first; it uses
   rules" on, MSI, file and registry rules go to Intune as its own rules, readable in the
   admin center; a script rule, an HKCU rule or a file date keeps the detection script. The Intune app's id, your user
   name and the time are kept in `Documentation\published.json`. "Copy values" lists the same
-  values for adding the app by hand.
+  values for adding the app by hand. "Make upload files" (or `adtwrap publish intune-files`)
+  makes the `.intunewin` and the detection script for that: the build is checked as for a
+  publish, with the approval when one is required, and packed from the checked copy in a new
+  folder under `%LOCALAPPDATA%\adtwrap\Intune`; folders there older than a day are removed the
+  next time. Upload those two, not the ones on the share.
 
   The content is not the `.intunewin` on the share: adtwrap copies `Release\PSADT` out of the
   share file by file against the SHA-256 list in the build's manifest (as for Configuration
@@ -477,6 +482,11 @@ files are made for Workspace ONE, until a reviewer has approved the build:
   of a certificate, so those who may write in `.adtwrap` decide who they are. That includes
   whoever looks after the templates. Packagers must not be able to write there, nor to rename
   or replace the `.adtwrap` folder: a company folder without its settings requires nothing.
+- The package index, `.adtwrap\index.json`, is in that folder too, so a packager who may not
+  write there does not update it. Builds and publishes work all the same, but the package tree
+  may show an older status, tests and publications. "Rescan" reads the packages themselves;
+  when someone who may write there does it, the index is right for everyone. Do not open the
+  folder to packagers for this. The index says nothing about approvals.
 - A reviewer gets a certificate with "My certificate" (or `adtwrap reviewer certificate`). It
   is made in their own certificate store with a key that cannot be exported, and lasts two
   years. Someone who keeps the list checks the fingerprint with the reviewer and adds it (or

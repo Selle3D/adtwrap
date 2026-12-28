@@ -739,8 +739,8 @@ pub fn intune_app(p: &Project) -> IntuneApp {
 }
 
 /// The values for adding `p` to Intune as a Windows app (Win32). `intunewin` and
-/// `detect_script` are the file names a build writes to `Release\Intune` and
-/// `Release\Detection`.
+/// `detect_script` are the names of the files "Make upload files" makes from a checked copy
+/// of the build; the ones on the share are not named, since anyone there can change them.
 pub fn intune_values(p: &Project, intunewin: &str, detect_script: &str) -> Vec<IntuneValue> {
     let app = intune_app(p);
     let mut out = Vec::new();
@@ -751,11 +751,7 @@ pub fn intune_values(p: &Project, intunewin: &str, detect_script: &str) -> Vec<I
             value,
         })
     };
-    add(
-        "App package file",
-        "File",
-        format!("Release\\Intune\\{intunewin}"),
-    );
+    add("App package file", "File", intunewin.into());
     let info = "App information";
     add(info, "Name", app.name);
     add(info, "Description", app.description);
@@ -891,11 +887,7 @@ pub fn intune_values(p: &Project, intunewin: &str, detect_script: &str) -> Vec<I
         "Rules format",
         "Use a custom detection script".into(),
     );
-    add(
-        detection,
-        "Script file",
-        format!("Release\\Detection\\{detect_script}"),
-    );
+    add(detection, "Script file", detect_script.into());
     add(
         detection,
         "Run script as 32-bit process on 64-bit clients",
@@ -1486,7 +1478,7 @@ mod tests {
                 .find(|v| v.label == label)
                 .map(|v| v.value.as_str())
         };
-        assert_eq!(get("File"), Some("Release\\Intune\\x.intunewin"));
+        assert_eq!(get("File"), Some("x.intunewin"));
         assert_eq!(get("Name"), Some("Igor Pavlov 7-Zip"));
         assert_eq!(get("Description"), Some("Igor Pavlov 7-Zip 24.09"));
         assert_eq!(get("Information URL"), Some("https://www.7-zip.org"));
@@ -1504,10 +1496,7 @@ mod tests {
         );
         assert_eq!(get("Operating system architecture"), Some("64-bit"));
         assert_eq!(get("Minimum operating system"), Some("Windows 10 1607"));
-        assert_eq!(
-            get("Script file"),
-            Some("Release\\Detection\\Detect-7-Zip.ps1")
-        );
+        assert_eq!(get("Script file"), Some("Detect-7-Zip.ps1"));
 
         p.deployment.install_as = adtwrap_types::InstallAs::User;
         p.deployment.deploy_mode = adtwrap_types::DeployMode::Silent;

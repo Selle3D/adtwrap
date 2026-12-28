@@ -389,8 +389,9 @@ CHAPTERS = [
                     "On the <b>Intune</b> tab, click <b>Publish to Intune</b> once the tenant and app registration "
                     "are set in Settings → Publishing: adtwrap uploads exactly what was built and supersedes the "
                     "previous version it published.",
-                    "Or add it by hand: <b>Show in Explorer</b> finds "
-                    "<font face='Courier'>Igor_Pavlov_7-Zip_24.09_x64_EN_01.intunewin</font>, and the pane's "
+                    "Or add it by hand: <b>Make upload files</b> checks the build and makes "
+                    "<font face='Courier'>Igor_Pavlov_7-Zip_24.09_x64_EN_01.intunewin</font> and the detection "
+                    "script in a folder of your own, and the pane's "
                     "<b>Preview</b> has every field to copy into the Win32 app, each with <b>Copy</b>.",
                     "Assign the app to the pilot group in the Intune admin center and you are done.",
                 ],

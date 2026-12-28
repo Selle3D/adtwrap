@@ -11,6 +11,7 @@ pub mod preview;
 pub mod project;
 pub mod relpath;
 pub mod template;
+pub mod version;
 
 pub use catalog::{Catalog, CommandInfo, ParamInfo, ParameterSet, SetParameter};
 pub use diag::{Diagnostic, Severity};

@@ -2328,7 +2328,9 @@ pub fn pfx_password(
 
 #[derive(Serialize)]
 pub struct PublishInfo {
-    intunewin: Option<String>,
+    /// Whether the build made an Intune package. Its path is not given: anyone who can write
+    /// to the share can change that file, and `intune_upload` makes a checked one.
+    intunewin: bool,
     sccm_script: Option<String>,
     workspaceone: Option<Ws1Files>,
     console: bool,
@@ -2365,14 +2367,10 @@ pub async fn publish_info(state: tauri::State<'_, State>, project_dir: String) -
     let (company, dir) = state.guard(&project_dir)?;
     let p = PackagePath::from_project_dir(&company.root, &dir)
         .ok_or("This is not a Project folder of a package")?;
-    let intunewin = std::fs::read_dir(p.release_intune())
-        .ok()
-        .and_then(|d| {
-            d.flatten()
-                .map(|e| e.path())
-                .find(|f| f.extension().is_some_and(|x| x == "intunewin"))
-        })
-        .map(|f| display(&f));
+    let intunewin = std::fs::read_dir(p.release_intune()).is_ok_and(|d| {
+        d.flatten()
+            .any(|e| e.path().extension().is_some_and(|x| x == "intunewin"))
+    });
     let script = p.release().join("SCCM").join("Publish-SCCM.ps1");
     let workspaceone = if state.effective().features.workspaceone {
         ws1_files(&p.release_workspaceone(), &dir)
@@ -2624,6 +2622,25 @@ pub async fn ws1_upload(
     .await?;
     // The files are made and their paths shown, whether or not Explorer opens.
     let _ = reveal(&up.zip);
+    Ok(up)
+}
+
+/// Checks the build and makes the files for adding the app by hand in the Intune admin
+/// center in a folder of the user's own, which Explorer then shows. Nothing is written in
+/// the package.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn intune_upload(
+    state: tauri::State<'_, State>,
+    project_dir: String,
+) -> R<adtwrap_app::publish::IntuneUpload> {
+    let (company, dir) = state.guard(&project_dir)?;
+    let settings = state.effective();
+    let up = blocking(move || {
+        adtwrap_app::publish::intune_upload(&settings, &company, &dir, &Env::current()).map_err(e)
+    })
+    .await?;
+    // The files are made and their paths shown, whether or not Explorer opens.
+    let _ = reveal(&up.intunewin);
     Ok(up)
 }
 

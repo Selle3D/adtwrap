@@ -756,7 +756,8 @@ impl<'a> Graph<'a> {
 }
 
 /// Why the Intune app `found` (asked for as `id`) may not be superseded by `app`, if it may
-/// not: it must be a Win32 app of the same name in another version.
+/// not: it must be a Win32 app of the same name in an earlier version. A later one, pointed
+/// to by a changed `published.json`, would be uninstalled by Replace.
 fn supersede_problem(found: Option<&Value>, id: &str, app: &Win32App) -> Option<String> {
     let Some(f) = found else {
         return Some(format!(
@@ -776,6 +777,14 @@ fn supersede_problem(found: Option<&Value>, id: &str, app: &Win32App) -> Option<
     } else if version == app.version {
         Some(format!(
             "The app recorded as the previous version (app {id}) has this same version"
+        ))
+    } else if version.trim().is_empty()
+        || adtwrap_types::version::compare(version, &app.version) != std::cmp::Ordering::Less
+    {
+        Some(format!(
+            "The app recorded as the previous version (app {id}, version \"{version}\") is not \
+             earlier than {}",
+            app.version
         ))
     } else {
         None
@@ -1460,6 +1469,19 @@ mod tests {
             (
                 Some(found("Igor Pavlov 7-Zip", "25.01", w32)),
                 "same version",
+            ),
+            // Newer, also where text order says otherwise, and one that says nothing.
+            (
+                Some(found("Igor Pavlov 7-Zip", "26.00", w32)),
+                "not earlier than 25.01",
+            ),
+            (
+                Some(found("Igor Pavlov 7-Zip", "100.0", w32)),
+                "not earlier than 25.01",
+            ),
+            (
+                Some(found("Igor Pavlov 7-Zip", "", w32)),
+                "not earlier than 25.01",
             ),
         ] {
             let p = supersede_problem(f.as_ref(), "x", &a).unwrap();

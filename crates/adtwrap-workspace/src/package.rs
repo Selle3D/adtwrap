@@ -143,12 +143,7 @@ impl PackagePath {
 }
 
 pub fn sort_versions_desc(v: &mut [String]) {
-    let key = |s: &String| {
-        s.split(['.', '-', '_'])
-            .map(|p| p.parse::<u64>().unwrap_or(0))
-            .collect::<Vec<_>>()
-    };
-    v.sort_by_key(|s| std::cmp::Reverse(key(s)));
+    v.sort_by(|a, b| adtwrap_types::version::compare(b, a));
 }
 
 /// Installer media is not carried forward: the new version brings its own.

@@ -42,13 +42,6 @@ pub struct Approval {
     pub package: String,
 }
 
-impl Approval {
-    /// "A. Selle on 2026-11-19".
-    pub fn short(&self) -> String {
-        format!("{} on {}", self.by, self.at.get(..10).unwrap_or(&self.at))
-    }
-}
-
 /// The approval recorded for `package`, valid or not.
 pub fn read(package: &PackagePath) -> Option<Approval> {
     read_bytes(package).map(|(a, _)| a)

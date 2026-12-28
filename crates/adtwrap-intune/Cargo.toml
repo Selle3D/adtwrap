@@ -9,6 +9,7 @@ publish = false
 
 [dependencies]
 adtwrap-net.workspace = true
+adtwrap-types.workspace = true
 aes = "0.9"
 cbc = { version = "0.2", features = ["alloc"] }
 getrandom = "0.4"
