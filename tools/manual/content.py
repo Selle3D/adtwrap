@@ -385,7 +385,7 @@ CHAPTERS = [
                     "Work through the open checklist items; each has a link to the step that settles it.",
                     "Have a colleague review the build: under <b>Review and approval</b> they note what they "
                     "checked and click <b>Approve as …</b>. The approval is for this build only, and the "
-                    "packaging report records it.",
+                    "packaging report records it. A company can require one, signed by a reviewer on its list.",
                     "On the <b>Intune</b> tab, click <b>Publish to Intune</b> once the tenant and app registration "
                     "are set in Settings → Publishing: adtwrap uploads exactly what was built and supersedes the "
                     "previous version it published.",
@@ -399,8 +399,8 @@ CHAPTERS = [
                         "supersedence) are set on the same step. Each tool in use has a tab of its own. "
                         "Configuration Manager's has the console folder, the distribution point groups, the "
                         "deployments to collections, a Dry run (WhatIf) and Publish, which need the ConfigMgr "
-                        "console on the same computer. Workspace ONE gets a zip and a detection script to upload "
-                        "in the UEM console.",
+                        "console on the same computer. For Workspace ONE, <b>Make upload files</b> makes a "
+                        "checked zip and detection script to upload in the UEM console.",
             },
         ],
     },
@@ -456,8 +456,8 @@ CHAPTERS = [
                     "<b>Toolkit</b>: where PSADT comes from (cache, local module, then verified download), "
                     "the default version and the cache folder.",
                     "<b>Publishing</b>: switch Intune, Configuration Manager and Workspace ONE on or off, "
-                    "their tenant and site settings, whether publishing waits for an approval by someone "
-                    "else (<b>Review</b>), and code signing for generated scripts.",
+                    "their tenant and site settings, whether publishing waits for a signed approval "
+                    "and who may give it (<b>Review</b>), and code signing for generated scripts.",
                 ],
             },
             {

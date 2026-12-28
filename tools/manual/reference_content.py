@@ -58,7 +58,8 @@ CHAPTERS = [
                                 "Windows display language. A step or detection rule that belongs to a variant is used "
                                 "only on the computers it applies to."),
                     ("Approval", "A reviewer's sign-off on one build, tied to the SHA-256 of the build's manifest. A new "
-                                 "build needs a new approval. A company can require one before publishing."),
+                                 "build needs a new approval. A company can require one before publishing, signed "
+                                 "with the certificate of a reviewer on its list."),
                 ],
             },
         ],
@@ -686,8 +687,10 @@ CHAPTERS = [
                                             "reviewed (optional) and clicks <b>Approve as &lt;name&gt;</b>. The approval holds the "
                                             "SHA-256 of the build's manifest, which lists every file of the release, so a new build "
                                             "or a changed file is no longer approved. Where the company requires it (Settings → "
-                                            "Publishing → Review), publishing to Intune and Configuration Manager waits for an "
-                                            "approval by someone other than the packager who built it."),
+                                            "Publishing → Review), nothing is published, and no upload files are made, before one "
+                                            "of the company's reviewers other than the packager who built it has approved it. The "
+                                            "build is then first made again on the reviewer's computer and compared, and the "
+                                            "reviewer signs with their own certificate."),
                     ("Requirements and dependencies", "For every deployment tool: minimum free disk space, physical memory, "
                                                       "processors and CPU speed (Intune only), and <b>+ Dependency</b> for apps "
                                                       "that must be there first: another package of the company, an Intune app id "
@@ -714,7 +717,7 @@ CHAPTERS = [
                                 "the application without them. <b>Dry run (WhatIf)</b> shows what Publish-SCCM.ps1 would do; "
                                 "<b>Publish to Configuration Manager</b> copies the content, creates the application with the "
                                 "package's icon, distributes it, moves it to the folder and deploys it. Both need the "
-                                "ConfigMgr console on this computer; otherwise run the script where it is. Each run is "
+                                "ConfigMgr console on this computer; otherwise publish from adtwrap on one that has it. Each run is "
                                 "logged to Documentation\\PublishLogs."),
                     ("Status", "<i>Configuration Manager, after a publish.</i> Whether the application is in the site, its "
                                "content on the distribution points and each deployment as the site last summarized it. "
@@ -727,7 +730,8 @@ CHAPTERS = [
                                "needs the tenant and app registration in Settings → Publishing (<b>Open Settings</b>). The app is "
                                "still assigned in the admin center. <b>Make upload files</b> makes the .intunewin and the "
                                "detection script from a checked copy, for adding the app by hand."),
-                    ("Workspace ONE", "<i>On the Workspace ONE tab.</i> The zip and detection script to upload in the UEM console."),
+                    ("Workspace ONE", "<i>On the Workspace ONE tab.</i> <b>Make upload files</b> checks the build and makes the zip "
+                                      "and the detection script to upload in the UEM console, in a folder of your own."),
                 ],
                 "note": "A deployment tool that is switched off in Settings → Publishing has no tab here and is skipped at build.",
             },
@@ -830,8 +834,11 @@ CHAPTERS = [
                     ("Configuration Manager", "Site server, site code, content source share, distribution point groups and "
                                               "the <b>Console folder</b> new applications go to, such as Vendors\\{vendor}; "
                                               "{vendor} and {name} are the package's."),
-                    ("Review", "<b>Require an approval before publishing</b>: publishing to Intune and Configuration Manager waits "
-                               "until someone other than the packager who built the package approves the build in the Publish step."),
+                    ("Review", "<b>Require an approval before publishing</b>: publishing, and making upload files, waits until a "
+                               "reviewer other than the packager who built the package has approved the build in the Publish step. "
+                               "<b>Reviewers</b> lists who may: name, Windows account and the SHA-256 of their certificate, which is "
+                               "checked with the reviewer before <b>Add reviewer</b>. <b>My certificate</b> shows a reviewer's own, "
+                               "made in their Windows certificate store the first time. <b>Remove</b> ends what was approved with it."),
                     ("Code signing", "Signs the generated scripts: <b>Not signed</b>, <b>Certificate thumbprint</b>, <b>PFX file</b> "
                                      "(its password is asked for, never stored), <b>Keyfactor SignServer</b> (server address and worker; "
                                      "every build asks for your user name and password, never stored) or Azure Trusted Signing (not yet), with a timestamp server."),
@@ -912,19 +919,21 @@ CHAPTERS = [
                     ("Release\\PSADT", "The PSADT package: Invoke-AppDeployToolkit.exe and .ps1, the toolkit module, Config, Strings, Assets and Files."),
                     ("Release\\Detection", "The detection script and the manifest."),
                     ("Release\\Intune", "The .intunewin file (while Intune is on). Not for upload: Make upload files makes a checked one."),
-                    ("Release\\SCCM", "Publish-SCCM.ps1 (while Configuration Manager is on)."),
-                    ("Release\\WorkspaceONE", "The zip and its detection script (while Workspace ONE is on)."),
+                    ("Release\\SCCM", "Publish-SCCM.ps1 (while Configuration Manager is on). Not to be run from here: the Publish step runs a checked copy."),
+                    ("Release\\WorkspaceONE", "The zip and its detection script (while Workspace ONE is on). Not for upload: Make upload files makes checked ones."),
                     ("published.json", "In Documentation\\: which versions were published, shown in the Packages view."),
                     ("PublishLogs\\", "In Documentation\\: one log for each Configuration Manager publish or dry run from "
                                      "the window, with who ran it and how it ended."),
-                    ("approval.json", "In Documentation\\: who approved which build, with the SHA-256 of its manifest and the note."),
+                    ("approval.json", "In Documentation\\: who approved which build, with the SHA-256 of its manifest and the note. approval.json.p7s beside it is the "
+                                      "reviewer's signature, where the company requires one."),
                     ("test-runs.json, test-logs\\", "In Documentation\\: every recorded test run, and each sandbox run's logs as one zip."),
                 ],
             },
             {
                 "heading": "The company folder",
                 "fields": [
-                    (".adtwrap\\company.toml", "The company's publishing, signing and default settings."),
+                    (".adtwrap\\company.toml", "The company's publishing, signing and default settings, and its reviewers. Where approvals are "
+                                                "required, packagers must not be able to write in .adtwrap."),
                     (".adtwrap\\templates\\&lt;name&gt;", "One folder per template: template.toml, branding\\, an optional script skeleton and files to lay over the release."),
                     (".adtwrap\\footprint-ignore.txt", "The company's footprint ignore list."),
                     ("Index", "The package index the Packages view reads; <b>Rescan</b> rebuilds it from the folders."),
@@ -996,13 +1005,15 @@ CHAPTERS = [
                     ("prerequisite add &lt;installer&gt; [project] [--variant]", "Copy an offline installer into Files\\Prereqs and add it as a prerequisite."),
                     ("inspect &lt;installer&gt;", "Show what adtwrap reads from an installer."),
                     ("validate [project] [--strict]", "Check a project; non-zero on errors (on warnings too with --strict)."),
-                    ("approve [project] [--note] [--status]", "Approve the current build, or show who approved it."),
+                    ("approve [project] [--note] [--status] [--build &lt;sha256&gt;]", "Approve the current build, or show it and who approved it. --build names the build that was reviewed, as --status shows it; needed where the company requires approvals."),
+                    ("reviewer list / certificate / add / remove", "The company's reviewers, and the certificate you sign approvals with."),
                     ("build [project] [--psadt-version] [--source] [--note]", "Build Release\\; --note adds a changelog line."),
                     ("test [project] [--place sandbox|local] [--steps] [--previous] [--check] [--apply-findings] [--network] [--keep-open] [--no-footprint] [--prerequisites-missing]", "Run the built package; --prerequisites-missing leaves the prerequisites to the package."),
                     ("new-version &lt;project&gt; &lt;version&gt; [--from file]", "Start a new version from the previous one."),
                     ("sandbox start / step / changes / update / connect / status / end", "One sandbox that stays open between steps."),
                     ("sandbox unpack / record", "Unpack the MSI an EXE setup carries, or record an InstallShield setup.iss, in a sandbox of its own."),
                     ("publish intune / sign-in / sign-out", "Add the built package to Intune through Microsoft Graph, and manage the company's Intune sign-in."),
+                    ("publish intune-files / workspace-one [project]", "Check the built package and make the files to upload by hand, in a folder of your own."),
                     ("cleanup [project] [--apply]", "Post-Uninstall steps for what the last uninstall left behind."),
                     ("footprint &lt;file.tsv&gt; [--judge] [--builtin]", "What a sandbox difference file leaves after the ignore lists."),
                     ("index [filter] [--rescan]", "List the company's packages."),
