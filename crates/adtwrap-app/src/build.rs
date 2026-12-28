@@ -437,19 +437,11 @@ pub fn build(
         ));
     }
 
-    // 7c2. The Workspace ONE package: Release\PSADT zipped, the launcher at its root. It is
-    // written straight to the file, never held in memory.
+    // 7c2. The Workspace ONE package. What is uploaded is made anew from a checked copy
+    // (`publish::ws1_upload`), not this file.
     let ws1_zip = format!("{package_name}.zip");
     if settings.features.workspaceone {
-        let out = ws1_dir.join(&ws1_zip);
-        let file = std::fs::File::create(&out).map_err(io(&out))?;
-        let size = adtwrap_intune::zip_folder_to(&release, std::io::BufWriter::new(file))
-            .map_err(|e| Error::Other(format!("Workspace ONE package: {e}")))?
-            .into_inner()
-            .map_err(|e| Error::Other(format!("{}: {}", out.display(), e.error())))?
-            .metadata()
-            .map_err(io(&out))?
-            .len();
+        let size = crate::publish::ws1_zip(&release, &ws1_dir.join(&ws1_zip))?;
         log(&format!(
             "wrote WorkspaceONE\\{ws1_zip} ({} KB)",
             size / 1024

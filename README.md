@@ -81,6 +81,7 @@ Project arguments default to the current folder.
 | `psadt` | PSAppDeployToolkit versions available locally. |
 | `features [--intune on\|off] [--sccm on\|off] [--workspaceone on\|off]` | Turn the deployment tools on or off. |
 | `publish intune [project] [--supersede update\|replace\|none]` | Add the built package to Intune as a Win32 app (see Publish). Opens the browser to sign in when needed. |
+| `publish workspace-one [project]` | Check the built package and make the zip and detection script to upload in the Workspace ONE UEM console (see Publish). |
 | `publish sign-in` / `publish sign-out` | Sign in to Intune for the company, or forget the sign-in on this machine. |
 
 ### Upgrade and Publish
@@ -178,7 +179,11 @@ The **Publish** step hands a build to the deployment tools. Build first; it uses
   (NTLM or Kerberos, HTTP 407) are not supported.
 - **Workspace ONE.** adtwrap builds `Release\WorkspaceONE\<package>.zip` (the `PSADT` folder,
   with the signed scripts when signing is on) and `Detect-<App>-WS1.ps1`, a detection script
-  that exits 0 when the application is installed and 1 when it is not. You upload both in the
+  that exits 0 when the application is installed and 1 when it is not. "Make upload files" in
+  the Publish step (or `adtwrap publish workspace-one`) checks the build as a publish to Intune
+  does, with the approval when one is required, and makes the zip and the script from that
+  checked copy in a new folder under `%LOCALAPPDATA%\adtwrap\WorkspaceONE`; folders there older
+  than a day are removed the next time. Upload those two, not the ones on the share, in the
   Workspace ONE UEM console under Resources > Apps > Native Apps > Internal; `README-DEPLOY.md`
   lists the value for every field. adtwrap does not connect to Workspace ONE.
 

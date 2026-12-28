@@ -212,6 +212,53 @@ fn msi_to_release_to_next_version() {
     assert!(run.detection.ends_with("Detect-7-Zip.ps1"));
     drop(run);
 
+    // For Workspace ONE the files to upload are made from the checked release, whatever has
+    // become of the zip on the share.
+    std::fs::write(ws1.join("Igor_Pavlov_7-Zip_24.09_x64_EN_01.zip"), "planted").unwrap();
+    let upload = |company: &Company| {
+        let mine = tempfile::tempdir().unwrap();
+        adtwrap_app::publish::ws1_upload_to(
+            &settings,
+            company,
+            &made.project_dir,
+            &env,
+            mine.path(),
+        )
+        .map(|up| (mine, up))
+        .map_err(|e| e.to_string())
+    };
+    let (_mine, up) = upload(&company).unwrap();
+    assert!(up.zip.ends_with("Igor_Pavlov_7-Zip_24.09_x64_EN_01.zip"));
+    let mut fresh = zip::ZipArchive::new(std::fs::File::open(&up.zip).unwrap()).unwrap();
+    let fresh_names: Vec<String> = fresh
+        .file_names()
+        .map(|n| n.unwrap().into_owned())
+        .collect();
+    assert_eq!(fresh_names, names);
+    let mut script = String::new();
+    std::io::Read::read_to_string(
+        &mut fresh.by_name("Invoke-AppDeployToolkit.ps1").unwrap(),
+        &mut script,
+    )
+    .unwrap();
+    let built_script = psadt.join("Invoke-AppDeployToolkit.ps1");
+    assert_eq!(script, std::fs::read_to_string(&built_script).unwrap());
+    assert_eq!(std::fs::read_to_string(&up.detect_script).unwrap(), detect);
+    // Not before a required approval, nor with a changed release or detection script.
+    let mut four_eyes = company.clone();
+    four_eyes.config.require_approval = Some(true);
+    assert!(upload(&four_eyes).is_err());
+    std::fs::write(&built_script, format!("{script}\ncalc")).unwrap();
+    let err = upload(&company).unwrap_err();
+    assert!(err.contains("Invoke-AppDeployToolkit.ps1"), "{err}");
+    std::fs::write(&built_script, &script).unwrap();
+    let ws1_script = ws1.join("Detect-7-Zip-WS1.ps1");
+    std::fs::write(&ws1_script, format!("{detect}\ncalc")).unwrap();
+    let err = upload(&company).unwrap_err();
+    assert!(err.contains("is not the detection script"), "{err}");
+    std::fs::write(&ws1_script, &detect).unwrap();
+    upload(&company).unwrap();
+
     let docs = made.project_dir.parent().unwrap().join("Documentation");
     let deploy = std::fs::read_to_string(docs.join("README-DEPLOY.md")).unwrap();
     assert!(
@@ -219,9 +266,7 @@ fn msi_to_release_to_next_version() {
         "Intune is off"
     );
     assert!(deploy.contains("## Workspace ONE"));
-    assert!(
-        deploy.contains("Upload `Release\\WorkspaceONE\\Igor_Pavlov_7-Zip_24.09_x64_EN_01.zip`")
-    );
+    assert!(deploy.contains("Upload `Igor_Pavlov_7-Zip_24.09_x64_EN_01.zip`"));
     assert!(deploy.contains("-File Detect-7-Zip-WS1.ps1`"));
 
     // Turned off, the next build removes the folder.

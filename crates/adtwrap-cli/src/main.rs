@@ -263,6 +263,12 @@ enum PublishCmd {
         #[arg(long, value_enum, default_value = "update")]
         supersede: SupersedeArg,
     },
+    /// Check the built package and make the zip and the detection script to upload in the
+    /// Workspace ONE UEM console, in a folder of your own.
+    WorkspaceOne {
+        #[arg(default_value = ".")]
+        project: PathBuf,
+    },
     /// Sign in to Intune for the company and remember it.
     SignIn,
     /// Forget the company's Intune sign-in on this machine.
@@ -1160,6 +1166,13 @@ fn publish_cmd(
     };
     match cmd {
         PublishCmd::SignIn => sign_in(&pick_company(settings, company, None)?)?,
+        PublishCmd::WorkspaceOne { project } => {
+            let company = pick_company(settings, company, Some(&project))?;
+            let up = adtwrap_app::publish::ws1_upload(settings, &company, &project, env)?;
+            println!("checked against the build; upload these in the UEM console:");
+            println!("  {}", up.zip.display());
+            println!("  {}", up.detect_script.display());
+        }
         PublishCmd::SignOut => {
             let company = pick_company(settings, company, None)?;
             intune::sign_out(&company)?;

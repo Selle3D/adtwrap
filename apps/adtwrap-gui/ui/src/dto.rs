@@ -667,6 +667,13 @@ pub struct Ws1Files {
     pub detect_current: bool,
 }
 
+/// `ws1_upload`'s answer: the checked files, in a folder of the user's own.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Ws1Upload {
+    pub zip: String,
+    pub detect_script: String,
+}
+
 /// One value to enter in the Intune admin center.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct IntuneValue {

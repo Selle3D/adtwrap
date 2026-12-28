@@ -13,6 +13,10 @@
 //! PowerShell. Both are copied to the private folder as they are checked, and the script is
 //! given those copies, so nothing on the share is read after the check.
 //!
+//! Workspace ONE takes its files by hand, so for it the checked copies are what adtwrap
+//! hands over: [`ws1_upload`] zips the checked release anew in a folder of the user's own.
+//! The zip in `Release\WorkspaceONE` is in no manifest and is never pointed to.
+//!
 //! What this does not do: the manifest lies on the same share. It catches a release that
 //! changed by accident or in part since the build, but someone who can write to the share
 //! can replace a file and its line in the manifest together. Binaries are not
@@ -508,14 +512,105 @@ pub fn intune_values(
 /// detection script adtwrap generates for `project`, its signature block aside. The UEM
 /// console runs it as SYSTEM on every client, so a changed one must not be uploaded.
 pub fn ws1_detect_untouched(project: &Project, env: &Env, script: &Path) -> bool {
-    std::fs::read_to_string(script).is_ok_and(|text| {
-        without_signature(&text)
-            == adtwrap_gen::detect::render_with(
-                project,
-                &env.generator,
-                adtwrap_gen::detect::Style::ExitCode,
-            )
+    std::fs::read_to_string(script).is_ok_and(|text| is_ws1_detect(project, env, &text))
+}
+
+fn is_ws1_detect(project: &Project, env: &Env, text: &str) -> bool {
+    without_signature(text)
+        == adtwrap_gen::detect::render_with(
+            project,
+            &env.generator,
+            adtwrap_gen::detect::Style::ExitCode,
+        )
+}
+
+/// The files to upload in the Workspace ONE UEM console, in a folder of the user's own.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct Ws1Upload {
+    pub zip: PathBuf,
+    pub detect_script: PathBuf,
+}
+
+/// Makes the files to upload in the UEM console for the package in `project_dir`, in a new
+/// folder under `%LOCALAPPDATA%\adtwrap\WorkspaceONE`. It is kept for the upload, and
+/// removed when files are made again more than a day later.
+pub fn ws1_upload(
+    settings: &Settings,
+    company: &Company,
+    project_dir: &Path,
+    env: &Env,
+) -> Result<Ws1Upload> {
+    let dir = crate::winget::own_dir("WorkspaceONE", "upload-")?;
+    ws1_upload_to(settings, company, project_dir, env, &dir).inspect_err(|_| {
+        let _ = std::fs::remove_dir_all(&dir);
     })
+}
+
+/// [`ws1_upload`] into `dir`, which only the current user may be able to write. The approval,
+/// the delivery settings and every file are checked as for the other tools
+/// ([`checked_copy`]), and the zip is made from the checked copy.
+pub fn ws1_upload_to(
+    settings: &Settings,
+    company: &Company,
+    project_dir: &Path,
+    env: &Env,
+    dir: &Path,
+) -> Result<Ws1Upload> {
+    let pd = ProjectDir::open(project_dir)?;
+    let project = &pd.project;
+    let package = PackagePath::from_project_dir(&company.root, &pd.root).ok_or_else(|| {
+        Error::Other(format!(
+            "{} is not a Project folder inside {}",
+            pd.root.display(),
+            company.root.display()
+        ))
+    })?;
+    let detect_name = crate::build::ws1_detect_script_name(project);
+    let on_share = package.release_workspaceone().join(&detect_name);
+    let Ok(detect) = std::fs::read_to_string(&on_share) else {
+        return Err(Error::Other(
+            "build the package first (with Workspace ONE switched on)".into(),
+        ));
+    };
+    if !is_ws1_detect(project, env, &detect) {
+        return Err(Error::Other(format!(
+            "{} is not the detection script adtwrap generates for this package. Build the \
+             package again first.",
+            on_share.display()
+        )));
+    }
+    let work = private_dir("adtwrap-ws1-")?;
+    let checked = checked_copy(company, project, &package, env, work.path())?;
+    let detect_script = dir.join(&detect_name);
+    std::fs::write(&detect_script, &detect).map_err(io(&detect_script))?;
+    if crate::sign::enabled(company)
+        && !adtwrap_inspect::verify_signature(&detect_script).is_some_and(|s| s.valid)
+    {
+        return Err(Error::Other(format!(
+            "{} has no valid signature, though the company signs its builds. Build the \
+             package again first.",
+            on_share.display()
+        )));
+    }
+    let package_name = adtwrap_gen::package_name(&settings.package_pattern, &project.app);
+    let zip = dir.join(format!("{package_name}.zip"));
+    ws1_zip(&checked.content, &zip)?;
+    Ok(Ws1Upload { zip, detect_script })
+}
+
+/// Zips `content` (`Release\PSADT`) to `out` with the launcher at its root, and gives the
+/// size. It is written straight to the file, never held in memory.
+pub(crate) fn ws1_zip(content: &Path, out: &Path) -> Result<u64> {
+    let file = std::fs::File::create(out).map_err(io(out))?;
+    Ok(
+        adtwrap_intune::zip_folder_to(content, std::io::BufWriter::new(file))
+            .map_err(|e| Error::Other(format!("Workspace ONE package: {e}")))?
+            .into_inner()
+            .map_err(|e| Error::Other(format!("{}: {}", out.display(), e.error())))?
+            .metadata()
+            .map_err(io(out))?
+            .len(),
+    )
 }
 
 /// A checked copy of `Publish-SCCM.ps1`, ready to run as `powershell.exe -File <script>

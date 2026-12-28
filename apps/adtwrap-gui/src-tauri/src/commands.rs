@@ -1856,19 +1856,24 @@ fn taskkill() -> PathBuf {
 #[tauri::command(rename_all = "snake_case")]
 pub async fn show_in_explorer(state: tauri::State<'_, State>, path: String) -> R<()> {
     let (_, p) = state.guard(&path)?;
+    reveal(&p)
+}
+
+/// Shows `p` in Explorer: a folder opened, a file selected in its folder.
+fn reveal(p: &Path) -> R<()> {
     let mut cmd = std::process::Command::new(explorer());
     if p.is_dir() {
-        cmd.arg(display(&p));
+        cmd.arg(display(p));
     } else {
         // Explorer reads `/select,"C:\a b\f"` but not the whole argument quoted, which is
         // what `arg` does with a space in the path; a path cannot hold a `"`.
         #[cfg(windows)]
         std::os::windows::process::CommandExt::raw_arg(
             &mut cmd,
-            format!("/select,\"{}\"", display(&p)),
+            format!("/select,\"{}\"", display(p)),
         );
         #[cfg(not(windows))]
-        cmd.arg(format!("/select,{}", display(&p)));
+        cmd.arg(format!("/select,{}", display(p)));
     }
     cmd.spawn().map(|_| ()).map_err(e)
 }
@@ -2542,6 +2547,24 @@ fn ws1_files(dir: &Path, project_dir: &Path) -> Option<Ws1Files> {
         detect_script: display(detect),
         detect_current,
     })
+}
+
+/// Checks the build and makes the files to upload in the UEM console in a folder of the
+/// user's own, which Explorer then shows. Nothing is written in the package.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn ws1_upload(
+    state: tauri::State<'_, State>,
+    project_dir: String,
+) -> R<adtwrap_app::publish::Ws1Upload> {
+    let (company, dir) = state.guard(&project_dir)?;
+    let settings = state.effective();
+    let up = blocking(move || {
+        adtwrap_app::publish::ws1_upload(&settings, &company, &dir, &Env::current()).map_err(e)
+    })
+    .await?;
+    // The files are made and their paths shown, whether or not Explorer opens.
+    let _ = reveal(&up.zip);
+    Ok(up)
 }
 
 /// Runs `Release\SCCM\Publish-SCCM.ps1`, with `-WhatIf` unless `what_if` is false.

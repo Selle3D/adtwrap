@@ -1168,11 +1168,11 @@ mod tests {
         assert!(both.contains("## Configuration Manager") && both.contains("## Intune"));
         assert!(both.contains("MSI `{X}`, version greater than or equal to 24.09"));
         assert!(both.contains("`.\n\n## Workspace ONE\n"), "{both}");
-        assert!(both.contains("Upload `Release\\WorkspaceONE\\x.zip`"));
+        assert!(both.contains("Upload `x.zip`"));
         assert!(both.contains(
             "Command to Run the Script: `powershell.exe -NoProfile -ExecutionPolicy Bypass -File Detect-7-Zip-WS1.ps1`"
         ));
-        assert!(both.contains("Custom Script File: `Release\\WorkspaceONE\\Detect-7-Zip-WS1.ps1`"));
+        assert!(both.contains("Custom Script File: `Detect-7-Zip-WS1.ps1`"));
         assert!(both.contains("App exists, Application Identifier `{X}`."));
         assert!(
             both.contains("Install Command: `Invoke-AppDeployToolkit.exe -DeploymentType Install`")

@@ -1466,26 +1466,55 @@ fn intune_tab() -> impl IntoView {
     }
 }
 
-/// The Workspace ONE tab: the files to upload in the UEM console.
+/// The Workspace ONE tab: makes the files to upload in the UEM console from a checked copy
+/// of the build. The ones on the share are not pointed to: anyone who can write there can
+/// change them.
 fn workspaceone_tab() -> impl IntoView {
+    use crate::dto::Ws1Upload;
     let c = ctx();
     let info = c.release;
+    let made = RwSignal::new(None::<Result<Ws1Upload, String>>);
+    let making = RwSignal::new(false);
+    // Another package, or a new build: the files made are not of it.
+    Effect::new(move |_| {
+        info.track();
+        made.set(None);
+    });
+    let make = move |_| {
+        let Some(dir) = c.project_dir() else { return };
+        making.set(true);
+        made.set(None);
+        spawn_local(async move {
+            let r =
+                api::call::<Ws1Upload>("ws1_upload", json!({ "project_dir": dir.clone() })).await;
+            making.try_set(false);
+            if c.project_dir().as_deref() == Some(dir.as_str()) {
+                made.try_set(Some(r));
+            }
+        });
+    };
     view! {
         <section class="group">
             <h3>"Upload"</h3>
             {move || info.get().map(|i| match i.workspaceone.clone() {
-                None => view! { <p class="note">"Build the package to create the zip and the detection script in Release\\WorkspaceONE."</p> }.into_any(),
+                None => view! { <p class="note">"Build the package first; the zip and the detection script to upload are made from the build."</p> }.into_any(),
                 Some(w) => view! {
-                    <dl class="kv">
-                        <dt>"Package"</dt><dd class="mono">{w.zip.clone()}</dd>
-                        <dt>"Detection"</dt><dd class="mono">{w.detect_script.clone()}</dd>
-                    </dl>
                     {(!w.detect_current).then(|| view! {
                         <p class="err-text">"This detection script is not the one adtwrap generates for the package: it was changed after the build, or the package changed since. The UEM console runs it as SYSTEM on every client, so build the package again before uploading it."</p>
                     })}
-                    <p class="note">"Upload both in the UEM console as a Windows app; the Workspace ONE section of README-DEPLOY.md lists the commands and settings to enter."</p>
-                    <div class="row-actions"><button class="btn" type="button" on:click=show_in_explorer(c, w.zip)>"Show in Explorer"</button></div>
+                    <p class="note">"Checks the build, and the approval when the company requires one, and makes the zip and the detection script in a folder of your own. Upload those two in the UEM console as a Windows app, not the ones in the package's Release folder. The Workspace ONE section of README-DEPLOY.md lists the commands and settings to enter."</p>
+                    <div class="row-actions"><button class="btn primary" type="button" prop:disabled=move || making.get() on:click=make>
+                        {move || if making.get() { "Checking…" } else { "Make upload files" }}</button></div>
                 }.into_any(),
+            })}
+            {move || made.get().map(|r| match r {
+                Ok(f) => view! {
+                    <dl class="kv">
+                        <dt>"Package"</dt><dd class="mono">{f.zip}</dd>
+                        <dt>"Detection"</dt><dd class="mono">{f.detect_script}</dd>
+                    </dl>
+                }.into_any(),
+                Err(e) => view! { <p class="err-text" role="alert">{e}</p> }.into_any(),
             })}
         </section>
     }

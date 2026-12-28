@@ -488,14 +488,19 @@ pub fn parse_manifest(text: &str) -> Manifest {
     m
 }
 
-/// A folder of its own under `%LOCALAPPDATA%\adtwrap\WinGet` for one download, which only
-/// this user can write; folders older than a day are removed first.
+/// A folder of its own under `%LOCALAPPDATA%\adtwrap\WinGet` for one download.
 pub fn download_dir() -> Result<PathBuf> {
+    own_dir("WinGet", "download-")
+}
+
+/// A new folder under `%LOCALAPPDATA%\adtwrap\<kind>`, which only this user can write;
+/// folders there older than a day are removed first.
+pub(crate) fn own_dir(kind: &str, prefix: &str) -> Result<PathBuf> {
     let base = std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir)
         .join("adtwrap")
-        .join("WinGet");
+        .join(kind);
     std::fs::create_dir_all(&base).map_err(crate::io(&base))?;
     if let Ok(entries) = std::fs::read_dir(&base) {
         let day = std::time::Duration::from_secs(24 * 3600);
@@ -512,7 +517,7 @@ pub fn download_dir() -> Result<PathBuf> {
         }
     }
     let dir = tempfile::Builder::new()
-        .prefix("download-")
+        .prefix(prefix)
         .tempdir_in(&base)
         .map_err(crate::io(&base))?;
     Ok(dir.keep())

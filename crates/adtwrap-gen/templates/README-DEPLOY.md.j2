@@ -109,10 +109,14 @@ Microsoft Graph and supersedes the previous version published from adtwrap. To a
 {% if workspaceone %}
 ## Workspace ONE
 
+Make the files to upload in adtwrap: Publish > Workspace ONE > Make upload files, or
+`adtwrap publish workspace-one`. adtwrap checks the build and puts both files in a folder of
+your own. Do not upload the copies in `Release\WorkspaceONE`: nothing has checked them.
+
 In the Workspace ONE UEM console, go to Resources > Apps > Native Apps > Internal and select
 Add > Application File.
 
-1. Upload `Release\WorkspaceONE\{{ workspaceone_zip }}`; it is not a dependency file. The zip holds `Release\PSADT` with `Invoke-AppDeployToolkit.exe` at its root.
+1. Upload `{{ workspaceone_zip }}`; it is not a dependency file. The zip holds `Release\PSADT` with `Invoke-AppDeployToolkit.exe` at its root.
 2. Details and Images:
    - Name: {{ app.vendor }} {{ app.name }}
    - Version: {{ app.version }}
@@ -147,7 +151,7 @@ Add > Application File.
 5. Deployment Options > When To Call Install Complete: Identify Application By Using Custom Script.
    - Script Type: PowerShell
    - Command to Run the Script: `powershell.exe -NoProfile -ExecutionPolicy Bypass -File {{ workspaceone_detect }}`
-   - Custom Script File: `Release\WorkspaceONE\{{ workspaceone_detect }}`. It exits 0 when the application is installed and 1 when it is not.
+   - Custom Script File: `{{ workspaceone_detect }}`, from the same folder as the zip. It exits 0 when the application is installed and 1 when it is not.
    - Success Exit Code: 0
 {% if msi_codes %}
 

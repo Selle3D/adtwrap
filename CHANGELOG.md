@@ -5,6 +5,13 @@ All notable changes to adtwrap are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Workspace ONE: "Make upload files" in the Publish step, or `adtwrap publish
+  workspace-one`, checks the build and a required approval and makes the zip and the
+  detection script to upload in a folder of your own. Upload those, not the ones on the
+  share, which nothing checks.
+
 ### Fixed
 
 - Detection rules no longer count an application that is not there as installed: a version
