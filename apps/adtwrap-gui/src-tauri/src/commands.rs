@@ -1423,7 +1423,6 @@ async fn confirmed(
     again: bool,
 ) -> R<()> {
     use adtwrap_app::trust;
-    use tauri_plugin_dialog::{MessageDialogButtons, MessageDialogKind};
     // One question at a time: the lists of the Publish step are read side by side.
     static ASKING: std::sync::Mutex<Vec<(PathBuf, Vec<trust::Pending>)>> =
         std::sync::Mutex::new(Vec::new());
@@ -1450,24 +1449,13 @@ async fn confirmed(
                 format!("\u{2022} {short}")
             })
             .collect();
-        let d = app
-            .dialog()
-            .message(format!(
-                "The settings of {} name these, and you have not confirmed them:\n\n{}\n\nAnyone who can write in the company folder can change them, and they get your sign-in or have you sign. Go on only when you know they are right.",
-                company.name,
-                list.join("\n\n")
-            ))
-            .title("Confirm the company's settings")
-            .kind(MessageDialogKind::Warning)
-            .buttons(MessageDialogButtons::OkCancelCustom(
-                "They are right".into(),
-                "Cancel".into(),
-            ));
-        let d = match app.get_webview_window("main") {
-            Some(w) => d.parent(&w),
-            None => d,
-        };
-        if !d.blocking_show() {
+        let text = format!(
+            "The settings of {} name these, and you have not confirmed them:\n\n{}\n\nAnyone who can write in the company folder can change them, and they get your sign-in or have you sign.\n\nPress OK only when you know they are right.",
+            company.name,
+            list.join("\n\n")
+        );
+        let window = app.get_webview_window("main");
+        if !crate::ask::ok_or_cancel(window.as_ref(), "Confirm the company's settings", &text) {
             if !refused.contains(&this) {
                 refused.push(this);
             }
