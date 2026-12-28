@@ -118,6 +118,8 @@ pub struct Dependency {
     pub label: String,
     /// Intune installs it when it is missing; otherwise it only waits for it.
     pub auto_install: bool,
+    /// What the app must be called in Intune, where someone approved it by that name.
+    pub name: Option<String>,
 }
 
 /// One of Intune's own detection rules. Operations and operators are Graph's names
@@ -478,6 +480,18 @@ impl<'a> Graph<'a> {
             if !win32 {
                 return Err(Error::Failed(format!(
                     "The dependency {} (app {}) is not a Windows app (Win32) in Intune; publish it first, or correct it under Intune delivery",
+                    d.label, d.app_id
+                )));
+            }
+            let called = found
+                .as_ref()
+                .and_then(|f| f["displayName"].as_str())
+                .unwrap_or_default();
+            if let Some(name) = &d.name
+                && !name.trim().eq_ignore_ascii_case(called.trim())
+            {
+                return Err(Error::Failed(format!(
+                    "The dependency {} (app {}) is \"{called}\" in Intune, not \"{name}\" as approved",
                     d.label, d.app_id
                 )));
             }
@@ -1540,11 +1554,13 @@ mod tests {
                 app_id: "dep-1".into(),
                 label: "Microsoft\\VC++".into(),
                 auto_install: true,
+                name: None,
             },
             Dependency {
                 app_id: "dep-2".into(),
                 label: "x".into(),
                 auto_install: false,
+                name: None,
             },
         ];
         let r = relationships(Some(("old", Supersedence::Replace)), &deps);

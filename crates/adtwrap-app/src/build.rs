@@ -83,6 +83,8 @@ struct Manifest<'a> {
     detection_script: &'a str,
     /// [`delivery_sha256`] of the project as it was built.
     delivery_sha256: String,
+    /// What the dependencies named by package are in the tools ([`crate::resolved`]).
+    dependencies: crate::resolved::Targets,
     warnings: Vec<String>,
     files: Vec<ManifestFile>,
 }
@@ -103,7 +105,6 @@ pub(crate) struct ManifestFile {
 /// manifest holds this for it to compare with, and an approval covers them. What is only
 /// shown (name, description, notes, logo) may be changed without a new build.
 pub(crate) fn delivery_sha256(project: &adtwrap_types::Project) -> String {
-    use sha2::{Digest, Sha256};
     #[derive(Serialize)]
     struct Delivery<'a> {
         /// With the variants' rules in it.
@@ -126,10 +127,122 @@ pub(crate) fn delivery_sha256(project: &adtwrap_types::Project) -> String {
         intune: &project.intune,
         configmgr: &project.configmgr,
     };
-    Sha256::digest(serde_json::to_vec(&delivery).expect("delivery serialises"))
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    crate::sha256(&serde_json::to_vec(&delivery).expect("delivery serialises"))
+}
+
+/// What [`generate`] made.
+pub(crate) struct Generated {
+    template: String,
+    /// Which lines of the script each step wrote.
+    fields: Vec<FieldSpan>,
+}
+
+/// Makes `release` (a new folder) of everything in a build but the project's own files and
+/// the per-user stub: the toolkit, the company's extensions, the template, the script and
+/// the config and strings files. The same project, company, toolkit and `stamp` give the
+/// same files, which is how a reviewer finds one that is not from there.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn generate(
+    company: &Company,
+    pd: &ProjectDir,
+    catalog: &adtwrap_types::Catalog,
+    toolkit: &Toolkit,
+    stamp: &ScriptOptions<'_>,
+    release: &Path,
+    diags: &mut Vec<Diagnostic>,
+    log: Log<'_>,
+) -> Result<Generated> {
+    let project = &pd.project;
+    copy_toolkit(toolkit, release)?;
+
+    // 3. The company's extension module, then its template, laid over the toolkit; a
+    // template's own extension module wins over the company's.
+    if company.extensions_dir().is_dir() {
+        overlay_company_extensions(&company.extensions_dir(), release)?;
+        log("company extensions laid over the toolkit's");
+    }
+    let template_name = project
+        .template
+        .clone()
+        .or_else(|| company.config.default_template.clone())
+        .unwrap_or_else(|| "builtin".into());
+    if template_name != "builtin" {
+        let dir = company.template_dir(&template_name).ok_or_else(|| {
+            Error::Other(format!(
+                "template `{template_name}` is not in {}",
+                company.templates_dir().display()
+            ))
+        })?;
+        overlay_template(&template_name, &dir, toolkit, release)?;
+        log(&format!("template {template_name} overlaid"));
+    }
+
+    // 4. The script, spliced into whatever skeleton is now in place.
+    let script_path = release.join("Invoke-AppDeployToolkit.ps1");
+    let skeleton = std::fs::read_to_string(&script_path).map_err(io(&script_path))?;
+    let script = adtwrap_gen::script::render(&skeleton, project, catalog, stamp)?;
+    write_text(&script_path, &script.text)?;
+    log("wrote Invoke-AppDeployToolkit.ps1");
+    // 5. config.psd1 and strings.
+    let changed = patch_config(company, project, &pd.root, release, diags)?;
+    log(&format!("config.psd1: {changed} value(s) set"));
+    if let Some(message) = project
+        .behaviour
+        .custom_message
+        .as_deref()
+        .filter(|m| !m.is_empty())
+    {
+        let n = patch_strings(release, message)?;
+        log(&format!("welcome message written to {n} strings file(s)"));
+    }
+    Ok(Generated {
+        template: template_name,
+        fields: script.fields,
+    })
+}
+
+/// The files of the project's `Files` and `SupportFiles` that go into a release: the path in
+/// `Release\PSADT` and where each is.
+pub(crate) fn project_files(pd: &ProjectDir) -> Result<Vec<(PathBuf, PathBuf)>> {
+    let mut out = Vec::new();
+    for (from, to) in [
+        (pd.files_dir(), "Files"),
+        (pd.support_files_dir(), "SupportFiles"),
+    ] {
+        if !from.is_dir() {
+            continue;
+        }
+        for entry in walkdir::WalkDir::new(&from) {
+            let entry = entry.map_err(|e| Error::Other(e.to_string()))?;
+            refuse_link(&entry)?;
+            let rel = entry
+                .path()
+                .strip_prefix(&from)
+                .expect("under the walk root");
+            if entry.file_type().is_file() && !is_bookkeeping(rel) {
+                out.push((Path::new(to).join(rel), entry.path().to_path_buf()));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The per-user stub's path in `Release\PSADT` and its text, when the project has one.
+pub(crate) fn per_user_stub(project: &Project, generator: &str) -> Option<(PathBuf, String)> {
+    project.per_user.is_active().then(|| {
+        (
+            Path::new("Files").join(adtwrap_gen::per_user::stub_name(project)),
+            adtwrap_gen::per_user::render(project, generator),
+        )
+    })
+}
+
+pub(crate) fn source(s: PsadtSource) -> Source {
+    match s {
+        PsadtSource::Auto => Source::Auto,
+        PsadtSource::LocalModule => Source::LocalModule,
+        PsadtSource::Download => Source::Download,
+    }
 }
 
 pub fn build(
@@ -140,7 +253,13 @@ pub fn build(
     env: &Env,
     log: Log<'_>,
 ) -> Result<BuildReport> {
-    let settings = &crate::effective(settings, company);
+    let mut settings = crate::effective(settings, company);
+    // The version it is built with decides the toolkit's commands too, for a reviewer who
+    // makes the build again as well.
+    if let Some(v) = &opts.psadt_version {
+        settings.psadt.default_version.clone_from(v);
+    }
+    let settings = &settings;
     let pd = ProjectDir::open(project_dir)?;
     let _lock = crate::hold(&pd.root, env)?;
     let project = &pd.project;
@@ -152,10 +271,7 @@ pub fn build(
         ))
     })?;
 
-    let version = opts
-        .psadt_version
-        .clone()
-        .unwrap_or_else(|| settings.psadt.default_version.clone());
+    let version = settings.psadt.default_version.clone();
     // The toolkit's commands and the company's own functions, as the build will have them.
     let catalog = &crate::catalog_for(settings, company, Some(project));
     let mut diags =
@@ -170,11 +286,7 @@ pub fn build(
     diags.extend(crate::prereq::signer_checks(project, &installers));
 
     // 1. The toolkit.
-    let source = match opts.source.unwrap_or(settings.psadt.source) {
-        PsadtSource::Auto => Source::Auto,
-        PsadtSource::LocalModule => Source::LocalModule,
-        PsadtSource::Download => Source::Download,
-    };
+    let source = source(opts.source.unwrap_or(settings.psadt.source));
     let cache = crate::cache_dir(settings);
     if adtwrap_psadt::cached(&cache, &version).is_none() {
         log(&format!("acquiring PSAppDeployToolkit {version}..."));
@@ -192,65 +304,28 @@ pub fn build(
     if release.exists() {
         std::fs::remove_dir_all(&release).map_err(io(&release))?;
     }
-    copy_toolkit(&toolkit, &release)?;
-
-    // 3. The company's extension module, then its template, laid over the toolkit; a
-    // template's own extension module wins over the company's.
-    if company.extensions_dir().is_dir() {
-        overlay_company_extensions(&company.extensions_dir(), &release)?;
-        log("company extensions laid over the toolkit's");
-    }
-    let template_name = project
-        .template
-        .clone()
-        .or_else(|| company.config.default_template.clone())
-        .unwrap_or_else(|| "builtin".into());
-    if template_name != "builtin" {
-        let dir = company.template_dir(&template_name).ok_or_else(|| {
-            Error::Other(format!(
-                "template `{template_name}` is not in {}",
-                company.templates_dir().display()
-            ))
-        })?;
-        overlay_template(&template_name, &dir, &toolkit, &release)?;
-        log(&format!("template {template_name} overlaid"));
-    }
-
-    // 4. The script, spliced into whatever skeleton is now in place.
-    let script_path = release.join("Invoke-AppDeployToolkit.ps1");
-    let skeleton = std::fs::read_to_string(&script_path).map_err(io(&script_path))?;
-    let script = adtwrap_gen::script::render(
-        &skeleton,
-        project,
+    let made = generate(
+        company,
+        &pd,
         catalog,
+        &toolkit,
         &ScriptOptions {
             date: &env.date,
             generator: &env.generator,
         },
+        &release,
+        &mut diags,
+        log,
     )?;
-    write_text(&script_path, &script.text)?;
-    log("wrote Invoke-AppDeployToolkit.ps1");
+    let template_name = made.template;
     // A script step the packager wrote can break the whole script: found here, it names
     // the step instead of failing on every computer the package reaches.
-    let problems = parse_problems(&script_path, &script.fields);
+    let problems = parse_problems(&release.join("Invoke-AppDeployToolkit.ps1"), &made.fields);
     if !problems.is_empty() {
         return Err(Error::Other(format!(
             "Invoke-AppDeployToolkit.ps1 does not parse: {}",
             problems.join("; ")
         )));
-    }
-
-    // 5. config.psd1 and strings.
-    let changed = patch_config(company, project, &pd.root, &release, &mut diags)?;
-    log(&format!("config.psd1: {changed} value(s) set"));
-    if let Some(message) = project
-        .behaviour
-        .custom_message
-        .as_deref()
-        .filter(|m| !m.is_empty())
-    {
-        let n = patch_strings(&release, message)?;
-        log(&format!("welcome message written to {n} strings file(s)"));
     }
 
     // 6. The project's own files.
@@ -266,15 +341,13 @@ pub fn build(
     log(&format!("copied {n_files} file(s) from the project"));
     // 6a. The per-user stub, in Files where Set-ADTActiveSetup looks for it; signed with
     // the rest of Release\PSADT.
-    if project.per_user.is_active() {
-        let name = adtwrap_gen::per_user::stub_name(project);
-        let files = release.join("Files");
-        std::fs::create_dir_all(&files).map_err(io(&files))?;
-        write_text(
-            &files.join(&name),
-            &adtwrap_gen::per_user::render(project, &env.generator),
-        )?;
-        log(&format!("wrote Files\\{name}"));
+    if let Some((rel, text)) = per_user_stub(project, &env.generator) {
+        let to = release.join(&rel);
+        if let Some(dir) = to.parent() {
+            std::fs::create_dir_all(dir).map_err(io(dir))?;
+        }
+        write_text(&to, &text)?;
+        log(&format!("wrote {}", rel.display()));
     }
 
     // 7. Detection and manifest.
@@ -410,6 +483,7 @@ pub fn build(
         detection: &project.detection,
         detection_script: &detect_name,
         delivery_sha256: delivery_sha256(project),
+        dependencies: crate::resolved::now(settings, company, &package, project),
         warnings: warnings.clone(),
         files: list_files(&release, &known_hashes)?,
     };
@@ -461,7 +535,7 @@ pub fn build(
     );
     info.installers = installers;
     info.changes = changes_since_previous(&package);
-    info.approval = Some(crate::approval::report_line(&package));
+    info.approval = Some(crate::approval::report_line(company, &package));
     let docs_dir = package.documentation();
     std::fs::create_dir_all(&docs_dir).map_err(io(&docs_dir))?;
     // What the report needs, so a test run can refresh it without a new build.

@@ -52,6 +52,25 @@ pub struct CompanyConfig {
     /// built it (four eyes).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub require_approval: Option<bool>,
+    /// A random id, made with the first reviewer. Approvals are signed for it, so one given
+    /// in another company does not count here.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub company_id: Option<String>,
+    /// Whose approvals count where the company requires one.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub reviewers: Vec<Reviewer>,
+}
+
+/// Someone who may approve builds, and the certificate they sign approvals with. A reviewer
+/// with a new certificate is listed once more.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Reviewer {
+    pub name: String,
+    /// The Windows account, `DOMAIN\user`: a build it made is approved by someone else.
+    pub account: String,
+    /// The SHA-256 of the certificate, in hexadecimal.
+    pub certificate_sha256: String,
 }
 
 /// The deployment tools a company has decided on, for everyone: on, off, or not said.
@@ -166,7 +185,9 @@ pub struct Company {
 
 impl Company {
     /// Opens a company folder. A folder without `.adtwrap\company.toml` is a company with
-    /// default settings; the file is written the first time something is saved.
+    /// default settings; the file is written the first time something is saved. One whose
+    /// file cannot be reached or read is an error: it may require an approval, say, and its
+    /// defaults do not.
     pub fn open(name: &str, root: &Path) -> Result<Self> {
         if !root.is_dir() {
             return Err(Error::Invalid(format!(
@@ -175,10 +196,27 @@ impl Company {
             )));
         }
         let file = root.join(DIR).join(FILE);
-        let config = if file.is_file() {
-            read_toml(&file)?
-        } else {
-            CompanyConfig::default()
+        let config = match std::fs::symlink_metadata(&file) {
+            Ok(_) => read_toml(&file)?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                // Windows says the same of a file that is not there and of a share that is
+                // away, so the folders are asked too.
+                let meta = root.join(DIR);
+                let listed = |dir: &Path, name: &str| -> Result<bool> {
+                    for e in std::fs::read_dir(dir).map_err(io(dir))? {
+                        let e = e.map_err(io(dir))?;
+                        if e.file_name().to_string_lossy().eq_ignore_ascii_case(name) {
+                            return Ok(true);
+                        }
+                    }
+                    Ok(false)
+                };
+                if listed(root, DIR)? && listed(&meta, FILE)? {
+                    return Err(io(&file)(e));
+                }
+                CompanyConfig::default()
+            }
+            Err(e) => return Err(io(&file)(e)),
         };
         Ok(Self {
             name: name.into(),
@@ -374,6 +412,29 @@ pub fn discover(root: &Path) -> Result<Vec<Found>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The rules a company has decided are not given up because its file cannot be read.
+    #[test]
+    fn only_a_missing_company_file_gives_the_defaults() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("Contoso");
+        std::fs::create_dir_all(&root).unwrap();
+        let open = || Company::open("Contoso", &root);
+        assert_eq!(open().unwrap().config, CompanyConfig::default());
+        let file = root.join(DIR).join(FILE);
+        std::fs::create_dir_all(root.join(DIR)).unwrap();
+        assert_eq!(open().unwrap().config, CompanyConfig::default());
+
+        std::fs::write(&file, "require_approval = true\n").unwrap();
+        assert_eq!(open().unwrap().config.require_approval, Some(true));
+        std::fs::write(&file, "require_approval = \n").unwrap();
+        assert!(open().is_err());
+        // Something else in its place, and a share that is away.
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        assert!(open().is_err());
+        assert!(Company::open("Contoso", &tmp.path().join("away")).is_err());
+    }
 
     #[test]
     fn companies_are_found_in_the_folder_they_share() {

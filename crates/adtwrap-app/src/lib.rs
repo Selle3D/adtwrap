@@ -13,6 +13,9 @@ pub mod approval;
 pub mod attest;
 mod build;
 pub mod cleanup;
+#[cfg(windows)]
+#[allow(unsafe_code)]
+mod cms;
 mod env;
 pub mod intune;
 pub mod msi_checks;
@@ -20,6 +23,9 @@ mod new;
 pub mod prereq;
 pub mod project;
 pub mod publish;
+mod resolved;
+mod review;
+pub mod reviewers;
 pub mod session;
 pub mod sign;
 pub mod test;
@@ -66,6 +72,24 @@ pub enum Error {
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
+
+pub(crate) fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The SHA-256 of `bytes`, in hexadecimal.
+pub(crate) fn sha256(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    hex(&Sha256::digest(bytes))
+}
+
+/// 16 random bytes in hexadecimal.
+#[cfg(windows)]
+pub(crate) use cms::random_id;
+#[cfg(not(windows))]
+pub(crate) fn random_id() -> Result<String> {
+    Err(Error::Other("only on Windows".into()))
+}
 
 pub(crate) fn io(what: impl AsRef<Path>) -> impl FnOnce(std::io::Error) -> Error {
     let what = what.as_ref().display().to_string();

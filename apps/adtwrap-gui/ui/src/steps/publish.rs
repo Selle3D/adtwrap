@@ -405,10 +405,15 @@ fn approval() -> impl IntoView {
         let Some(dir) = c.project_dir() else { return };
         busy.set(true);
         let text = note.get_untracked();
+        // What this card shows, which is what gets approved.
+        let shown = view_state
+            .with_untracked(|v| v.as_ref().map(|v| v["about"]["manifest_sha256"].clone()));
         spawn_local(async move {
+            c.save_now().await;
+            let project = c.project.get_untracked();
             match api::call::<serde_json::Value>(
                 "approve",
-                json!({ "project_dir": dir, "note": text }),
+                json!({ "project_dir": dir, "note": text, "manifest_sha256": shown, "project": project }),
             )
             .await
             {
@@ -428,7 +433,18 @@ fn approval() -> impl IntoView {
                         }
                     });
                 }
-                Err(e) => c.say(e),
+                Err(e) => {
+                    c.say(e);
+                    // It may have been built again: the card shows the build there is now.
+                    if let Ok(v) = api::call::<serde_json::Value>(
+                        "approval_state",
+                        json!({ "project_dir": dir }),
+                    )
+                    .await
+                    {
+                        view_state.try_set(Some(v));
+                    }
+                }
             }
             busy.try_set(false);
         });
@@ -461,6 +477,7 @@ fn approval() -> impl IntoView {
                     }
                 ),
             ),
+            "unverified" => ("badge warn", format!("Not approved: {}.", s(&v, "why"))),
             "stale" => (
                 "badge warn",
                 format!("{} approved an earlier build, not this one.", s(&a, "by")),
@@ -479,11 +496,24 @@ fn approval() -> impl IntoView {
                 || built_account
                     .trim()
                     .eq_ignore_ascii_case(s(&v, "account").trim()));
-        let can = built && !own && !c.read_only() && s(&v, "state") != "approved";
+        let open = built && !own && s(&v, "state") != "approved";
+        // Where an approval is required, only those the company lists can give one.
+        let listed = !required || v.get("reviewer").and_then(|x| x.as_bool()).unwrap_or(false);
+        let can = open && listed && !c.read_only();
+        let about: Vec<String> = v["about"]["lines"]
+            .as_array()
+            .map(|l| {
+                l.iter()
+                    .filter_map(|x| x.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
         view! {
             <p><span id="approval-status" tabindex="-1" class=class>{text}</span></p>
             {required.then(|| view! { <p class="note">"The company requires an approval by someone other than the packager who built it before publishing."</p> })}
             {(own && s(&v, "state") != "approved").then(|| view! { <p class="hint">{if built_account.is_empty() { "Build the package again before it is approved: this build does not say which Windows account built it.".to_string() } else { format!("You built this package ({user}); someone else approves it.") }}</p> })}
+            {(open && !listed).then(|| view! { <p class="hint">"You are not one of the company's reviewers. Settings › Publishing › Review shows who is, and makes the certificate a reviewer signs with."</p> })}
+            {(built && !about.is_empty()).then(|| view! { <ul class="ready">{about.into_iter().map(|l| view! { <li>{l}</li> }).collect_view()}</ul> })}
             <Show when=move || can>
                 <div class="grid mt-12">
                     <div class="field wide">
@@ -494,7 +524,7 @@ fn approval() -> impl IntoView {
                 </div>
                 <div class="row-actions">
                     <button type="button" class="btn small" prop:disabled=move || busy.get() on:click=approve>
-                        {format!("Approve as {user}")}</button>
+                        {let user = user.clone(); move || if busy.get() { "Comparing the build with the project…".to_string() } else { format!("Approve as {user}") }}</button>
                 </div>
             </Show>
         }
@@ -504,7 +534,7 @@ fn approval() -> impl IntoView {
         <section class="group">
             <h3>"Review and approval"</h3>
             {body}
-            <p class="note">"The approval holds the SHA-256 of the build's manifest, which lists every file of the release. The packaging report records it."</p>
+            <p class="note">"The approval holds the SHA-256 of the build's manifest, which lists every file of the release. The packaging report records it. Where the company requires one, the build is first made again on the reviewer's computer and compared, and the reviewer signs it with their own certificate."</p>
         </section>
     }
 }

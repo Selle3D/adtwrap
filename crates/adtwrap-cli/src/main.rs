@@ -112,18 +112,27 @@ enum Command {
         #[arg(long)]
         strict: bool,
     },
+    /// Who may approve builds where the company requires an approval, and the certificates
+    /// they sign with.
+    #[command(subcommand)]
+    Reviewer(ReviewerCmd),
     /// Approve the current build of a package, or with --status show who approved it.
     /// A new build needs a new approval; where the company requires approval, publishing
-    /// waits for one by someone other than the packager who built it.
+    /// waits for one by someone other than the packager who built it, and compares the build
+    /// with the project before signing it.
     Approve {
         #[arg(default_value = ".")]
         project: PathBuf,
         /// What was reviewed, kept with the approval.
         #[arg(long, default_value = "")]
         note: String,
-        /// Only show where the approval stands.
+        /// Only show the build and where its approval stands.
         #[arg(long)]
         status: bool,
+        /// The build that was reviewed, as --status shows it (SHA-256). Another one is not
+        /// approved. Needed where the company requires approvals.
+        #[arg(long, value_name = "SHA256")]
+        build: Option<String>,
     },
     /// Build Release\ for a project.
     Build {
@@ -378,6 +387,26 @@ enum SessionStepArg {
 }
 
 #[derive(Subcommand)]
+enum ReviewerCmd {
+    /// The company's reviewers.
+    List,
+    /// Show the certificate you sign approvals with, made the first time, for whoever keeps
+    /// the company's list.
+    Certificate,
+    /// Add a reviewer to the company's list. Check the fingerprint with the reviewer
+    /// themselves, not only with whoever sent it.
+    Add {
+        name: String,
+        /// The Windows account, such as CONTOSO\\user.
+        account: String,
+        /// The certificate's SHA-256, as `reviewer certificate` shows it.
+        certificate_sha256: String,
+    },
+    /// Take a certificate off the list; what was approved with it no longer counts.
+    Remove { certificate_sha256: String },
+}
+
+#[derive(Subcommand)]
 enum CompanyCmd {
     /// Register a company folder that is set up already; with --create, set up a new one.
     Add {
@@ -560,20 +589,72 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 println!("  - {change}");
             }
         }
+        Command::Reviewer(cmd) => {
+            use adtwrap_app::reviewers;
+            if matches!(cmd, ReviewerCmd::Certificate) {
+                let c = reviewers::my_certificate(&env)?;
+                println!("account:     {}", c.account);
+                println!("certificate: {}", c.sha256);
+                println!("expires:     {}", c.expires);
+                return Ok(ExitCode::SUCCESS);
+            }
+            let company = pick_company(&settings, cli.company.as_deref(), None)?;
+            let company = match cmd {
+                ReviewerCmd::Add {
+                    name,
+                    account,
+                    certificate_sha256,
+                } => reviewers::add(&company, &name, &account, &certificate_sha256)?,
+                ReviewerCmd::Remove { certificate_sha256 } => {
+                    reviewers::remove(&company, &certificate_sha256)?
+                }
+                ReviewerCmd::List | ReviewerCmd::Certificate => company,
+            };
+            if company.config.reviewers.is_empty() {
+                println!("{} lists no reviewers", company.name);
+            }
+            for r in &company.config.reviewers {
+                println!("{}  {}  {}", r.name, r.account, r.certificate_sha256);
+            }
+        }
         Command::Approve {
             project,
             note,
             status,
+            build,
         } => {
-            use adtwrap_app::approval::State;
+            use adtwrap_app::approval::{Shown, State};
             let company = pick_company(&settings, cli.company.as_deref(), Some(&project))?;
             if !status {
-                let a = adtwrap_app::approval::approve(&company, &project, &note, &env)?;
+                if build.is_none() && adtwrap_app::approval::required(&company) {
+                    return Err(adtwrap_app::Error::Other(
+                        "say which build you reviewed: adtwrap approve --status shows it, and --build takes its SHA-256".into(),
+                    )
+                    .into());
+                }
+                let a = adtwrap_app::approval::approve(
+                    &settings,
+                    &company,
+                    &project,
+                    &note,
+                    Shown {
+                        manifest_sha256: build.as_deref().map(str::trim),
+                        project: None,
+                    },
+                    &env,
+                )?;
                 println!(
                     "approved by {} (build of {} by {})",
                     a.by, a.built_at, a.built_by
                 );
                 return Ok(ExitCode::SUCCESS);
+            }
+            let about = adtwrap_app::approval::about(&company, &project)?;
+            if !about.manifest_sha256.is_empty() {
+                println!("build: {}", about.manifest_sha256);
+            }
+            for l in &about.lines {
+                println!("{l}");
             }
             match adtwrap_app::approval::state(&company, &project)? {
                 State::NotBuilt => println!("not built"),
@@ -590,6 +671,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                         format!(": {}", a.note)
                     }
                 ),
+                State::Unverified { why, .. } => println!("not approved: {why}"),
                 State::Stale {
                     approval: a,
                     built_by,

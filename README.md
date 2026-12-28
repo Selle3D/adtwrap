@@ -80,6 +80,7 @@ Project arguments default to the current folder.
 | `footprint <file.tsv> [--judge] [--builtin]` | Show what a sandbox difference file leaves after the ignore lists. |
 | `psadt` | PSAppDeployToolkit versions available locally. |
 | `features [--intune on\|off] [--sccm on\|off] [--workspaceone on\|off]` | Turn the deployment tools on or off. |
+| `reviewer certificate` / `reviewer list` / `reviewer add NAME ACCOUNT SHA256` / `reviewer remove SHA256` | The certificate you sign approvals with, and the company's list of reviewers (see Working as a team). |
 | `publish intune [project] [--supersede update\|replace\|none]` | Add the built package to Intune as a Win32 app (see Publish). Opens the browser to sign in when needed. |
 | `publish workspace-one [project]` | Check the built package and make the zip and detection script to upload in the Workspace ONE UEM console (see Publish). |
 | `publish sign-in` / `publish sign-out` | Sign in to Intune for the company, or forget the sign-in on this machine. |
@@ -467,6 +468,44 @@ those who look after the templates, and to the package folders to everyone who p
 kept in `company.toml`: which deployment tools are used (Intune, Configuration Manager,
 Workspace ONE) and which PSAppDeployToolkit version packages are built with. What the company
 leaves open is each packager's own choice.
+
+**Four eyes.** With "Require an approval before publishing" (Settings → Publishing → Review,
+`require_approval` in `company.toml`) nothing goes to Intune or Configuration Manager, and no
+files are made for Workspace ONE, until a reviewer has approved the build:
+
+- The reviewers are listed in `company.toml` with their name, Windows account and the SHA-256
+  of a certificate, so those who may write in `.adtwrap` decide who they are. That includes
+  whoever looks after the templates. Packagers must not be able to write there, nor to rename
+  or replace the `.adtwrap` folder: a company folder without its settings requires nothing.
+- A reviewer gets a certificate with "My certificate" (or `adtwrap reviewer certificate`). It
+  is made in their own certificate store with a key that cannot be exported, and lasts two
+  years. Someone who keeps the list checks the fingerprint with the reviewer and adds it (or
+  `adtwrap reviewer add`). A certificate from the company's own CA or on a smart card works
+  too: add its SHA-256.
+- Before an approval is signed, adtwrap makes the build again on the reviewer's computer, from
+  the project, the company's templates and a toolkit it has verified there, and compares every
+  file with the one in the manifest. A file that is changed, added or missing stops the
+  approval and is named. A script the company signed may differ in its signature only. The
+  reviewer needs the same version of adtwrap as the packager.
+- What is signed is the build and the project the reviewer had on the screen; if either was
+  changed since, they look again. On the command line, `adtwrap approve --status` shows the
+  build and `--build` says which one was reviewed.
+- A dependency named by package is what it was when the package was built: its Intune app and
+  its Configuration Manager application are in the manifest, shown to the reviewer and used in
+  the publish. So publish the dependency first and then build, and build and approve again when
+  the dependency has been published anew. Intune must also call the app what the package does;
+  one renamed there is given by its app id instead.
+- The approval, `Documentation\approval.json`, is signed with that certificate
+  (`approval.json.p7s`). It holds the company's id, the package and the SHA-256 of the build's
+  manifest. A publish refuses one that is not signed, was changed, is for something else, is
+  signed by someone not on the list or with a certificate out of date, or is by the account
+  that built the package.
+- Taking a reviewer off the list ends the approvals they gave. A renewed certificate is a new
+  line in the list; keep the old one until what it approved is published.
+
+What this does not stop: a reviewer who builds a package themselves and writes another account
+into its manifest; an earlier build that was approved being put back; and someone with rights
+of their own in Intune, Configuration Manager or Workspace ONE publishing without adtwrap.
 
 **Working at the same time.**
 

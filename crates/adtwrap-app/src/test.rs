@@ -538,9 +538,7 @@ pub fn test(
                 let content = dir.path().join("PSADT");
                 crate::publish::copy_checked(
                     &t.release,
-                    &t.package
-                        .release_detection()
-                        .join(adtwrap_workspace::index::MANIFEST),
+                    &crate::publish::BuiltManifest::read(&t.package)?,
                     &content,
                     crate::sign::enabled(company),
                 )?;
@@ -1239,7 +1237,9 @@ pub(crate) fn refresh_report(pd: &ProjectDir, package: &PackagePath) -> Result<(
         return Ok(());
     };
     info.tests = read_tests(package);
-    info.approval = Some(crate::approval::report_line(package));
+    // Its settings say whose approvals count.
+    let company = Company::open("", &package.root)?;
+    info.approval = Some(crate::approval::report_line(&company, package));
     write_text(
         &package.documentation().join("PACKAGING-REPORT.md"),
         &docs::packaging_report(&pd.project, &info)?,

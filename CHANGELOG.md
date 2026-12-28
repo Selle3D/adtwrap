@@ -5,8 +5,19 @@ All notable changes to adtwrap are listed here. The format follows
 
 ## [Unreleased]
 
+Where a company requires approvals, update every packager before adding the first reviewer: an
+older adtwrap refuses a `company.toml` with a list of reviewers. Nothing can be published there
+until the list has a reviewer, and packages approved before are built and approved again.
+
 ### Added
 
+- Signed approvals: where the company requires an approval, the reviewer signs it with a
+  certificate of their own, and only those in the company's list of reviewers count (Settings →
+  Publishing → Review, or `adtwrap reviewer`). An approval written by hand in the package
+  folder no longer lets a package through. Before it is signed, the build is made again on the
+  reviewer's computer and compared with the release, and it must be the one that was shown
+  (`adtwrap approve` takes it with `--build`). Dependencies named by package are fixed when
+  the package is built.
 - Workspace ONE: "Make upload files" in the Publish step, or `adtwrap publish
   workspace-one`, checks the build and a required approval and makes the zip and the
   detection script to upload in a folder of your own. Upload those, not the ones on the
@@ -14,6 +25,9 @@ All notable changes to adtwrap are listed here. The format follows
 
 ### Fixed
 
+- A `company.toml` that is there but cannot be read, or a company folder that cannot be
+  reached, is an error. The company's settings, a required approval among them, were taken as
+  not set.
 - Detection rules no longer count an application that is not there as installed: a version
   check with "less than", "less than or equal to" or "not equal to", and a text check with
   "not equal to", need the value to exist, and a comparison with something that is not a

@@ -17,10 +17,13 @@
 //! hands over: [`ws1_upload`] zips the checked release anew in a folder of the user's own.
 //! The zip in `Release\WorkspaceONE` is in no manifest and is never pointed to.
 //!
-//! What this does not do: the manifest lies on the same share. It catches a release that
-//! changed by accident or in part since the build, but someone who can write to the share
-//! can replace a file and its line in the manifest together. Binaries are not
-//! signature-checked, and any signer the machine trusts passes for PowerShell files.
+//! The manifest lies on the same share. It is read once ([`BuiltManifest`]) and everything is
+//! compared with that reading. Where the company requires an approval, a reviewer's signature
+//! covers the manifest and so every file it lists ([`crate::approval`]).
+//!
+//! What this does not do: without that rule, someone who can write to the share can replace a
+//! file and its line in the manifest together. Binaries are not signature-checked, and any
+//! signer the machine trusts passes for PowerShell files.
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -30,6 +33,7 @@ use adtwrap_core::ProjectDir;
 use adtwrap_types::Project;
 use adtwrap_workspace::{Company, PackagePath, Settings};
 
+use crate::resolved::Tool;
 use crate::{Env, Error, Result, io};
 
 pub const SCCM_SCRIPT: &str = "Publish-SCCM.ps1";
@@ -71,14 +75,26 @@ pub(crate) fn configmgr_application(
 
 /// The Configuration Manager script for `project`, exactly as a build writes it.
 pub fn sccm_script(settings: &Settings, company: &Company, project: &Project, env: &Env) -> String {
+    sccm_script_with(settings, company, project, env, &|pkg| {
+        configmgr_application(settings, company, pkg)
+    })
+}
+
+/// [`sccm_script`], with `application` naming the applications of the packages it depends on.
+fn sccm_script_with(
+    settings: &Settings,
+    company: &Company,
+    project: &Project,
+    env: &Env,
+    application: &dyn Fn(&str) -> Option<String>,
+) -> String {
     let package_name = adtwrap_gen::package_name(&settings.package_pattern, &project.app);
     let detect_name = crate::build::detect_script_name(project);
     let s = &company.config.sccm;
     // The shared requirements and dependencies, with a package named by the application
     // its newest (or named) version's script creates.
     let mut resolved = project.clone();
-    resolved.configmgr =
-        project.configmgr_delivery(&|pkg| configmgr_application(settings, company, pkg));
+    resolved.configmgr = project.configmgr_delivery(application);
     let project = &resolved;
     adtwrap_gen::sccm::render(
         project,
@@ -650,7 +666,26 @@ pub fn sccm_script_to_run(
             "build the package first (with Configuration Manager switched on)".into(),
         ));
     };
-    let text = sccm_script(settings, company, &pd.project, env);
+    let dir = private_dir("adtwrap-sccm-")?;
+    let checked = checked_copy(company, &pd.project, &package, env, dir.path());
+    // With an approval required, the applications are those the approved build names, not
+    // what the other packages' folders say now.
+    let text = match &checked {
+        Ok(c) if crate::approval::required(company) => {
+            let targets = crate::resolved::checked(
+                settings,
+                company,
+                &package,
+                &pd.project,
+                &c.manifest,
+                Tool::ConfigMgr,
+            )?;
+            sccm_script_with(settings, company, &pd.project, env, &|pkg| {
+                targets.get(pkg)?.configmgr.clone()
+            })
+        }
+        _ => sccm_script(settings, company, &pd.project, env),
+    };
     if without_signature(&on_share) != text {
         return Err(Error::Other(format!(
             "{} is not the script adtwrap generates for this package: it was changed after \
@@ -659,10 +694,9 @@ pub fn sccm_script_to_run(
             built.display()
         )));
     }
-    let dir = private_dir("adtwrap-sccm-")?;
+    let checked = checked?;
     let script = dir.path().join(SCCM_SCRIPT);
     std::fs::write(&script, &on_share).map_err(io(&script))?;
-    let checked = checked_copy(company, &pd.project, &package, env, dir.path())?;
     Ok(SccmScript {
         _dir: dir,
         script,
@@ -688,6 +722,8 @@ pub(crate) struct Checked {
     pub detection: PathBuf,
     /// Its text, signature block included.
     pub detection_text: String,
+    /// The manifest both were checked against.
+    pub manifest: BuiltManifest,
 }
 
 /// Copies the detection script and `Release\PSADT` of `package` into `dir`, checking the
@@ -701,27 +737,50 @@ pub(crate) fn checked_copy(
     env: &Env,
     dir: &Path,
 ) -> Result<Checked> {
-    crate::approval::check_publish(company, package)?;
-    check_delivery(project, package)?;
-    checked_release(company, project, package, env, dir)
+    let manifest = BuiltManifest::read(package)?;
+    crate::approval::check_publish(company, package, &manifest)?;
+    check_delivery(project, &manifest)?;
+    release_of(company, project, package, manifest, env, dir)
+}
+
+/// The build's manifest as it was read, once: someone who changes the one on the share
+/// between two checks changes nothing here.
+pub(crate) struct BuiltManifest {
+    /// Where it was read, for messages.
+    pub path: PathBuf,
+    pub text: String,
+}
+
+impl BuiltManifest {
+    pub fn read(package: &PackagePath) -> Result<Self> {
+        let path = package
+            .release_detection()
+            .join(adtwrap_workspace::index::MANIFEST);
+        match std::fs::read_to_string(&path) {
+            Ok(text) => Ok(Self { path, text }),
+            Err(e) => Err(Error::Other(format!(
+                "{} cannot be read ({e}). Build the package again first.",
+                path.display()
+            ))),
+        }
+    }
+
+    pub fn sha256(&self) -> String {
+        crate::sha256(self.text.as_bytes())
+    }
 }
 
 /// Refuses a `project` whose detection, requirement scripts or other delivery settings
 /// ([`crate::build::delivery_sha256`]) are not those the package was built with: they go to
 /// the deployment tools from `adtwrap.toml`, and the approval is of the build.
-pub(crate) fn check_delivery(project: &Project, package: &PackagePath) -> Result<()> {
+pub(crate) fn check_delivery(project: &Project, manifest: &BuiltManifest) -> Result<()> {
     #[derive(serde::Deserialize)]
     struct Built {
         delivery_sha256: Option<String>,
     }
-    let manifest = package
-        .release_detection()
-        .join(adtwrap_workspace::index::MANIFEST);
     let again = |what: String| Error::Other(format!("{what}. Build the package again first."));
-    let built: Built = std::fs::read_to_string(&manifest)
-        .ok()
-        .and_then(|t| serde_json::from_str(&t).ok())
-        .ok_or_else(|| again(format!("{} cannot be read", manifest.display())))?;
+    let built: Built = serde_json::from_str(&manifest.text)
+        .map_err(|_| again(format!("{} cannot be read", manifest.path.display())))?;
     match built.delivery_sha256 {
         Some(sha) if sha.eq_ignore_ascii_case(&crate::build::delivery_sha256(project)) => Ok(()),
         Some(_) => Err(again(
@@ -729,7 +788,7 @@ pub(crate) fn check_delivery(project: &Project, package: &PackagePath) -> Result
         )),
         None => Err(again(format!(
             "{} was written by an earlier adtwrap, without the delivery settings",
-            manifest.display()
+            manifest.path.display()
         ))),
     }
 }
@@ -740,6 +799,18 @@ pub(crate) fn checked_release(
     company: &Company,
     project: &Project,
     package: &PackagePath,
+    env: &Env,
+    dir: &Path,
+) -> Result<Checked> {
+    let manifest = BuiltManifest::read(package)?;
+    release_of(company, project, package, manifest, env, dir)
+}
+
+fn release_of(
+    company: &Company,
+    project: &Project,
+    package: &PackagePath,
+    manifest: BuiltManifest,
     env: &Env,
     dir: &Path,
 ) -> Result<Checked> {
@@ -759,9 +830,7 @@ pub(crate) fn checked_release(
     let content = dir.join("PSADT");
     copy_checked(
         &release.join("PSADT"),
-        &release
-            .join("Detection")
-            .join(adtwrap_workspace::index::MANIFEST),
+        &manifest,
         &content,
         crate::sign::enabled(company),
     )?;
@@ -778,6 +847,7 @@ pub(crate) fn checked_release(
         content,
         detection: private_detection,
         detection_text: detect,
+        manifest,
     })
 }
 
@@ -945,7 +1015,7 @@ const REQUIRED: [&str; 3] = [
 ];
 
 /// The manifest's way of naming a file, compared as Windows compares paths.
-fn manifest_key(rel: &str) -> String {
+pub(crate) fn manifest_key(rel: &str) -> String {
     rel.replace('/', "\\").to_lowercase()
 }
 
@@ -955,19 +1025,17 @@ fn manifest_key(rel: &str) -> String {
 /// `signed`, every PowerShell file of the copy must carry a valid Authenticode signature.
 pub(crate) fn copy_checked(
     source: &Path,
-    manifest: &Path,
+    manifest: &BuiltManifest,
     dest: &Path,
     signed: bool,
 ) -> Result<()> {
     let again = |what: String| Error::Other(format!("{what}. Build the package again first."));
-    let built: BuiltFiles = std::fs::read_to_string(manifest)
-        .ok()
-        .and_then(|t| serde_json::from_str(&t).ok())
-        .ok_or_else(|| again(format!("{} cannot be read", manifest.display())))?;
+    let built: BuiltFiles = serde_json::from_str(&manifest.text)
+        .map_err(|_| again(format!("{} cannot be read", manifest.path.display())))?;
     let earlier = || {
         again(format!(
             "{} was written by an earlier adtwrap, without the files' SHA-256",
-            manifest.display()
+            manifest.path.display()
         ))
     };
     if built.schema < crate::build::MANIFEST_SCHEMA {
@@ -988,7 +1056,7 @@ pub(crate) fn copy_checked(
     {
         return Err(again(format!(
             "{} does not list {core}",
-            manifest.display()
+            manifest.path.display()
         )));
     }
     if !source.is_dir() {
@@ -1048,7 +1116,7 @@ pub(crate) fn copy_checked(
     Ok(())
 }
 
-fn is_powershell(f: &Path) -> bool {
+pub(crate) fn is_powershell(f: &Path) -> bool {
     f.extension().and_then(|e| e.to_str()).is_some_and(|e| {
         ["ps1", "psm1", "psd1"]
             .iter()

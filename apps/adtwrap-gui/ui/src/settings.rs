@@ -714,6 +714,119 @@ fn company_notes(co: Co) -> impl IntoView {
     }
 }
 
+/// The company's reviewers, whose signed approvals count, and the certificate the user would
+/// sign with. The certificate is outside the lock: a reviewer need not be able to change the
+/// company's settings.
+fn reviewers(co: Co) -> impl IntoView {
+    const FIELD: &str = "reviewers";
+    let name = RwSignal::new(String::new());
+    let account = RwSignal::new(String::new());
+    let certificate = RwSignal::new(String::new());
+    let mine = RwSignal::new(None::<Result<(String, String, String), String>>);
+    let making = RwSignal::new(false);
+    let list = Memo::new(move |_| {
+        let s = |r: &Value, k: &str| r[k].as_str().unwrap_or_default().to_string();
+        co.value(FIELD)
+            .and_then(|v| v.as_array().cloned())
+            .unwrap_or_default()
+            .iter()
+            .map(|r| (s(r, "name"), s(r, "account"), s(r, "certificate_sha256")))
+            .collect::<Vec<_>>()
+    });
+    let call = move |command: &'static str, mut args: Value| {
+        let Some(company) = co
+            .view
+            .with_untracked(|v| v.as_ref().map(|v| v.name.clone()))
+        else {
+            return;
+        };
+        args["name"] = json!(company);
+        spawn_local(async move {
+            match api::call::<CompanyView>(command, args).await {
+                Ok(v) => {
+                    co.c.set_company(v);
+                    co.set_error(FIELD, None);
+                    if command == "reviewer_add" {
+                        for f in [name, account, certificate] {
+                            f.try_set(String::new());
+                        }
+                    }
+                }
+                Err(e) => co.set_error(FIELD, Some(e)),
+            }
+        });
+    };
+    let make = move |_| {
+        making.set(true);
+        spawn_local(async move {
+            let r = api::call::<Value>("reviewer_certificate", json!({})).await;
+            making.try_set(false);
+            let s = |v: &Value, k: &str| v[k].as_str().unwrap_or_default().to_string();
+            mine.try_set(Some(
+                r.map(|v| (s(&v, "account"), s(&v, "sha256"), s(&v, "expires"))),
+            ));
+        });
+    };
+    let input = |id: &'static str, label: &'static str, value: RwSignal<String>| {
+        view! {
+            <div class="field"><label for=id>{label}</label>
+                <input id=id type="text" prop:value=move || value.get()
+                    on:input=move |ev| value.set(event_target_value(&ev)) /></div>
+        }
+    };
+    view! {
+        <h4>"Reviewers"</h4>
+        {move || list.get().is_empty().then(|| view! { <p class="note">"None. Where an approval is required, nothing can be published until there is one."</p> })}
+        <fieldset class="lock" prop:disabled=move || !co.writable()>
+            <dl class="kv">
+                {move || list.get().into_iter().map(|(n, a, cert)| {
+                    let label = format!("Remove {n}");
+                    let args = json!({ "certificate": cert.clone() });
+                    view! {
+                        <dt>{n}</dt>
+                        <dd>{a}" "<span class="mono">{cert}</span>" "
+                            <button class="btn small" type="button" aria-label=label
+                                title="What was approved with this certificate no longer counts"
+                                on:click=move |_| call("reviewer_remove", args.clone())>"Remove"</button></dd>
+                    }
+                }).collect_view()}
+            </dl>
+            <div class="grid mt-12">
+                {input("reviewer-name", "Name", name)}
+                {input("reviewer-account", "Windows account (DOMAIN\\user)", account)}
+                <div class="field wide"><label for="reviewer-certificate">"Certificate (SHA-256)"</label>
+                    <input id="reviewer-certificate" type="text" class="mono" prop:value=move || certificate.get()
+                        on:input=move |ev| certificate.set(event_target_value(&ev)) />
+                    {move || co.error(FIELD).map(|e| view! { <span class="field-error" role="alert">{e}</span> })}
+                    <span class="inherit">"As the reviewer sees it under My certificate. Check it with the reviewer themselves before adding it."</span></div>
+            </div>
+            <div class="row-actions">
+                <button class="btn" type="button" on:click=move |_| call("reviewer_add", json!({
+                    "reviewer": name.get_untracked(),
+                    "account": account.get_untracked(),
+                    "certificate": certificate.get_untracked(),
+                }))>"Add reviewer"</button>
+            </div>
+        </fieldset>
+        <div class="row-actions">
+            <button class="btn" type="button" prop:disabled=move || making.get() on:click=make
+                title="Makes a certificate in your own Windows certificate store the first time">
+                {move || if making.get() { "Reading…" } else { "My certificate" }}</button>
+        </div>
+        {move || mine.get().map(|r| match r {
+            Ok((account, sha, expires)) => view! {
+                <dl class="kv">
+                    <dt>"Account"</dt><dd class="mono">{account}</dd>
+                    <dt>"Certificate"</dt><dd class="mono">{sha}</dd>
+                    <dt>"Expires"</dt><dd>{expires}</dd>
+                </dl>
+                <p class="note">"Give the account and the certificate to whoever keeps the list. The key stays on this computer and cannot be exported."</p>
+            }.into_any(),
+            Err(e) => view! { <p class="err-text" role="alert">{e}</p> }.into_any(),
+        })}
+    }
+}
+
 /// What the company tabs show without a company: why, or the error loading it.
 fn no_company(co: Co) -> impl IntoView {
     view! {
@@ -1304,8 +1417,9 @@ fn publishing_tab(co: Co) -> impl IntoView {
                         let on = event_target_checked(&ev);
                         co.save_at("require_approval", patch_at("require_approval", if on { Value::Bool(true) } else { Value::Null }));
                     } />
-                    <span>"Require an approval before publishing"<small>"Publishing to Intune and Configuration Manager, and making the files for Workspace ONE, waits until someone other than the packager who built the package approves the build, in the Publish step. A new build needs a new approval."</small></span></label>
-            </div></fieldset></section>
+                    <span>"Require an approval before publishing"<small>"Publishing to Intune and Configuration Manager, and making the files for Workspace ONE, waits until one of the reviewers below, other than the packager who built the package, approves the build in the Publish step. A new build needs a new approval."</small></span></label>
+            </div></fieldset>
+            {reviewers(co)}</section>
             <section class="group"><h3>"Code signing"</h3><fieldset class="lock" prop:disabled=move || !co.writable()><div class="grid">
                 <div class="field"><label for="signing-method">"Method"</label>
                     <select id="signing-method" data-co-path="signing.method" prop:value=method

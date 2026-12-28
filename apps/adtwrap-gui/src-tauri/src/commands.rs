@@ -2215,10 +2215,17 @@ pub struct ApprovalView {
     /// Who adtwrap would record as approving: the name and the Windows account.
     pub user: String,
     pub account: String,
+    /// Whether that account is one of the company's reviewers.
+    pub reviewer: bool,
+    /// The build shown, which `approve` gets back, and what to know of it.
+    pub about: adtwrap_app::approval::About,
 }
 
 fn approval_view(company: &adtwrap_workspace::Company, dir: &Path) -> R<ApprovalView> {
     Ok(ApprovalView {
+        // Read before the state: a build made in between is not the one shown.
+        about: adtwrap_app::approval::about(company, dir).map_err(e)?,
+        reviewer: adtwrap_app::approval::listed(company, &Env::current().account),
         state: adtwrap_app::approval::state(company, dir).map_err(e)?,
         required: adtwrap_app::approval::required(company),
         user: Env::current().user,
@@ -2235,16 +2242,69 @@ pub async fn approval_state(
     approval_view(&company, &dir)
 }
 
-/// Approves the current build as the signed-in Windows user.
+/// Approves the current build as the signed-in Windows user, when it is the one the window
+/// showed (`manifest_sha256`) and `project` is what the window has open.
 #[tauri::command(rename_all = "snake_case")]
 pub async fn approve(
     state: tauri::State<'_, State>,
     project_dir: String,
     note: String,
+    manifest_sha256: String,
+    project: Project,
 ) -> R<ApprovalView> {
     let (company, dir) = writable(&state, &project_dir)?;
-    adtwrap_app::approval::approve(&company, &dir, &note, &Env::current()).map_err(e)?;
-    approval_view(&company, &dir)
+    let settings = state.settings();
+    // The build is made again to compare it, which takes a while.
+    blocking(move || {
+        adtwrap_app::approval::approve(
+            &settings,
+            &company,
+            &dir,
+            &note,
+            adtwrap_app::approval::Shown {
+                manifest_sha256: Some(&manifest_sha256),
+                project: Some(&project),
+            },
+            &Env::current(),
+        )
+        .map_err(e)?;
+        approval_view(&company, &dir)
+    })
+    .await
+}
+
+/// The certificate the signed-in user signs approvals with, made the first time.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn reviewer_certificate() -> R<adtwrap_app::reviewers::MyCertificate> {
+    blocking(|| adtwrap_app::reviewers::my_certificate(&Env::current()).map_err(e)).await
+}
+
+/// Adds a reviewer to the list of the company `name`.
+#[tauri::command(rename_all = "snake_case")]
+pub fn reviewer_add(
+    state: tauri::State<'_, State>,
+    name: String,
+    reviewer: String,
+    account: String,
+    certificate: String,
+) -> R<CompanyView> {
+    let company = state.named(&name)?;
+    adtwrap_app::reviewers::add(&company, &reviewer, &account, &certificate)
+        .map(|c| company_view(&c))
+        .map_err(e)
+}
+
+/// Takes the reviewer with this certificate off the list of the company `name`.
+#[tauri::command(rename_all = "snake_case")]
+pub fn reviewer_remove(
+    state: tauri::State<'_, State>,
+    name: String,
+    certificate: String,
+) -> R<CompanyView> {
+    let company = state.named(&name)?;
+    adtwrap_app::reviewers::remove(&company, &certificate)
+        .map(|c| company_view(&c))
+        .map_err(e)
 }
 
 /// Stores the company's PFX password in Windows Credential Manager, or removes it.

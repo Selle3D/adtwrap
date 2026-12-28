@@ -368,7 +368,25 @@ pub fn publish(
         &mut warnings,
     );
     // Before signing in: a dependency that names nothing stops here, not after the upload.
-    app.delivery = delivery(company, &package, &project.intune_delivery())?;
+    // With an approval required, they are the apps the approved build names.
+    let targets = if crate::approval::required(company) {
+        Some(crate::resolved::checked(
+            settings,
+            company,
+            &package,
+            project,
+            &checked.manifest,
+            crate::resolved::Tool::Intune,
+        )?)
+    } else {
+        None
+    };
+    app.delivery = delivery(
+        company,
+        &package,
+        &project.intune_delivery(),
+        targets.as_ref(),
+    )?;
     if project.intune.native_detection == Some(true) && !project.has_variant_detection() {
         app.detection_rules = native_rules(&project.detection, &mut warnings);
     }
@@ -482,16 +500,18 @@ fn win32_app(
 }
 
 /// The package's Intune delivery settings as Intune takes them; dependencies named by
-/// package are resolved to the Intune app their newest published version became.
-pub fn delivery(
+/// package are resolved to the Intune app their newest published version became, or are what
+/// `targets` says.
+pub(crate) fn delivery(
     company: &Company,
     package: &PackagePath,
     d: &adtwrap_types::IntuneDelivery,
+    targets: Option<&crate::resolved::Targets>,
 ) -> Result<Delivery> {
     let dependencies = d
         .dependencies
         .iter()
-        .map(|dep| dependency(company, package, dep))
+        .map(|dep| dependency(company, package, dep, targets))
         .collect::<Result<Vec<_>>>()?;
     Ok(Delivery {
         max_run_minutes: d.max_run_minutes,
@@ -518,6 +538,7 @@ fn dependency(
     company: &Company,
     package: &PackagePath,
     dep: &adtwrap_types::IntuneDependency,
+    targets: Option<&crate::resolved::Targets>,
 ) -> Result<Dependency> {
     let auto_install = dep.auto_install;
     if let Some(id) = dep
@@ -535,9 +556,51 @@ fn dependency(
             app_id: id.to_string(),
             label: id.to_string(),
             auto_install,
+            name: None,
         });
     }
     let named = dep.package.as_deref().map(str::trim).unwrap_or_default();
+    if let Some(targets) = targets {
+        let app = targets
+            .get(named)
+            .and_then(|t| t.intune.clone())
+            .ok_or_else(|| {
+                Error::Other(format!(
+                    "{named} was not published to Intune when the package was built; publish it, then build the package again and have it approved"
+                ))
+            })?;
+        return Ok(Dependency {
+            app_id: app.app_id,
+            label: named.to_string(),
+            auto_install,
+            name: Some(app.name),
+        });
+    }
+    let (version, app) = newest_published(company, package, named)?;
+    Ok(Dependency {
+        app_id: app.app_id,
+        label: version,
+        auto_install,
+        name: None,
+    })
+}
+
+/// The Intune app that `named` (`Vendor\App`, its newest published version, or
+/// `Vendor\App\Version`) became, for a dependency of `package`.
+pub(crate) fn published_app(
+    company: &Company,
+    package: &PackagePath,
+    named: &str,
+) -> Result<crate::resolved::IntuneApp> {
+    newest_published(company, package, named).map(|(_, app)| app)
+}
+
+/// The version (`Vendor\App\Version`) and the Intune app it became.
+fn newest_published(
+    company: &Company,
+    package: &PackagePath,
+    named: &str,
+) -> Result<(String, crate::resolved::IntuneApp)> {
     let parts: Vec<&str> = named
         .split(['\\', '/'])
         .map(str::trim)
@@ -579,10 +642,15 @@ fn dependency(
                 .rev()
                 .find(|e| e.to == INTUNE && e.id.as_deref().is_some_and(is_guid))
                 .and_then(|e| e.id)
-                .map(|app_id| Dependency {
-                    app_id,
-                    label: format!("{}\\{}\\{v}", probe.vendor, probe.app),
-                    auto_install,
+                .map(|app_id| {
+                    // What a publish calls it in Intune.
+                    let name = ProjectDir::open(&p.project())
+                        .map(|pd| adtwrap_gen::docs::intune_app(&pd.project).name)
+                        .unwrap_or_default();
+                    (
+                        format!("{}\\{}\\{v}", probe.vendor, probe.app),
+                        crate::resolved::IntuneApp { app_id, name },
+                    )
                 })
         })
         .ok_or_else(|| {
@@ -952,15 +1020,23 @@ mod tests {
             auto_install: true,
         };
 
-        let newest = dependency(&company, &this, &dep(Some(r"Microsoft\VC++"), None)).unwrap();
+        let newest =
+            dependency(&company, &this, &dep(Some(r"Microsoft\VC++"), None), None).unwrap();
         assert_eq!(newest.app_id, "00000000-0000-0000-0000-000000001440");
         assert!(newest.auto_install);
-        let pinned = dependency(&company, &this, &dep(Some("Microsoft/VC++/14.38"), None)).unwrap();
+        let pinned = dependency(
+            &company,
+            &this,
+            &dep(Some("Microsoft/VC++/14.38"), None),
+            None,
+        )
+        .unwrap();
         assert_eq!(pinned.app_id, "00000000-0000-0000-0000-000000001438");
         let by_id = dependency(
             &company,
             &this,
             &dep(None, Some("11111111-2222-3333-4444-555555555555")),
+            None,
         )
         .unwrap();
         assert_eq!(by_id.app_id, "11111111-2222-3333-4444-555555555555");
@@ -978,7 +1054,9 @@ mod tests {
             (dep(Some(r"Contoso\Viewer"), None), "is this application"),
             (dep(None, Some("not-a-guid")), "is not an Intune app id"),
         ] {
-            let e = dependency(&company, &this, &bad).unwrap_err().to_string();
+            let e = dependency(&company, &this, &bad, None)
+                .unwrap_err()
+                .to_string();
             assert!(e.contains(why), "{e}");
         }
     }
