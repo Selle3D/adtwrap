@@ -457,7 +457,9 @@ CHAPTERS = [
                     "the default version and the cache folder.",
                     "<b>Publishing</b>: switch Intune, Configuration Manager and Workspace ONE on or off, "
                     "their tenant and site settings, whether publishing waits for a signed approval "
-                    "and who may give it (<b>Review</b>), and code signing for generated scripts.",
+                    "and who may give it (<b>Review</b>), and code signing for generated scripts. "
+                    "The first time you sign a build or use Configuration Manager, Windows asks you to confirm "
+                    "the company's servers and certificate.",
                 ],
             },
             {

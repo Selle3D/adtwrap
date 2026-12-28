@@ -392,7 +392,7 @@ CHAPTERS = [
                                                     "<b>Unpack in Windows Sandbox</b> takes out the MSI an Advanced Installer or "
                                                     "InstallShield setup carries; <b>Record setup.iss in Windows Sandbox</b> opens an "
                                                     "InstallShield setup on the sandbox desktop and brings its answer file back. "
-                                                    "The vendor's setup never runs on your computer."),
+                                                    "The vendor's setup never runs on your computer, and has no network in the sandbox."),
                     ("Variant", "<i>In a package with variants.</i> The variant the step belongs to; it runs only there."),
                     ("Move up / Move down / Delete step", "Reorder or remove the step."),
                 ],
@@ -547,7 +547,8 @@ CHAPTERS = [
                     ("Next", "The next thing the package needs, e.g. a test that installs and uninstalls, with a button to go there."),
                 ],
                 "note": "Every build hashes each installer in Files and checks its signature for the security review in the "
-                        "packaging report. It warns when a signature is not valid, or when an installer is not the file read at import.",
+                        "packaging report. It warns when a signature is not valid, or when an installer is not the file read at import. "
+                        "Whether a certificate has been revoked is not checked.",
             },
             {
                 "shot": "r19_build_done",
@@ -626,7 +627,8 @@ CHAPTERS = [
                     ("Clean up what the uninstall left", "<i>Appears after a test.</i> Post-Uninstall steps for what the uninstall "
                                                          "left behind that belongs to the package."),
                 ],
-                "warn": "\"This machine\" installs and uninstalls the package on your own computer.",
+                "warn": "\"This machine\" installs and uninstalls the package on your own computer. The build is first made "
+                        "again and compared with the release; one that is not what the project gives is not run.",
             },
             {
                 "heading": "The pane beside the step",
@@ -717,7 +719,8 @@ CHAPTERS = [
                                 "the application without them. <b>Dry run (WhatIf)</b> shows what Publish-SCCM.ps1 would do; "
                                 "<b>Publish to Configuration Manager</b> copies the content, creates the application with the "
                                 "package's icon, distributes it, moves it to the folder and deploys it. Both need the "
-                                "ConfigMgr console on this computer; otherwise publish from adtwrap on one that has it. Each run is "
+                                "ConfigMgr console on this computer; otherwise publish from adtwrap on one that has it. The first "
+                                "time, and when they change, you confirm the site server and content share. Each run is "
                                 "logged to Documentation\\PublishLogs."),
                     ("Status", "<i>Configuration Manager, after a publish.</i> Whether the application is in the site, its "
                                "content on the distribution points and each deployment as the site last summarized it. "
@@ -842,6 +845,13 @@ CHAPTERS = [
                     ("Code signing", "Signs the generated scripts: <b>Not signed</b>, <b>Certificate thumbprint</b>, <b>PFX file</b> "
                                      "(its password is asked for, never stored), <b>Keyfactor SignServer</b> (server address and worker; "
                                      "every build asks for your user name and password, never stored) or Azure Trusted Signing (not yet), with a timestamp server."),
+                    ("Confirm the company's settings", "<i>A question from Windows, when it is needed.</i> The SignServer address, "
+                                                       "the certificate thumbprint, the site server and the content share get your "
+                                                       "sign-in or have you sign, and anyone who can write in the company folder can "
+                                                       "change them. So each packager confirms them once, and again when they change; "
+                                                       "the question then shows the earlier value too. Press OK only when you know "
+                                                       "they are right. Cancel is the default, and stops the build, the publish or "
+                                                       "the reading."),
                 ],
             },
         ],
@@ -944,6 +954,8 @@ CHAPTERS = [
                 "fields": [
                     ("%APPDATA%\\adtwrap\\settings.toml", "Your settings: companies, theme, test defaults, toolkit and paths."),
                     ("%APPDATA%\\adtwrap\\recent.toml", "The open package and the step each package was left on."),
+                    ("%APPDATA%\\adtwrap\\trusted.json", "The servers and the signing certificate you have confirmed, for each company."),
+                    ("%APPDATA%\\adtwrap\\session.json", "The sandbox session that is open, so the window can carry on with it."),
                     ("%LOCALAPPDATA%\\adtwrap-cache", "Verified PSADT versions, checked against their recorded hashes at every build."),
                     ("%USERPROFILE%\\.adtwrap\\sandbox", "Where Windows Sandbox runs are prepared."),
                 ],
@@ -998,6 +1010,8 @@ CHAPTERS = [
             {
                 "commands": [
                     ("company add / list / use / remove", "Register, list, activate or forget a company. remove leaves the folder alone."),
+                    ("company trust [name] [--accept]", "Show the servers and the signing certificate you have not confirmed; --accept confirms them. "
+                                                        "An account that builds unattended needs it once."),
                     ("new [--from file] [--vendor --name --app-version --arch --lang --template]", "Create a package from an installer and/or typed values."),
                     ("new --winget &lt;id&gt; [--app-version] [--installer-type]", "Create a package from WinGet: winget downloads the installer, checking its SHA-256, and the manifest gives the rest."),
                     ("winget search &lt;query&gt; / winget versions &lt;id&gt;", "Find a package in WinGet and its versions."),
