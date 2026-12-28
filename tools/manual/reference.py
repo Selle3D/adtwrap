@@ -9,10 +9,10 @@ import re
 from pathlib import Path
 
 from reportlab.lib.units import mm
-from reportlab.platypus import CondPageBreak, NextPageTemplate, PageBreak, Paragraph, Spacer
+from reportlab.platypus import NextPageTemplate, PageBreak, Paragraph, Spacer
 
-from layout import (S, TEXT_W, Manual, box, bullets, captured_line, contents, grid, pairs,
-                    screenshot, steps)
+from layout import (S, TEXT_W, Manual, box, bullets, captured_line, captured_version, contents,
+                    grid, pairs, screenshot, steps)
 from reference_content import CHAPTERS, CONVENTIONS, GLOSSARY, INTRO, SUBTITLE, TITLE
 
 HERE = Path(__file__).resolve().parent
@@ -79,7 +79,8 @@ def build_pdf(screens: Path, out: Path, captured: datetime.date | None = None) -
 
     story: list = [
         Paragraph(TITLE, S["cover_title"]), Spacer(1, 6 * mm),
-        Paragraph(SUBTITLE, S["cover_sub"]),
+        Paragraph(SUBTITLE, S["cover_sub"]), Spacer(1, 4 * mm),
+        Paragraph(f"adtwrap {captured_version(screens)}", S["cover_sub"]),
         NextPageTemplate("body"), PageBreak(),
         Paragraph("Contents", S["toc_title"]), contents(2), PageBreak(),
         Paragraph("About this manual", S["h1"]),
@@ -94,7 +95,7 @@ def build_pdf(screens: Path, out: Path, captured: datetime.date | None = None) -
         story += [Paragraph(p, S["body"]) for p in ch.get("intro", [])]
         for sec in ch["sections"]:
             if sec.get("heading"):
-                story += [CondPageBreak(60 * mm), Paragraph(sec["heading"], S["h2"])]
+                story.append(Paragraph(sec["heading"], S["h2"]))
             story += [Paragraph(p, S["body"]) for p in sec.get("text", [])]
             if sec.get("steps"):
                 story += [steps(sec["steps"]), Spacer(1, 4)]

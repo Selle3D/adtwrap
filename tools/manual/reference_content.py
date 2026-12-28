@@ -146,7 +146,9 @@ CHAPTERS = [
                 "shot": "r04_menu_version",
                 "caption": "The version menu.",
                 "fields": [
-                    ("Open package / Open read-only", "Open for editing, or only to look while someone else holds the lock."),
+                    ("Open package / Open read-only", "Open for editing, or only to look while someone else holds the lock. "
+                                                     "A package whose Project or version folder is a link is not opened; "
+                                                     "the message names the link to replace with the folder itself."),
                     ("New version from this…", "Opens the New version dialog."),
                     ("Build / Run test in Windows Sandbox", "Build or test the version without opening it."),
                     ("Show in Explorer", "Opens the version's folder or one of its subfolders, from a submenu."),
@@ -794,7 +796,8 @@ CHAPTERS = [
                     ("Companies", "Every registered company with its root folder; <b>Remove</b> forgets one (its folder is left alone), "
                                   "<b>Find companies in a folder…</b> adds those a colleague has set up and "
                                   "<b>Create a new company…</b> sets one up. Without write access to a company's "
-                                  ".adtwrap folder its settings and templates are read-only here."),
+                                  ".adtwrap folder, or when that folder is a link, its settings and "
+                                  "templates are read-only here."),
                     ("Name in adtwrap", "The name every packager who joins this folder gets for the company. It does not "
                                         "rename the company for packagers who already added it."),
                     ("Footprint ignore list", "Patterns a test does not count as leftovers for any package of this company, "

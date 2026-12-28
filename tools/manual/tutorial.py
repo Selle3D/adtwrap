@@ -9,15 +9,16 @@ from reportlab.lib.units import mm
 from reportlab.platypus import NextPageTemplate, PageBreak, Paragraph, Spacer
 
 from content import CHAPTERS, GLOSSARY, INTRO, PREREQUISITES, SCENARIO, TITLE, SUBTITLE
-from layout import (S, Manual, box, bullets, captured_line, contents, pairs, screenshot,
-                    steps)
+from layout import (S, Manual, box, bullets, captured_line, captured_version, contents,
+                    pairs, screenshot, steps)
 
 
 def build_pdf(screens: Path, out: Path, captured: datetime.date | None = None) -> None:
     figure = 0
     story: list = [
         Paragraph(TITLE, S["cover_title"]), Spacer(1, 6 * mm),
-        Paragraph(SUBTITLE, S["cover_sub"]),
+        Paragraph(SUBTITLE, S["cover_sub"]), Spacer(1, 4 * mm),
+        Paragraph(f"adtwrap {captured_version(screens)}", S["cover_sub"]),
         NextPageTemplate("body"), PageBreak(),
     ]
     story += [Paragraph("Contents", S["toc_title"]), contents(), PageBreak()]

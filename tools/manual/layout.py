@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime
+import re
 from pathlib import Path
 
 from reportlab.lib import colors
@@ -10,7 +11,7 @@ from reportlab.lib.enums import TA_CENTER
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import mm
-from reportlab.platypus import (Image, KeepTogether, ListFlowable, ListItem, PageTemplate,
+from reportlab.platypus import (CondPageBreak, Image, KeepTogether, ListFlowable, ListItem, PageTemplate,
                                 Paragraph, Table, TableStyle)
 from reportlab.platypus.doctemplate import BaseDocTemplate
 from reportlab.platypus.frames import Frame
@@ -75,6 +76,10 @@ class Manual(BaseDocTemplate):
             PageTemplate("body", [frame], onPage=self._chrome),
         ])
 
+    def multiBuild(self, story: list, **kw):
+        # The frame keeps 6 pt free at the top and the bottom.
+        return super().multiBuild(keep_headings(story, self.height - 12), **kw)
+
     def afterFlowable(self, f) -> None:
         if not isinstance(f, Paragraph) or f.style.name not in ("h1", "h2"):
             return
@@ -115,6 +120,59 @@ class Manual(BaseDocTemplate):
         canvas.restoreState()
 
 
+def keep_headings(story: list, page_h: float) -> list:
+    """`story` with no heading left on its own at the foot of a page: a heading stays with
+    its text and the picture after it, which is shown a little smaller when that is what it
+    takes to fit them on one page."""
+    def style(f) -> str:
+        return f.style.name if isinstance(f, Paragraph) else ""
+
+    def height(f) -> float:
+        return f.wrap(TEXT_W, page_h)[1] + f.getSpaceBefore() + f.getSpaceAfter()
+
+    out, i = [], 0
+    while i < len(story):
+        end = i
+        while end < len(story) and style(story[end]) in ("kicker", "h1", "h2", "h3"):
+            end += 1
+        if end == i:
+            out.append(story[i])
+            i += 1
+            continue
+        while end < len(story) and style(story[end]) == "body":
+            end += 1
+        head, i = story[i:end], end
+        shot = getattr(story[end], "shot", None) if end < len(story) else None
+        if shot:
+            path, caption, max_h, max_w = shot
+            text_h = sum(map(height, head))
+            picture, caption_p = screenshot_parts(path, caption, max_h, max_w)
+            room = page_h - text_h - height(caption_p) - 4
+            if height(picture) > room >= height(picture) * 0.75:
+                picture, caption_p = screenshot_parts(path, caption, room - 4, max_w)
+            if height(picture) <= room:
+                out.append(KeepTogether([*head, picture, caption_p]))
+                i += 1
+                continue
+        # Followed by a list or a table, which may go on over the page: room for its start.
+        out += [CondPageBreak(45 * mm), *head]
+    return out
+
+
+def captured_version(screens: Path) -> str:
+    """The version of adtwrap in the screenshots, from the foot of its Settings in their run
+    report."""
+    try:
+        text = (screens / "run_report.json").read_text(encoding="utf-8")
+    except OSError:
+        text = ""
+    found = set(re.findall(r"adtwrap (\d+\.\d+\.\d+) (?:·|\\u00b7)", text))
+    if len(found) != 1:
+        raise SystemExit(f"{screens.name}: the run report names {sorted(found) or 'no version'}; "
+                         "take the screenshots again")
+    return found.pop()
+
+
 def captured_line(captured: datetime.date | None) -> str:
     taken = f"on {captured:%d %B %Y}" if captured else "in an earlier run"
     return f"Built {datetime.date.today():%d %B %Y} from screenshots of adtwrap taken {taken}."
@@ -149,6 +207,13 @@ def box(text: str, kind: str = "tip") -> Table:
 def screenshot(path: Path, caption: str, max_h: float = 120 * mm, max_w: float = TEXT_W) -> list:
     if not path.is_file():
         return [box(f"Screenshot {path.name} was not captured in this run.", "warn")]
+    kept = KeepTogether(screenshot_parts(path, caption, max_h, max_w))
+    kept.shot = (path, caption, max_h, max_w)  # for keep_headings
+    return [kept]
+
+
+def screenshot_parts(path: Path, caption: str, max_h: float, max_w: float) -> list:
+    """The framed picture and its caption."""
     img = Image(str(path))
     w = max_w - 2  # the frame's 1 pt padding on each side
     scale = min(w / img.imageWidth, max_h / img.imageHeight)
@@ -157,7 +222,7 @@ def screenshot(path: Path, caption: str, max_h: float = 120 * mm, max_w: float =
     frame.setStyle(TableStyle([("BOX", (0, 0), (-1, -1), 0.6, RULE),
                                ("LEFTPADDING", (0, 0), (-1, -1), 1), ("RIGHTPADDING", (0, 0), (-1, -1), 1),
                                ("TOPPADDING", (0, 0), (-1, -1), 1), ("BOTTOMPADDING", (0, 0), (-1, -1), 1)]))
-    return [KeepTogether([frame, Paragraph(caption, S["caption"])])]
+    return [frame, Paragraph(caption, S["caption"])]
 
 
 def steps(items: list[str]) -> ListFlowable:
