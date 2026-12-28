@@ -1035,18 +1035,6 @@ fn intune_card() -> impl IntoView {
     }
 }
 
-/// Shows `path` in Explorer.
-fn show_in_explorer(c: Ctx, path: String) -> impl Fn(web_sys::MouseEvent) + Clone + 'static {
-    move |_| {
-        let p = path.clone();
-        spawn_local(async move {
-            if let Err(e) = api::run("show_in_explorer", json!({ "path": p })).await {
-                c.say(e);
-            }
-        });
-    }
-}
-
 /// The Status section of the Configuration Manager tab: the application's content and
 /// deployments as the site has them, read on request and after a publish.
 fn sccm_status(refresh: RwSignal<u64>) -> impl IntoView {
@@ -1377,11 +1365,13 @@ fn sccm_tab() -> impl IntoView {
         );
     };
     let publish = move || {
-        info.get().map(|i| match i.sccm_script.clone() {
-            None => view! { <p class="note">"Build the package to create Release\\SCCM\\Publish-SCCM.ps1."</p> }.into_any(),
-            Some(script) => view! {
+        info.get().map(|i| match i.sccm_script {
+            false => view! { <p class="note">"Build the package to publish it to Configuration Manager."</p> }.into_any(),
+            // Where the script lies is not shown: anyone who can write there can change it, and
+            // adtwrap runs a checked copy.
+            true => view! {
                 <p class="note gap-below">"Publish-SCCM.ps1 copies the content to the company's content share, creates the application with a PSADT deployment type and the detection script, and distributes it. What is chosen here is for this publish only."</p>
-                {(!i.console).then(|| view! { <p class="warn-text">"The Configuration Manager console is not installed on this machine; run the script where it is."</p> })}
+                {(!i.console).then(|| view! { <p class="warn-text">"The Configuration Manager console is not installed on this machine; publish from adtwrap on one that has it."</p> })}
                 <div class="field wide"><label for="cm-folder">"Console folder"</label>
                     <div class="row-actions">
                         <input id="cm-folder" type="text" placeholder="Applications root"
@@ -1446,7 +1436,6 @@ fn sccm_tab() -> impl IntoView {
                 <div class="row-actions">
                     <button class="btn" type="button" prop:disabled=move || running.get() || !i.console on:click=move |_| sccm(true)>"Dry run (WhatIf)"</button>
                     <button class="btn primary" type="button" prop:disabled=move || running.get() || !i.console || c.read_only() on:click=move |_| sccm_publish()>"Publish to Configuration Manager"</button>
-                    <button class="btn" type="button" title="Shows Publish-SCCM.ps1 in Explorer" on:click=show_in_explorer(c, script)>"Show in Explorer"</button>
                     {move || (running.get() && c.publish_target.get() == "sccm").then(|| view! {
                         <button class="btn" type="button" title="Stops Publish-SCCM.ps1; what it did so far stays in Configuration Manager"
                             on:click=move |_| spawn_local(async move { let _ = api::run("cancel_run", json!({ "what": "sccm" })).await; })>"Cancel"</button>

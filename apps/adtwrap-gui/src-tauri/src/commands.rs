@@ -2331,7 +2331,8 @@ pub struct PublishInfo {
     /// Whether the build made an Intune package. Its path is not given: anyone who can write
     /// to the share can change that file, and `intune_upload` makes a checked one.
     intunewin: bool,
-    sccm_script: Option<String>,
+    /// Whether the build made Publish-SCCM.ps1; its path is not given, for the same reason.
+    sccm_script: bool,
     workspaceone: Option<Ws1Files>,
     console: bool,
     /// When the release was built, `yyyy-MM-dd HH:mm` as test runs are dated; none before
@@ -2406,7 +2407,7 @@ pub async fn publish_info(state: tauri::State<'_, State>, project_dir: String) -
     });
     Ok(PublishInfo {
         intunewin,
-        sccm_script: script.is_file().then(|| display(&script)),
+        sccm_script: script.is_file(),
         workspaceone,
         console: adtwrap_app::publish::console_path().is_some(),
         built_at,

@@ -640,7 +640,8 @@ pub struct BuiltFile {
 pub struct PublishInfo {
     /// Whether the build made an Intune package.
     pub intunewin: bool,
-    pub sccm_script: Option<String>,
+    /// Whether the build made Publish-SCCM.ps1.
+    pub sccm_script: bool,
     pub workspaceone: Option<Ws1Files>,
     pub console: bool,
     /// `yyyy-MM-dd HH:mm`, as test runs are dated.

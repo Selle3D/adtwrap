@@ -29,7 +29,8 @@ until the list has a reviewer, and packages approved before are built and approv
 
 - README-DEPLOY.md no longer says to run `Publish-SCCM.ps1` from the share, or to add the
   application to Configuration Manager by hand with files from there, which nothing checks. It
-  points to the Publish step, which hands over a checked copy.
+  points to the Publish step, which hands over a checked copy. The Configuration Manager tab
+  no longer shows where the script lies on the share, or says to run it on another computer.
 - A publish to Intune supersedes only an earlier version. A changed `published.json` could
   point it to a later one, which "Replace" would then have uninstalled.
 - The package index no longer says who approved a build: it took that from a file anyone can
