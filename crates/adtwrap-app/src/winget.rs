@@ -55,10 +55,26 @@ pub struct Download {
     pub manifest: Manifest,
 }
 
-fn winget() -> Command {
-    let mut cmd = Command::new("winget");
+/// `winget.exe` as App Installer puts it in the user's own `WindowsApps` folder (`local` is
+/// `%LOCALAPPDATA%`), when it is there. It is never looked up by name: that would run a
+/// `winget.exe` beside adtwrap, or one earlier on the PATH, before the real one.
+fn winget_in(local: &Path) -> Option<PathBuf> {
+    let exe = local.join(r"Microsoft\WindowsApps\winget.exe");
+    // An app execution alias: a link only Windows can follow, so it is not followed here.
+    (local.is_absolute() && exe.symlink_metadata().is_ok()).then_some(exe)
+}
+
+fn winget() -> Result<Command> {
+    let exe = std::env::var_os("LOCALAPPDATA")
+        .and_then(|local| winget_in(Path::new(&local)))
+        .ok_or_else(|| {
+            Error::Other(
+                "winget is not installed for this Windows account; install App Installer from the Microsoft Store".into(),
+            )
+        })?;
+    let mut cmd = Command::new(exe);
     adtwrap_process::hidden(&mut cmd);
-    cmd
+    Ok(cmd)
 }
 
 /// What winget ends with when nothing matches a search
@@ -73,7 +89,7 @@ fn run(args: &[&str]) -> Result<String> {
 
 /// [`run`], with `None` when winget ends with the code `nothing`.
 fn run_or(args: &[&str], nothing: Option<i32>) -> Result<Option<String>> {
-    let out = winget()
+    let out = winget()?
         .args(args)
         .args(["--accept-source-agreements", "--disable-interactivity"])
         .output()
@@ -785,6 +801,22 @@ ManifestType: merged
                 },
             ]
         );
+    }
+
+    #[test]
+    fn winget_is_started_only_from_the_users_windowsapps() {
+        let local = tempfile::tempdir().unwrap();
+        assert_eq!(winget_in(local.path()), None);
+        let apps = local.path().join("Microsoft").join("WindowsApps");
+        std::fs::create_dir_all(&apps).unwrap();
+        std::fs::write(apps.join("winget.exe"), "").unwrap();
+        assert_eq!(winget_in(local.path()), Some(apps.join("winget.exe")));
+        // Relative to whatever folder adtwrap was started in.
+        assert_eq!(winget_in(Path::new("")), None);
+        assert_eq!(winget_in(Path::new(".")), None);
+        if let Ok(cmd) = winget() {
+            assert!(Path::new(cmd.get_program()).is_absolute());
+        }
     }
 
     #[test]
