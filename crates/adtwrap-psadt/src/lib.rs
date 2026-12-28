@@ -954,12 +954,30 @@ fn from_download(url: &str, sha256: Option<&str>, dest: &Path) -> Result<()> {
     unzip(&bytes, dest)
 }
 
-/// Extracts a zip, refusing any entry that would land outside `dest`.
+/// Most a toolkit may be, unpacked, and the most files it may have: it is a few MB and a few
+/// hundred files.
+const MAX_UNPACKED: u64 = 1 << 30;
+const MAX_ENTRIES: usize = 20_000;
+
+/// Extracts a zip, refusing any entry that would land outside `dest`, and one that unpacks to
+/// more than a toolkit ever is.
 pub fn unzip(bytes: &[u8], dest: &Path) -> Result<()> {
+    unzip_within(bytes, dest, MAX_UNPACKED)
+}
+
+fn unzip_within(bytes: &[u8], dest: &Path, max: u64) -> Result<()> {
+    use std::io::Read as _;
     let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes))
         .map_err(|e| Error::Download(format!("not a zip: {e}")))?;
+    if archive.len() > MAX_ENTRIES {
+        return Err(Error::Verify(format!(
+            "the archive has {} files, far more than the toolkit",
+            archive.len()
+        )));
+    }
+    let mut left = max;
     for i in 0..archive.len() {
-        let mut entry = archive
+        let entry = archive
             .by_index(i)
             .map_err(|e| Error::Download(e.to_string()))?;
         let Some(rel) = entry.enclosed_name() else {
@@ -978,7 +996,14 @@ pub fn unzip(bytes: &[u8], dest: &Path) -> Result<()> {
             std::fs::create_dir_all(parent).map_err(io(parent.display()))?;
         }
         let mut file = std::fs::File::create(&out).map_err(io(out.display()))?;
-        std::io::copy(&mut entry, &mut file).map_err(io(out.display()))?;
+        // Counted as it is written: the size an entry states is only what it states.
+        let n = std::io::copy(&mut entry.take(left + 1), &mut file).map_err(io(out.display()))?;
+        left = left.checked_sub(n).ok_or_else(|| {
+            Error::Verify(format!(
+                "the archive unpacks to more than {} MB, far more than the toolkit",
+                max >> 20
+            ))
+        })?;
     }
     Ok(())
 }
@@ -1238,6 +1263,24 @@ mod tests {
             unzip(buf.get_ref(), dir.path()),
             Err(Error::Verify(_))
         ));
+    }
+
+    #[test]
+    fn an_archive_that_unpacks_to_too_much_is_refused() {
+        let mut buf = std::io::Cursor::new(Vec::new());
+        let mut w = zip::ZipWriter::new(&mut buf);
+        for name in ["a", "b"] {
+            w.start_file(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            std::io::Write::write_all(&mut w, &[0; 1000]).unwrap();
+        }
+        w.finish().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        assert!(unzip_within(buf.get_ref(), dir.path(), 2000).is_ok());
+        let err = unzip_within(buf.get_ref(), dir.path(), 1999)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("far more than the toolkit"), "{err}");
     }
 
     #[test]

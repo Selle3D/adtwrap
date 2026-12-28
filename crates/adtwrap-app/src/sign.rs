@@ -104,6 +104,8 @@ fn select(release: &Path, valid: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
 /// The packager's SignServer sign-in, typed in for one build and never stored.
 #[derive(Clone, Default)]
 pub struct Login {
+    /// The address it was typed in for; it is sent to no other.
+    pub url: String,
     pub user: String,
     pub password: String,
 }
@@ -111,6 +113,7 @@ pub struct Login {
 impl std::fmt::Debug for Login {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Login")
+            .field("url", &self.url)
             .field("user", &self.user)
             .field("password", &"<hidden>")
             .finish()
@@ -120,6 +123,54 @@ impl std::fmt::Debug for Login {
 /// Whether the company signs with SignServer, so a build needs a [`Login`].
 pub fn needs_login(company: &Company) -> bool {
     company.config.signing.method == SigningMethod::SignServer
+}
+
+/// The company's SignServer address: https, and nothing in it that makes another server than
+/// the one it seems to name get the password.
+pub fn signserver_url(company: &Company) -> Result<&str> {
+    let url = company
+        .config
+        .signing
+        .signserver_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|u| !u.is_empty())
+        .ok_or_else(|| Error::Other("signing: the company has no SignServer address".into()))?;
+    if url
+        .chars()
+        .any(|c| c.is_control() || c.is_whitespace() || matches!(c, '\\' | '#'))
+    {
+        return Err(Error::Other(
+            "signing: the SignServer address has characters an address cannot have".into(),
+        ));
+    }
+    if !url
+        .get(..8)
+        .is_some_and(|p| p.eq_ignore_ascii_case("https://"))
+    {
+        return Err(Error::Other(format!(
+            "signing: the SignServer address {url} is not https; the password would be sent unencrypted"
+        )));
+    }
+    if url[8..]
+        .split(['/', '?'])
+        .next()
+        .is_some_and(|host| host.contains('@'))
+    {
+        return Err(Error::Other(format!(
+            "signing: the SignServer address {url} has a user name before the server's name"
+        )));
+    }
+    Ok(url)
+}
+
+/// Whether a build may be signed as the company says: the SignServer address is one, and the
+/// packager has confirmed it, or the certificate ([`crate::trust`]).
+pub fn check(company: &Company) -> Result<()> {
+    if needs_login(company) {
+        signserver_url(company)?;
+    }
+    crate::trust::require(company, &crate::trust::Setting::SIGNING)
 }
 
 /// Signs `files` with the company's certificate.
@@ -167,6 +218,7 @@ pub fn sign(
             ));
         }
         SigningMethod::Thumbprint => {
+            check(company)?;
             let t = s
                 .thumbprint
                 .as_deref()
@@ -238,20 +290,7 @@ fn signserver(
     log: Log<'_>,
 ) -> Result<()> {
     let s = &company.config.signing;
-    let url = s
-        .signserver_url
-        .as_deref()
-        .map(str::trim)
-        .filter(|u| !u.is_empty())
-        .ok_or_else(|| Error::Other("signing: the company has no SignServer address".into()))?;
-    if !url
-        .get(..8)
-        .is_some_and(|p| p.eq_ignore_ascii_case("https://"))
-    {
-        return Err(Error::Other(format!(
-            "signing: the SignServer address {url} is not https; the password would be sent unencrypted"
-        )));
-    }
+    let url = signserver_url(company)?;
     let worker = s
         .signserver_worker
         .as_deref()
@@ -261,6 +300,12 @@ fn signserver(
     let login = login.filter(|l| !l.user.trim().is_empty()).ok_or_else(|| {
         Error::Other("signing: SignServer needs your user name and password".into())
     })?;
+    if login.url.trim() != url {
+        return Err(Error::Other(format!(
+            "signing: the SignServer address was changed to {url} after you signed in; build again"
+        )));
+    }
+    check(company)?;
     let auth = format!(
         "Basic {}",
         base64(format!("{}:{}", login.user.trim(), login.password).as_bytes())
@@ -325,13 +370,8 @@ fn signserver(
                 "signing: SignServer returned {name} with other content than was sent; nothing was replaced"
             )));
         }
-        let tmp = file.with_extension("adtwrap-signed");
-        std::fs::write(&tmp, &answer)
-            .and_then(|()| std::fs::rename(&tmp, file))
-            .map_err(|e| {
-                let _ = std::fs::remove_file(&tmp);
-                Error::Other(format!("signing: {}: {e}", file.display()))
-            })?;
+        adtwrap_core::write_atomic(file, &answer)
+            .map_err(|e| Error::Other(format!("signing: {}: {e}", file.display())))?;
         match adtwrap_inspect::verify_signature(file) {
             Some(sig) if sig.signer.is_some() => {
                 let by = sig.signer.unwrap_or_default();
@@ -549,9 +589,14 @@ mod tests {
     #[test]
     fn unknown_certificate_is_reported() {
         let mut c = company(SigningMethod::Thumbprint);
+        let dir = tempfile::tempdir().unwrap();
+        c.root = dir.path().into();
         c.config.signing.thumbprint =
             Some("00 11 22 33 44 55 66 77 88 99 AA BB CC DD EE FF 00 11 22 33".into());
         let f = tempfile::NamedTempFile::with_suffix(".ps1").unwrap();
+        let e = sign(&c, &[f.path().into()], None, &mut |_| {}).unwrap_err();
+        assert!(e.to_string().contains("not confirmed"), "{e}");
+        crate::trust::confirm(&c, &crate::trust::pending(&c, &crate::trust::Setting::ALL)).unwrap();
         let e = sign(&c, &[f.path().into()], None, &mut |_| {}).unwrap_err();
         assert!(e.to_string().contains("No certificate"), "{e}");
     }
@@ -579,8 +624,11 @@ mod tests {
     #[test]
     fn signserver_settings_are_checked_first() {
         let mut c = company(SigningMethod::SignServer);
+        let dir = tempfile::tempdir().unwrap();
+        c.root = dir.path().into();
         assert!(needs_login(&c));
         let login = Login {
+            url: "https://sign.example.com/signserver/process".into(),
             user: "packager".into(),
             password: "secret".into(),
         };
@@ -595,6 +643,21 @@ mod tests {
         c.config.signing.signserver_worker = Some("PSWorker".into());
         assert!(err(&c, None).contains("user name and password"));
         assert!(!format!("{login:?}").contains("secret"));
+        // The packager confirms the server before the password goes there.
+        assert!(err(&c, Some(&login)).contains("not confirmed"));
+        crate::trust::confirm(&c, &crate::trust::pending(&c, &crate::trust::Setting::ALL)).unwrap();
+        assert!(sign(&c, &[], Some(&login), &mut |_| {}).is_ok());
+        // An address changed between the sign-in and the build does not get it.
+        for (url, why) in [
+            ("https://evil.example.com/process", "after you signed in"),
+            ("https://sign.example.com@evil.example.com/", "user name"),
+            ("https://evil.example.com/#sign.example.com", "characters"),
+            ("https://evil.example.com/\u{1b}[2K", "characters"),
+        ] {
+            c.config.signing.signserver_url = Some(url.into());
+            let e = err(&c, Some(&login));
+            assert!(e.contains(why), "{url}: {e}");
+        }
     }
 
     /// Signs with a real certificate when one is named in ADTWRAP_TEST_CERT (a thumbprint
@@ -607,6 +670,8 @@ mod tests {
         let mut c = company(SigningMethod::Thumbprint);
         c.config.signing.thumbprint = Some(thumb);
         let dir = tempfile::tempdir().unwrap();
+        c.root = dir.path().into();
+        crate::trust::confirm(&c, &crate::trust::pending(&c, &crate::trust::Setting::ALL)).unwrap();
         let f = dir.path().join("a.ps1");
         std::fs::write(&f, "'hello'\r\n").unwrap();
         let mut lines = Vec::new();

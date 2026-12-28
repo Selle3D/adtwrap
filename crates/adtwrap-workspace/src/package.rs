@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use adtwrap_core::edit::Editor;
-use adtwrap_core::{ASSETS_DIR, FILES_DIR, ProjectDir, SUPPORT_FILES_DIR};
+use adtwrap_core::{ASSETS_DIR, FILES_DIR, Inside, ProjectDir, SUPPORT_FILES_DIR};
 use adtwrap_types::{PROJECT_FILE, Project};
 
 use crate::{Error, Result, folder_name, io};
@@ -29,9 +29,15 @@ pub struct PackagePath {
 impl PackagePath {
     /// Folder names are cleaned for Windows; the project keeps the names as typed.
     pub fn new(root: &Path, vendor: &str, app: &str, version: &str) -> Result<Self> {
+        let own = folder_name(vendor)?;
+        if own.eq_ignore_ascii_case(crate::company::DIR) {
+            return Err(Error::Invalid(format!(
+                "`{vendor}` is the folder of the company's settings and cannot be a vendor"
+            )));
+        }
         Ok(Self {
             root: root.into(),
-            vendor: folder_name(vendor)?,
+            vendor: own,
             app: folder_name(app)?,
             version: folder_name(version)?,
         })
@@ -53,6 +59,8 @@ impl PackagePath {
             .map(|c| c.as_os_str().to_string_lossy().into_owned())
             .collect();
         match parts.as_slice() {
+            // The company's settings, not packages.
+            [v, ..] if v.eq_ignore_ascii_case(crate::company::DIR) => None,
             [v, a, ver] => Some(Self {
                 root: root.into(),
                 vendor: v.clone(),
@@ -71,6 +79,11 @@ impl PackagePath {
     }
     pub fn app_dir(&self) -> PathBuf {
         self.root.join(&self.vendor).join(&self.app)
+    }
+    /// The package's folder for reading and writing without being led out of it: everyone
+    /// who packages can write there, and could put a link in the way.
+    pub fn inside(&self) -> Inside {
+        Inside::new(&self.app_dir())
     }
     pub fn documentation(&self) -> PathBuf {
         self.dir().join(DOCUMENTATION)
@@ -103,6 +116,16 @@ impl PackagePath {
     /// exists. Looking first and making it after would let both through.
     fn claim(&self) -> Result<()> {
         let dir = self.dir();
+        // A name can also be the short one Windows gave the settings folder (`ADTWRA~1`).
+        let real = |p: PathBuf| std::fs::canonicalize(p).ok();
+        if let Some(vendor) = real(self.root.join(&self.vendor))
+            && real(self.root.join(crate::company::DIR)) == Some(vendor)
+        {
+            return Err(Error::Invalid(format!(
+                "`{}` is the folder of the company's settings and cannot be a vendor",
+                self.vendor
+            )));
+        }
         if let Some(app) = dir.parent() {
             std::fs::create_dir_all(app).map_err(io(app))?;
         }
@@ -170,7 +193,14 @@ fn refuse_link(path: &Path) -> Result<()> {
     }
 }
 
-fn copy_tree(from: &Path, to: &Path, skip: &dyn Fn(&Path) -> bool) -> Result<()> {
+/// Copies the `Project` folder of `previous` to `next`, but for the files `skip` names.
+fn copy_tree(
+    previous: &PackagePath,
+    next: &PackagePath,
+    skip: &dyn Fn(&Path) -> bool,
+) -> Result<()> {
+    let (from, to) = (&previous.project(), next.project());
+    let inside = previous.inside();
     for entry in walkdir::WalkDir::new(from) {
         let entry =
             entry.map_err(|e| Error::Invalid(format!("cannot read {}: {e}", from.display())))?;
@@ -185,7 +215,9 @@ fn copy_tree(from: &Path, to: &Path, skip: &dyn Fn(&Path) -> bool) -> Result<()>
         if entry.file_type().is_dir() {
             std::fs::create_dir_all(&dest).map_err(io(&dest))?;
         } else if !skip(entry.path()) {
-            std::fs::copy(entry.path(), &dest).map_err(io(entry.path()))?;
+            inside
+                .copy_from(&inside, entry.path(), &dest)
+                .map_err(io(entry.path()))?;
         }
     }
     Ok(())
@@ -229,7 +261,7 @@ fn copy_version(previous: &PackagePath, next: &PackagePath, version: &str) -> Re
     // The app's installers stay behind; the prerequisites' come along, as their entries do.
     let files = previous.project().join(FILES_DIR);
     let prerequisites = files.join(adtwrap_types::PREREQUISITES_DIR);
-    copy_tree(&previous.project(), &next.project(), &|p| {
+    copy_tree(previous, next, &|p| {
         housekeeping(p)
             || (p.starts_with(&files) && !p.starts_with(&prerequisites) && is_installer_media(p))
     })?;
@@ -240,7 +272,10 @@ fn copy_version(previous: &PackagePath, next: &PackagePath, version: &str) -> Re
         let src = previous.documentation().join(doc);
         refuse_link(&src)?;
         if src.is_file() {
-            std::fs::copy(&src, next.documentation().join(doc)).map_err(io(&src))?;
+            let inside = previous.inside();
+            inside
+                .copy_from(&inside, &src, &next.documentation().join(doc))
+                .map_err(io(&src))?;
         }
     }
 
@@ -270,6 +305,29 @@ fn copy_version(previous: &PackagePath, next: &PackagePath, version: &str) -> Re
 mod tests {
     use super::*;
     use adtwrap_types::App;
+
+    /// The company's settings folder is no vendor, under any of its names.
+    #[test]
+    fn a_package_is_never_made_in_the_settings_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = dir.path().join(crate::company::DIR);
+        std::fs::create_dir(&settings).unwrap();
+        for vendor in [".adtwrap", ".ADTWRAP", ".adtwrap. "] {
+            assert!(
+                PackagePath::new(dir.path(), vendor, "templates", "1").is_err(),
+                "{vendor}"
+            );
+        }
+        let inside = settings.join("templates").join("1").join(PROJECT);
+        assert!(PackagePath::from_project_dir(dir.path(), &inside).is_none());
+        // Its short name, on a drive that has them.
+        if dir.path().join("ADTWRA~1").is_dir() {
+            let p = PackagePath::new(dir.path(), "ADTWRA~1", "templates", "1").unwrap();
+            let project = Project::new(App::new("ADTWRA~1", "templates", "1"));
+            assert!(p.create(project, "").is_err());
+            assert!(!settings.join("templates").exists());
+        }
+    }
 
     /// Two packagers make the same package at the same moment: one gets it, the other is
     /// told it exists, and nothing of the two is mixed.

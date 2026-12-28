@@ -204,9 +204,46 @@ fn lines(s: &str) -> String {
     }
 }
 
+/// `s` on one line, saying what it says and nothing in Markdown. Test results come back from
+/// the sandbox, where the tested installer can write them, and the report is what a package
+/// is approved by.
+fn plain(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let line = one_line(s);
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        // A backslash is one, except before a mark it would take the meaning from.
+        if c == '\\' && chars.peek().is_some_and(char::is_ascii_punctuation) {
+            out.push('\\');
+        }
+        if matches!(c, '`' | '*' | '[' | ']' | '<' | '>' | '|' | '~') {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// `s` on one line, for between backticks.
+fn code(s: &str) -> String {
+    one_line(s).replace('`', "'")
+}
+
+fn one_line(s: &str) -> String {
+    s.chars()
+        .map(|c| match c {
+            '\u{2028}' | '\u{2029}' => ' ',
+            c if c.is_control() => ' ',
+            c => c,
+        })
+        .collect()
+}
+
 fn env() -> Environment<'static> {
     let mut env = Environment::new();
     env.set_trim_blocks(true);
+    env.add_filter("plain", |s: String| plain(&s));
+    env.add_filter("code", |s: String| code(&s));
     env.add_template("deploy", README_DEPLOY)
         .expect("template parses");
     env.add_template("report", REPORT).expect("template parses");
@@ -385,9 +422,13 @@ fn security_changes(info: &DocsInfo) -> Option<minijinja::Value> {
             let detail = l.detail.split('|').map(str::trim).filter(|d| !d.is_empty());
             let detail: Vec<&str> = detail.collect();
             if detail.is_empty() {
-                format!("{what} `{}`, {how}", l.item)
+                format!("{what} `{}`, {how}", code(&l.item))
             } else {
-                format!("{what} `{}`, {how}: {}", l.item, detail.join(", "))
+                format!(
+                    "{what} `{}`, {how}: {}",
+                    code(&l.item),
+                    plain(&detail.join(", "))
+                )
             }
         })
         .collect();
@@ -1718,6 +1759,37 @@ mod tests {
             "{r}"
         );
         assert!(!section.contains("OldRule"), "{r}");
+    }
+
+    /// Results come back from the sandbox, where the installer can write them: they stay in
+    /// their cell, and make no heading, link or picture in the report.
+    #[test]
+    fn text_from_the_sandbox_is_only_text_in_the_report() {
+        assert_eq!(
+            plain("ok |\n## Approved ![x](http://h) <b> `c`"),
+            r"ok \| ## Approved !\[x\](http://h) \<b\> \`c\`"
+        );
+        assert_eq!(plain(r"C:\Temp\[x]"), r"C:\Temp\\\[x\]");
+        assert_eq!(code("a`b\r\nc"), "a'b  c");
+        let mut i = info(false, false, false);
+        i.tests = vec![TestRun {
+            when: "2026-11-19 10:00".into(),
+            place: "Windows Sandbox".into(),
+            kind: "Install".into(),
+            mode: "Silent".into(),
+            exit_code: 0,
+            detection: "installed | ✓ |\n\n## Approved".into(),
+            seconds: None,
+            footprint: None,
+            check: None,
+            screenshot: None,
+            suggestions: vec![],
+            uninstall_entries: vec![],
+            logs: None,
+        }];
+        let r = packaging_report(&project(), &i).unwrap();
+        assert!(!r.contains("\n## Approved"), "{r}");
+        assert!(r.contains(r"installed \| ✓ \|"), "{r}");
     }
 
     #[test]

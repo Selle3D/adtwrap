@@ -331,6 +331,7 @@ fn site_query_with(
             "the site code {code} is not three letters or digits"
         )));
     }
+    crate::trust::require(company, &crate::trust::Setting::SITE)?;
     let mut cmd = adtwrap_process::powershell_command();
     cmd.env_remove("PSModulePath");
     cmd.env("ADTWRAP_SITE_SERVER", server);
@@ -726,6 +727,7 @@ pub fn sccm_script_to_run(
             "build the package first (with Configuration Manager switched on)".into(),
         ));
     };
+    crate::trust::require(company, &crate::trust::Setting::PUBLISH)?;
     let dir = private_dir("adtwrap-sccm-")?;
     let checked = checked_copy(company, &pd.project, &package, env, dir.path());
     // With an approval required, the applications are those the approved build names, not
@@ -983,14 +985,8 @@ pub fn new_publish_log(
     env: &Env,
 ) -> Result<(PathBuf, std::fs::File)> {
     let dir = package.documentation().join(PUBLISH_LOGS);
-    for d in [package.documentation(), dir.clone()] {
-        if std::fs::symlink_metadata(&d)
-            .is_ok_and(|m| m.file_type().is_symlink() || is_junction(&m))
-        {
-            return Err(Error::Other(format!("{} is a link", d.display())));
-        }
-    }
-    std::fs::create_dir_all(&dir).map_err(io(&dir))?;
+    let inside = package.inside();
+    inside.create_dir_all(&dir).map_err(io(&dir))?;
     let stamp: String = env
         .datetime
         .get(..16)
@@ -1011,28 +1007,13 @@ pub fn new_publish_log(
             format!("{base}-{n}.log")
         };
         let path = dir.join(name);
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-        {
+        match inside.create_new(&path) {
             Ok(f) => return Ok((path, f)),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(io(&path)(e)),
         }
     }
     Err(Error::Other(format!("too many publish logs named {base}")))
-}
-
-#[cfg(windows)]
-fn is_junction(m: &std::fs::Metadata) -> bool {
-    use std::os::windows::fs::MetadataExt;
-    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
-    m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
-}
-#[cfg(not(windows))]
-fn is_junction(_: &std::fs::Metadata) -> bool {
-    false
 }
 
 /// Notes a publication in the package's `published.json` and the company index. Failing to
@@ -1554,6 +1535,14 @@ mod tests {
         let text = sccm_script(&settings, &company, &project, &env);
         std::fs::create_dir_all(built.parent().unwrap()).unwrap();
         std::fs::write(&built, &text).unwrap();
+        // The packager confirms the share it goes to first.
+        let err = sccm_script_to_run(&settings, &company, &made.project_dir, &env)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(err.contains("not confirmed"), "{err}");
+        let all = crate::trust::Setting::ALL;
+        crate::trust::confirm(&company, &crate::trust::pending(&company, &all)).unwrap();
         let err = sccm_script_to_run(&settings, &company, &made.project_dir, &env)
             .err()
             .unwrap()

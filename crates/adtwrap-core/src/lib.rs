@@ -8,9 +8,11 @@ use std::path::{Path, PathBuf};
 use adtwrap_types::{PROJECT_FILE, Project};
 
 pub mod edit;
+mod inside;
 pub mod validate;
 mod write;
 
+pub use inside::Inside;
 pub use write::{busy_retry, write_atomic};
 
 pub const FILES_DIR: &str = "Files";

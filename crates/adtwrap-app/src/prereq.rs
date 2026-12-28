@@ -269,8 +269,10 @@ pub fn add_prerequisite(
     ed.finish()?;
     let mut changes = Vec::new();
     let dir = pd.files_dir().join(PREREQUISITES_DIR);
-    std::fs::create_dir_all(&dir).map_err(io(&dir))?;
+    let inside = crate::new::project_folder(&pd.root);
+    inside.create_dir_all(&dir).map_err(io(&dir))?;
     let dest = dir.join(&info.file_name);
+    inside.check(&dest).map_err(io(&dest))?;
     let mut copied = false;
     if dest.exists() {
         let theirs = adtwrap_inspect::sha256_file(&dest).map_err(io(&dest))?;
@@ -281,7 +283,7 @@ pub fn add_prerequisite(
             )));
         }
     } else {
-        std::fs::copy(installer, &dest).map_err(io(&dest))?;
+        inside.copy_in(installer, &dest).map_err(io(&dest))?;
         copied = true;
         changes.push(format!(
             "copied {} into Files\\{PREREQUISITES_DIR}",

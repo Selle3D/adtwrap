@@ -55,13 +55,14 @@ pub fn sandbox_tool(
 ) -> Result<ToolOutcome> {
     let pd = ProjectDir::open(project_dir)?;
     let _lock = crate::hold(&pd.root, &Env::current())?;
-    adtwrap_workspace::PackagePath::from_project_dir(&company.root, &pd.root).ok_or_else(|| {
-        Error::Other(format!(
-            "{} is not a Project folder inside {}",
-            pd.root.display(),
-            company.root.display()
-        ))
-    })?;
+    let package = adtwrap_workspace::PackagePath::from_project_dir(&company.root, &pd.root)
+        .ok_or_else(|| {
+            Error::Other(format!(
+                "{} is not a Project folder inside {}",
+                pd.root.display(),
+                company.root.display()
+            ))
+        })?;
     let source = pd.project.source.as_ref().ok_or_else(|| {
         Error::Other("the package has no installer recorded; import one first".into())
     })?;
@@ -137,8 +138,9 @@ pub fn sandbox_tool(
         },
         &work,
         adtwrap_runner::Machine {
-            // A Burn bundle may fetch packages it does not carry.
-            networking: which == SandboxTool::Extract,
+            // Nothing that is unpacked here has to fetch anything, and what a setup of
+            // unknown origin does with a network is not known.
+            networking: false,
             memory_mb: settings.sandbox.memory_mb.max(2048),
             smart_app_control_off: settings.sandbox.smart_app_control_off,
         },
@@ -161,6 +163,7 @@ pub fn sandbox_tool(
 
     // What came back, into Files.
     let result = plan.out.join("result");
+    let inside = package.inside();
     let mut files = Vec::new();
     match which {
         SandboxTool::Record => {
@@ -170,30 +173,28 @@ pub fn sandbox_tool(
                     "the setup ended with {exit_code} and wrote no answer file; go through the whole setup on the sandbox desktop"
                 )));
             }
-            std::fs::copy(&iss, &dest).map_err(io(&dest))?;
+            if std::fs::symlink_metadata(&iss).map_or(u64::MAX, |m| m.len()) > MAX_ANSWERS {
+                return Err(Error::Other(format!(
+                    "the answer file is larger than {} MB and was left in {}",
+                    MAX_ANSWERS >> 20,
+                    result.display()
+                )));
+            }
+            inside
+                .copy_from(&adtwrap_core::Inside::new(&plan.out), &iss, &dest)
+                .map_err(io(&dest))?;
             files.push(relative(&pd.root, &dest));
         }
         SandboxTool::Extract => {
-            for entry in walkdir::WalkDir::new(&result).min_depth(1) {
-                let entry = entry.map_err(|e| Error::Other(e.to_string()))?;
-                if entry.path_is_symlink() {
-                    continue;
-                }
-                let rel = entry
-                    .path()
-                    .strip_prefix(&result)
-                    .expect("under the walk root");
-                let to = dest.join(rel);
-                if entry.file_type().is_dir() {
-                    std::fs::create_dir_all(&to).map_err(io(&to))?;
-                } else {
-                    if let Some(parent) = to.parent() {
-                        std::fs::create_dir_all(parent).map_err(io(parent))?;
-                    }
-                    std::fs::copy(entry.path(), &to).map_err(io(&to))?;
-                    files.push(relative(&pd.root, &to));
-                }
-            }
+            let setup = std::fs::metadata(files_dir.join(&installer)).map_or(0, |m| m.len());
+            let limits = UnpackLimits {
+                size: (setup * 20).max(4 << 30),
+                files: 50_000,
+            };
+            files = take_unpacked(&plan.out, &result, &inside, &dest, limits, cancel)?
+                .iter()
+                .map(|f| relative(&pd.root, f))
+                .collect();
             if files.is_empty() {
                 return Err(Error::Other(match exit_code {
                     adtwrap_runner::TIMED_OUT => "the setup unpacked nothing and kept running, most likely with a window open; it needs another way to unpack it".into(),
@@ -236,6 +237,74 @@ pub fn sandbox_tool(
     })
 }
 
+/// Most an answer file may hold.
+const MAX_ANSWERS: u64 = 16 << 20;
+
+/// What a setup may unpack into the package at most.
+#[derive(Clone, Copy)]
+struct UnpackLimits {
+    size: u64,
+    files: usize,
+}
+
+/// Copies what a setup unpacked (`result`, in the sandbox's `out`) to `dest` in `inside`, a
+/// folder made now: the run took a while, and what someone put there meanwhile, a link among
+/// others, is not written into. Nothing is left of it when it fails. The setup decides what is
+/// unpacked, so there is a limit to it.
+fn take_unpacked(
+    out: &Path,
+    result: &Path,
+    inside: &adtwrap_core::Inside,
+    dest: &Path,
+    limits: UnpackLimits,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<Vec<PathBuf>> {
+    if !result.is_dir() {
+        return Ok(Vec::new());
+    }
+    let mut found = Vec::new();
+    let mut size = 0u64;
+    for entry in walkdir::WalkDir::new(result).min_depth(1) {
+        let entry = entry.map_err(|e| Error::Other(e.to_string()))?;
+        if !entry.file_type().is_file() {
+            continue;
+        }
+        size += entry.metadata().map_or(0, |m| m.len());
+        found.push(entry.into_path());
+        if size > limits.size || found.len() > limits.files {
+            return Err(Error::Other(format!(
+                "the setup unpacked more than {} MB or {} files, far more than it can hold; they were left in {}",
+                limits.size >> 20,
+                limits.files,
+                result.display()
+            )));
+        }
+    }
+    if found.is_empty() {
+        return Ok(found);
+    }
+    inside.check(dest).map_err(io(dest))?;
+    std::fs::create_dir(dest).map_err(io(dest))?;
+    let source = adtwrap_core::Inside::new(out);
+    let copied = found
+        .iter()
+        .map(|from| {
+            if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                return Err(Error::Other("cancelled".into()));
+            }
+            let to = dest.join(from.strip_prefix(result).expect("under the walk root"));
+            let dir = to.parent().expect("in a folder");
+            inside.create_dir_all(dir).map_err(io(dir))?;
+            inside.copy_from(&source, from, &to).map_err(io(&to))?;
+            Ok(to)
+        })
+        .collect::<Result<Vec<_>>>();
+    if copied.is_err() {
+        let _ = inside.remove_dir_all(dest);
+    }
+    copied
+}
+
 fn relative(root: &Path, p: &Path) -> String {
     p.strip_prefix(root)
         .map(PathBuf::from)
@@ -249,6 +318,46 @@ mod tests {
     use super::*;
     use adtwrap_types::{App, Project, SourceInfo};
     use adtwrap_workspace::PackagePath;
+
+    #[test]
+    fn what_a_setup_unpacks_is_taken_within_limits_and_into_a_new_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let out = tmp.path().join("out");
+        let result = out.join("result");
+        std::fs::create_dir_all(result.join("sub")).unwrap();
+        std::fs::write(result.join("a.msi"), "12345").unwrap();
+        std::fs::write(result.join(r"sub\b.cab"), "12345").unwrap();
+        let project = tmp.path().join("Project");
+        std::fs::create_dir(&project).unwrap();
+        let inside = adtwrap_core::Inside::new(&project);
+        let dest = project.join("setup-unpacked");
+        let go = AtomicBool::new(false);
+        let take = |size, files, cancel: &AtomicBool| {
+            take_unpacked(
+                &out,
+                &result,
+                &inside,
+                &dest,
+                UnpackLimits { size, files },
+                cancel,
+            )
+        };
+        for (size, files) in [(9, 10), (100, 1)] {
+            let err = take(size, files, &go).unwrap_err().to_string();
+            assert!(err.contains("far more"), "{err}");
+            assert!(!dest.exists());
+        }
+        assert!(take(100, 10, &AtomicBool::new(true)).is_err());
+        assert!(!dest.exists(), "nothing is left of a cancelled one");
+        assert_eq!(take(100, 10, &go).unwrap().len(), 2);
+        assert_eq!(
+            std::fs::read_to_string(dest.join(r"sub\b.cab")).unwrap(),
+            "12345"
+        );
+        // A folder that came there meanwhile is left alone.
+        assert!(take(100, 10, &go).is_err());
+        assert!(dest.join("a.msi").is_file());
+    }
 
     fn package(framework: Option<&str>) -> (tempfile::TempDir, Company, PathBuf) {
         let tmp = tempfile::tempdir().unwrap();

@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use adtwrap_core::{ProjectDir, is_housekeeping};
+use adtwrap_core::{Inside, ProjectDir, is_housekeeping};
 use adtwrap_gen::docs::{self, DocsInfo};
 use adtwrap_gen::{FieldSpan, ScriptOptions, psd1};
 use adtwrap_psadt::{Source, Toolkit};
@@ -135,12 +135,15 @@ pub(crate) struct Generated {
     template: String,
     /// Which lines of the script each step wrote.
     fields: Vec<FieldSpan>,
+    /// The script's text.
+    script: String,
 }
 
 /// Makes `release` (a new folder) of everything in a build but the project's own files and
 /// the per-user stub: the toolkit, the company's extensions, the template, the script and
 /// the config and strings files. The same project, company, toolkit and `stamp` give the
-/// same files, which is how a reviewer finds one that is not from there.
+/// same files, which is how a reviewer finds one that is not from there. `inside` is the folder
+/// `release` is in, and nothing is written outside it.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn generate(
     company: &Company,
@@ -148,17 +151,18 @@ pub(crate) fn generate(
     catalog: &adtwrap_types::Catalog,
     toolkit: &Toolkit,
     stamp: &ScriptOptions<'_>,
+    inside: &Inside,
     release: &Path,
     diags: &mut Vec<Diagnostic>,
     log: Log<'_>,
 ) -> Result<Generated> {
     let project = &pd.project;
-    copy_toolkit(toolkit, release)?;
+    copy_toolkit(toolkit, inside, release)?;
 
     // 3. The company's extension module, then its template, laid over the toolkit; a
     // template's own extension module wins over the company's.
     if company.extensions_dir().is_dir() {
-        overlay_company_extensions(&company.extensions_dir(), release)?;
+        overlay_company_extensions(&company.extensions_dir(), inside, release)?;
         log("company extensions laid over the toolkit's");
     }
     let template_name = project
@@ -173,7 +177,7 @@ pub(crate) fn generate(
                 company.templates_dir().display()
             ))
         })?;
-        overlay_template(&template_name, &dir, toolkit, release)?;
+        overlay_template(&template_name, &dir, toolkit, inside, release)?;
         log(&format!("template {template_name} overlaid"));
     }
 
@@ -181,10 +185,10 @@ pub(crate) fn generate(
     let script_path = release.join("Invoke-AppDeployToolkit.ps1");
     let skeleton = std::fs::read_to_string(&script_path).map_err(io(&script_path))?;
     let script = adtwrap_gen::script::render(&skeleton, project, catalog, stamp)?;
-    write_text(&script_path, &script.text)?;
+    write_inside(inside, &script_path, &script.text)?;
     log("wrote Invoke-AppDeployToolkit.ps1");
     // 5. config.psd1 and strings.
-    let changed = patch_config(company, project, &pd.root, release, diags)?;
+    let changed = patch_config(company, project, &pd.root, inside, release, diags)?;
     log(&format!("config.psd1: {changed} value(s) set"));
     if let Some(message) = project
         .behaviour
@@ -192,12 +196,13 @@ pub(crate) fn generate(
         .as_deref()
         .filter(|m| !m.is_empty())
     {
-        let n = patch_strings(release, message)?;
+        let n = patch_strings(inside, release, message)?;
         log(&format!("welcome message written to {n} strings file(s)"));
     }
     Ok(Generated {
         template: template_name,
         fields: script.fields,
+        script: script.text,
     })
 }
 
@@ -280,6 +285,10 @@ pub fn build(
     if !errors.is_empty() {
         return Err(Error::Invalid(errors.len(), errors));
     }
+    // Said before the work rather than after it.
+    if opts.sign.unwrap_or_else(|| crate::sign::enabled(company)) {
+        crate::sign::check(company)?;
+    }
     // Every installer that goes into the package, hashed and its signature checked.
     let installers = crate::attest::installer_files(&pd.root)?;
     diags.extend(crate::attest::checks(project, &installers));
@@ -299,11 +308,18 @@ pub fn build(
         toolkit.signer.as_deref().unwrap_or("unknown")
     ));
 
-    // 2. Release\PSADT from scratch.
-    let release = package.release_psadt();
-    if release.exists() {
-        std::fs::remove_dir_all(&release).map_err(io(&release))?;
+    // 2. Release\PSADT from scratch. Others can write in the package's folder: a link in it
+    // would lead the build to another folder, to empty or to write in with the packager's rights.
+    let inside = &package.inside();
+    for dir in [
+        pd.root.clone(),
+        package.release_detection(),
+        package.documentation(),
+    ] {
+        inside.check(&dir).map_err(io(&dir))?;
     }
+    let release = package.release_psadt();
+    inside.remove_dir_all(&release).map_err(io(&release))?;
     let made = generate(
         company,
         &pd,
@@ -313,6 +329,7 @@ pub fn build(
             date: &env.date,
             generator: &env.generator,
         },
+        inside,
         &release,
         &mut diags,
         log,
@@ -320,7 +337,7 @@ pub fn build(
     let template_name = made.template;
     // A script step the packager wrote can break the whole script: found here, it names
     // the step instead of failing on every computer the package reaches.
-    let problems = parse_problems(&release.join("Invoke-AppDeployToolkit.ps1"), &made.fields);
+    let problems = parse_problems(&made.script, &made.fields, log);
     if !problems.is_empty() {
         return Err(Error::Other(format!(
             "Invoke-AppDeployToolkit.ps1 does not parse: {}",
@@ -334,7 +351,7 @@ pub fn build(
         (pd.support_files_dir(), release.join("SupportFiles")),
     ] {
         if from.is_dir() {
-            copy_tree(&from, &to)?;
+            copy_tree(inside, &from, inside, &to)?;
         }
     }
     let n_files = pd.package_files().len();
@@ -344,9 +361,9 @@ pub fn build(
     if let Some((rel, text)) = per_user_stub(project, &env.generator) {
         let to = release.join(&rel);
         if let Some(dir) = to.parent() {
-            std::fs::create_dir_all(dir).map_err(io(dir))?;
+            inside.create_dir_all(dir).map_err(io(dir))?;
         }
-        write_text(&to, &text)?;
+        write_inside(inside, &to, &text)?;
         log(&format!("wrote {}", rel.display()));
     }
 
@@ -354,7 +371,9 @@ pub fn build(
     let package_name = adtwrap_gen::package_name(&settings.package_pattern, &project.app);
     let detect_name = detect_script_name(project);
     let detection_dir = package.release_detection();
-    std::fs::create_dir_all(&detection_dir).map_err(io(&detection_dir))?;
+    inside
+        .create_dir_all(&detection_dir)
+        .map_err(io(&detection_dir))?;
     // The script of a name the application had before would be left beside this one.
     for old in std::fs::read_dir(&detection_dir)
         .map_err(io(&detection_dir))?
@@ -371,9 +390,9 @@ pub fn build(
         adtwrap_gen::detect::Style::Stdout,
     );
     let detect_path = detection_dir.join(&detect_name);
-    write_text(&detect_path, &detect.text)?;
+    write_inside(inside, &detect_path, &detect.text)?;
     // A detection script that does not run makes every installation look failed.
-    let problems = parse_problems(&detect_path, &detect.fields);
+    let problems = parse_problems(&detect.text, &detect.fields, log);
     if !problems.is_empty() {
         return Err(Error::Other(format!(
             "{detect_name} does not parse: {}",
@@ -382,12 +401,11 @@ pub fn build(
     }
     // 7a. The Configuration Manager script, when SCCM is in use.
     let sccm_dir = package.release().join("SCCM");
-    if sccm_dir.exists() {
-        std::fs::remove_dir_all(&sccm_dir).map_err(io(&sccm_dir))?;
-    }
+    inside.remove_dir_all(&sccm_dir).map_err(io(&sccm_dir))?;
     if settings.features.sccm {
-        std::fs::create_dir_all(&sccm_dir).map_err(io(&sccm_dir))?;
-        write_text(
+        inside.create_dir_all(&sccm_dir).map_err(io(&sccm_dir))?;
+        write_inside(
+            inside,
             &sccm_dir.join(crate::publish::SCCM_SCRIPT),
             &crate::publish::sccm_script(settings, company, project, env),
         )?;
@@ -416,12 +434,11 @@ pub fn build(
     // 7a2. The Workspace ONE detection script, which answers with its exit code.
     let ws1_dir = package.release_workspaceone();
     let ws1_detect = ws1_detect_script_name(project);
-    if ws1_dir.exists() {
-        std::fs::remove_dir_all(&ws1_dir).map_err(io(&ws1_dir))?;
-    }
+    inside.remove_dir_all(&ws1_dir).map_err(io(&ws1_dir))?;
     if settings.features.workspaceone {
-        std::fs::create_dir_all(&ws1_dir).map_err(io(&ws1_dir))?;
-        write_text(
+        inside.create_dir_all(&ws1_dir).map_err(io(&ws1_dir))?;
+        write_inside(
+            inside,
             &ws1_dir.join(&ws1_detect),
             &adtwrap_gen::detect::render_with(
                 project,
@@ -444,6 +461,9 @@ pub fn build(
             if script.is_file() {
                 files.push(script);
             }
+        }
+        for f in &files {
+            inside.check(f).map_err(io(f))?;
         }
         crate::sign::sign(company, &files, opts.sign_in.as_ref(), log)?;
     }
@@ -488,20 +508,23 @@ pub fn build(
         files: list_files(&release, &known_hashes)?,
     };
     let manifest_path = detection_dir.join(adtwrap_workspace::index::MANIFEST);
-    std::fs::write(
+    write_inside(
+        inside,
         &manifest_path,
-        serde_json::to_string_pretty(&manifest).expect("manifest serialises"),
-    )
-    .map_err(io(&manifest_path))?;
+        &serde_json::to_string_pretty(&manifest).expect("manifest serialises"),
+    )?;
     log(&format!("wrote Detection\\{detect_name} and the manifest"));
 
     // 7c. The Intune package, when Intune is in use. What is uploaded is packed anew from a
     // checked copy (`intune::publish`, `publish::intune_upload`), not this file.
     let intune_dir = package.release_intune();
-    if intune_dir.exists() {
-        std::fs::remove_dir_all(&intune_dir).map_err(io(&intune_dir))?;
-    }
+    inside
+        .remove_dir_all(&intune_dir)
+        .map_err(io(&intune_dir))?;
     if settings.features.intune {
+        inside
+            .create_dir_all(&intune_dir)
+            .map_err(io(&intune_dir))?;
         let out = intune_dir.join(format!("{package_name}.intunewin"));
         let p = adtwrap_intune::pack(&release, "Invoke-AppDeployToolkit.exe", &out)
             .map_err(|e| Error::Other(format!("Intune package: {e}")))?;
@@ -538,24 +561,27 @@ pub fn build(
     info.changes = changes_since_previous(&package);
     info.approval = Some(crate::approval::report_line(company, &package));
     let docs_dir = package.documentation();
-    std::fs::create_dir_all(&docs_dir).map_err(io(&docs_dir))?;
+    inside.create_dir_all(&docs_dir).map_err(io(&docs_dir))?;
     // What the report needs, so a test run can refresh it without a new build.
     let report_info = package.release().join(REPORT_INFO);
-    write_text(
+    write_inside(
+        inside,
         &report_info,
         &serde_json::to_string_pretty(&info).expect("report info serialises"),
     )?;
-    write_text(
+    write_inside(
+        inside,
         &docs_dir.join("README-DEPLOY.md"),
         &docs::readme_deploy(project, &info)?,
     )?;
-    write_text(
+    write_inside(
+        inside,
         &docs_dir.join("PACKAGING-REPORT.md"),
         &docs::packaging_report(project, &info)?,
     )?;
     let notes = docs_dir.join(NOTES);
     if !notes.exists() {
-        write_text(&notes, docs::NOTES_TEMPLATE)?;
+        write_inside(inside, &notes, docs::NOTES_TEMPLATE)?;
     }
     let changelog = docs_dir.join(CHANGELOG);
     let note = opts
@@ -564,7 +590,8 @@ pub fn build(
         .unwrap_or_else(|| format!("Built with PSAppDeployToolkit {}.", toolkit.version));
     let entry = docs::changelog_entry(project, &env.date, &env.user, &[note]);
     let existing = std::fs::read_to_string(&changelog).ok();
-    write_text(
+    write_inside(
+        inside,
         &changelog,
         &docs::prepend_changelog(existing.as_deref(), &project.app.name, &entry),
     )?;
@@ -582,11 +609,45 @@ pub fn build(
     })
 }
 
-/// Writes a file whole or not at all, so that nobody reading it sees half of it.
-/// What Windows PowerShell's parser finds wrong in the written script, each with the step
+/// Whether PowerShell's parser may go and look for a module this script names: `using module`
+/// and `Import-DscResource` make it do so while it only parses, and a path on another server
+/// would be signed in to. Says so rather too often than too seldom.
+fn parser_looks_for_modules(text: &str) -> bool {
+    // A backtick can stand inside a word, and before the line break a statement goes over.
+    let text = text.replace('`', "").to_lowercase();
+    if text.contains("dscresource") {
+        return true;
+    }
+    text.match_indices("using").any(|(i, _)| {
+        let mut rest = &text[i + "using".len()..];
+        loop {
+            let t = rest.trim_start();
+            match t.strip_prefix("<#").and_then(|c| c.split_once("#>")) {
+                Some((_, after)) => rest = after,
+                None => break t.starts_with("module") || t.starts_with("assembly"),
+            }
+        }
+    })
+}
+
+/// What Windows PowerShell's parser finds wrong in the script `text`, each with the step
 /// whose lines it is on. Nothing when PowerShell cannot be started: the check is a help,
-/// and the toolkit's own run still says it.
-fn parse_problems(path: &Path, fields: &[adtwrap_gen::FieldSpan]) -> Vec<String> {
+/// and the toolkit's own run still says it. The text is parsed from a file of the packager's
+/// own, not from the share, where it could be another by now.
+fn parse_problems(text: &str, fields: &[adtwrap_gen::FieldSpan], log: Log<'_>) -> Vec<String> {
+    if parser_looks_for_modules(text) {
+        log(
+            "warning: a script names a module with `using module`, `using assembly` or Import-DscResource, so its syntax was not checked: PowerShell would look for the module already then",
+        );
+        return Vec::new();
+    }
+    let Ok(dir) = crate::publish::private_dir("adtwrap-parse-") else {
+        return Vec::new();
+    };
+    let path = &dir.path().join("script.ps1");
+    if std::fs::write(path, text).is_err() {
+        return Vec::new();
+    }
     const CHECK: &str = "$e = $null; [void][System.Management.Automation.Language.Parser]::ParseFile($env:ADTWRAP_PARSE, [ref]$null, [ref]$e); foreach ($x in $e) { '{0}|{1}' -f $x.Extent.StartLineNumber, $x.Message }";
     let mut cmd = adtwrap_process::powershell_command();
     cmd.env_remove("PSModulePath");
@@ -627,8 +688,14 @@ pub fn built_text(path: &Path) -> Option<String> {
     Some(crate::publish::without_signature(text).to_string())
 }
 
+/// Writes a file whole or not at all, so that nobody reading it sees half of it.
 pub(crate) fn write_text(path: &Path, text: &str) -> Result<()> {
     adtwrap_core::write_atomic(path, text.as_bytes()).map_err(io(path))
+}
+
+/// [`write_text`] in a folder others can write to, through no link.
+pub(crate) fn write_inside(inside: &Inside, path: &Path, text: &str) -> Result<()> {
+    inside.write(path, text.as_bytes()).map_err(io(path))
 }
 
 /// The test runs recorded for a package. A file that is there but cannot be read is an
@@ -647,14 +714,20 @@ pub(crate) fn read_tests_strict(package: &PackagePath) -> Result<Vec<docs::TestR
     }
 }
 
-fn copy_tree(from: &Path, to: &Path) -> Result<()> {
+/// Copies the folder `from`, which lies in `source`, to `to` in `inside`.
+fn copy_tree(source: &Inside, from: &Path, inside: &Inside, to: &Path) -> Result<()> {
+    source.check(from).map_err(io(from))?;
     copy_filtered(
         from,
+        inside,
         to,
         |_| false,
         |rel, dest| {
             let src = from.join(rel);
-            std::fs::copy(&src, dest).map(drop).map_err(io(&src))
+            inside
+                .copy_from(source, &src, dest)
+                .map(drop)
+                .map_err(io(&src))
         },
     )
 }
@@ -667,11 +740,15 @@ fn copy_tree(from: &Path, to: &Path) -> Result<()> {
 /// The cache may be shared, so each file is read once, checked against the hashes recorded
 /// when the toolkit was verified, and those bytes are written: a file changed, added or
 /// removed there after `acquire` checked the folder stops the build.
-fn copy_toolkit(toolkit: &Toolkit, to: &Path) -> Result<()> {
+fn copy_toolkit(toolkit: &Toolkit, inside: &Inside, to: &Path) -> Result<()> {
     let mut copied = std::collections::BTreeSet::new();
-    copy_filtered(&toolkit.dir, to, is_client_unused, |rel, dest| {
+    copy_filtered(&toolkit.dir, inside, to, is_client_unused, |rel, dest| {
+        use std::io::Write as _;
         let bytes = toolkit.read_verified(rel)?;
-        std::fs::write(dest, bytes).map_err(io(dest))?;
+        inside
+            .create(dest)
+            .and_then(|mut f| f.write_all(&bytes))
+            .map_err(io(dest))?;
         copied.insert(rel.to_path_buf());
         Ok(())
     })?;
@@ -718,10 +795,11 @@ pub(crate) fn is_client_unused(rel: &Path) -> bool {
     }
 }
 
-/// Copies `from` to `to`, leaving out what `skip` names and bookkeeping; `copy` writes each
-/// file, given its path relative to `from` and its destination.
+/// Copies `from` to `to` in `inside`, leaving out what `skip` names and bookkeeping; `copy`
+/// writes each file, given its path relative to `from` and its destination.
 fn copy_filtered(
     from: &Path,
+    inside: &Inside,
     to: &Path,
     skip: impl Fn(&Path) -> bool,
     mut copy: impl FnMut(&Path, &Path) -> Result<()>,
@@ -740,7 +818,7 @@ fn copy_filtered(
         let dest = to.join(rel);
         refuse_link(&entry)?;
         if entry.file_type().is_dir() {
-            std::fs::create_dir_all(&dest).map_err(io(&dest))?;
+            inside.create_dir_all(&dest).map_err(io(&dest))?;
         } else if !is_bookkeeping(rel) {
             copy(rel, &dest)?;
         }
@@ -778,26 +856,26 @@ pub(crate) fn is_verified_toolkit_file(rel: &Path) -> bool {
 
 /// Copies the company's `.adtwrap\extensions` into the toolkit's extension folder in
 /// `release`. Only files that are really there are taken, as from a template.
-fn overlay_company_extensions(dir: &Path, release: &Path) -> Result<()> {
-    let to = release.join(adtwrap_workspace::extensions::DIR);
-    for entry in walkdir::WalkDir::new(dir) {
-        let entry = entry.map_err(|e| Error::Other(e.to_string()))?;
-        refuse_link(&entry)?;
-        let rel = entry.path().strip_prefix(dir).expect("under the walk root");
-        let dest = to.join(rel);
-        if entry.file_type().is_dir() {
-            std::fs::create_dir_all(&dest).map_err(io(&dest))?;
-        } else if !is_bookkeeping(rel) {
-            std::fs::copy(entry.path(), &dest).map_err(io(entry.path()))?;
-        }
-    }
-    Ok(())
+fn overlay_company_extensions(dir: &Path, inside: &Inside, release: &Path) -> Result<()> {
+    copy_tree(
+        &Inside::new(dir),
+        dir,
+        inside,
+        &release.join(adtwrap_workspace::extensions::DIR),
+    )
 }
 
 /// Copies a company template over the toolkit in `release`. Files of the verified toolkit
 /// are never taken from the template: a template may carry them (a copy of a whole
 /// `New-ADTTemplate` folder does), but only byte for byte as verified, else the build stops.
-fn overlay_template(name: &str, dir: &Path, toolkit: &Toolkit, release: &Path) -> Result<()> {
+fn overlay_template(
+    name: &str,
+    dir: &Path,
+    toolkit: &Toolkit,
+    inside: &Inside,
+    release: &Path,
+) -> Result<()> {
+    let source = Inside::new(dir);
     // The template's own branding images are written by `config_values`, not laid over.
     let files: Vec<walkdir::DirEntry> = walkdir::WalkDir::new(dir)
         .into_iter()
@@ -830,9 +908,11 @@ fn overlay_template(name: &str, dir: &Path, toolkit: &Toolkit, release: &Path) -
         let rel = entry.path().strip_prefix(dir).expect("under the walk root");
         let dest = release.join(rel);
         if entry.file_type().is_dir() {
-            std::fs::create_dir_all(&dest).map_err(io(&dest))?;
+            inside.create_dir_all(&dest).map_err(io(&dest))?;
         } else if !is_verified_toolkit_file(rel) && !is_bookkeeping(rel) {
-            std::fs::copy(entry.path(), &dest).map_err(io(entry.path()))?;
+            inside
+                .copy_from(&source, entry.path(), &dest)
+                .map_err(io(entry.path()))?;
         }
     }
     Ok(())
@@ -1213,6 +1293,7 @@ fn patch_config(
     company: &Company,
     project: &Project,
     project_root: &Path,
+    inside: &Inside,
     release: &Path,
     diags: &mut Vec<Diagnostic>,
 ) -> Result<usize> {
@@ -1221,12 +1302,56 @@ fn patch_config(
     let values = config_values(company, project, project_root, diags);
     let assets = release.join("Assets");
     for (src, name) in values.iter().filter_map(|v| v.asset.as_ref()) {
-        std::fs::create_dir_all(&assets).map_err(io(&assets))?;
-        std::fs::copy(src, assets.join(name)).map_err(io(src))?;
+        inside.create_dir_all(&assets).map_err(io(&assets))?;
+        copy_image(company, project_root, src, inside, &assets.join(name))?;
     }
     let (n, _) = apply_config(&mut text, &values, diags);
-    write_text(&path, &text)?;
+    write_inside(inside, &path, &text)?;
     Ok(n)
+}
+
+/// Copies a branding image into the release: the application's own icon from the project, the
+/// others from the company's folder. Only a picture that is really there: a link, or a file of
+/// another kind, would put something else the packager can read into the release.
+fn copy_image(
+    company: &Company,
+    project_root: &Path,
+    src: &Path,
+    inside: &Inside,
+    to: &Path,
+) -> Result<()> {
+    use std::io::Read as _;
+    let from = match src.strip_prefix(project_root) {
+        Ok(_) => Inside::new(project_root),
+        Err(_) => Inside::new(&company.meta_dir()),
+    };
+    let mut start = Vec::new();
+    from.open(src)
+        .and_then(|f| f.take(16).read_to_end(&mut start))
+        .map_err(io(src))?;
+    if !is_image(&start) {
+        return Err(Error::Other(format!(
+            "{} is not a picture (PNG, ICO, JPEG, BMP, GIF, TIFF or WebP)",
+            src.display()
+        )));
+    }
+    inside.copy_from(&from, src, to).map(drop).map_err(io(src))
+}
+
+/// Whether a file that starts with `b` is one of the kinds of picture the toolkit shows.
+fn is_image(b: &[u8]) -> bool {
+    [
+        b"\x89PNG\r\n\x1a\n".as_slice(),
+        b"\0\0\x01\0",
+        b"\xff\xd8\xff",
+        b"BM",
+        b"GIF8",
+        b"II*\0",
+        b"MM\0*",
+    ]
+    .iter()
+    .any(|start| b.starts_with(start))
+        || (b.starts_with(b"RIFF") && b.get(8..12) == Some(b"WEBP".as_slice()))
 }
 
 /// The strings file with the welcome dialog's custom message as a build writes it, and the
@@ -1250,7 +1375,7 @@ pub(crate) fn strings_text(text: &mut String, message: Option<&str>) -> Vec<Fiel
 }
 
 /// The welcome dialog's custom message, in every strings file that has the key.
-fn patch_strings(release: &Path, message: &str) -> Result<usize> {
+fn patch_strings(inside: &Inside, release: &Path, message: &str) -> Result<usize> {
     let literal = psd1::literal(&ParamValue::from(message));
     let mut n = 0;
     for entry in walkdir::WalkDir::new(release.join("Strings"))
@@ -1262,7 +1387,7 @@ fn patch_strings(release: &Path, message: &str) -> Result<usize> {
         }
         let mut text = std::fs::read_to_string(entry.path()).map_err(io(entry.path()))?;
         if psd1::set(&mut text, "CloseAppsPrompt", "CustomMessage", &literal) {
-            write_text(entry.path(), &text)?;
+            write_inside(inside, entry.path(), &text)?;
             n += 1;
         }
     }
@@ -1298,7 +1423,7 @@ mod tests {
         );
         write(&kit.join(r"Config\config.psd1"), "config");
         let release = tmp.path().join("release");
-        copy_tree(&kit, &release).unwrap();
+        copy_tree(&Inside::new(&kit), &kit, &Inside::new(tmp.path()), &release).unwrap();
         let template = tmp.path().join("template");
         write(
             &template.join("Invoke-AppDeployToolkit.ps1"),
@@ -1323,10 +1448,7 @@ mod tests {
         if !cfg!(windows) {
             return;
         }
-        let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join("Invoke-AppDeployToolkit.ps1");
         let text = "function Install-ADTDeployment\n{\n    Write-ADTLogEntry 'a'\n    if ($x -eq ) { }\n}\n";
-        std::fs::write(&path, text).unwrap();
         let script = adtwrap_gen::script::Script {
             text: text.into(),
             spans: Vec::new(),
@@ -1348,14 +1470,14 @@ mod tests {
                 },
             ],
         };
-        let problems = parse_problems(&path, &script.fields);
+        let problems = parse_problems(text, &script.fields, &mut |_| {});
         assert_eq!(problems.len(), 1, "{problems:?}");
         assert!(
             problems[0].starts_with("install[1] line 4: "),
             "{problems:?}"
         );
-        std::fs::write(&path, "Write-ADTLogEntry 'fine'\n").unwrap();
-        assert!(parse_problems(&path, &script.fields).is_empty());
+        let fine = "Write-ADTLogEntry 'fine'\n";
+        assert!(parse_problems(fine, &script.fields, &mut |_| {}).is_empty());
     }
 
     /// A junction in SupportFiles pointing outside the package is refused, not followed.
@@ -1380,7 +1502,8 @@ mod tests {
             .output()
             .unwrap();
         assert!(made.status.success());
-        let e = copy_tree(&support, &tmp.path().join("Release")).unwrap_err();
+        let inside = Inside::new(tmp.path());
+        let e = copy_tree(&inside, &support, &inside, &tmp.path().join("Release")).unwrap_err();
         assert!(e.to_string().contains("is a link"), "{e}");
         assert!(!tmp.path().join(r"Release\linked\secret.txt").exists());
     }
@@ -1406,7 +1529,8 @@ mod tests {
         );
         write(&company.join(r"Private\Helpers.ps1"), "helpers");
 
-        overlay_company_extensions(&company, &release).unwrap();
+        let inside = Inside::new(tmp.path());
+        overlay_company_extensions(&company, &inside, &release).unwrap();
         let read = |rel: &str| std::fs::read_to_string(ext(rel)).unwrap();
         assert_eq!(read("PSAppDeployToolkit.Extensions.psm1"), "company");
         assert_eq!(read(r"Private\Helpers.ps1"), "helpers");
@@ -1420,7 +1544,14 @@ mod tests {
             &template.join(r"PSAppDeployToolkit.Extensions\PSAppDeployToolkit.Extensions.psm1"),
             "template",
         );
-        overlay_template("contoso", &template, &toolkit, &release).unwrap();
+        overlay_template(
+            "contoso",
+            &template,
+            &toolkit,
+            &Inside::new(&release),
+            &release,
+        )
+        .unwrap();
         assert_eq!(read("PSAppDeployToolkit.Extensions.psm1"), "template");
         assert_eq!(read(r"Private\Helpers.ps1"), "helpers");
     }
@@ -1438,7 +1569,14 @@ mod tests {
             &template.join(r"PSAppDeployToolkit.Extensions\Contoso.psm1"),
             "extension",
         );
-        overlay_template("contoso", &template, &toolkit, &release).unwrap();
+        overlay_template(
+            "contoso",
+            &template,
+            &toolkit,
+            &Inside::new(&release),
+            &release,
+        )
+        .unwrap();
         let read = |rel: &str| std::fs::read_to_string(release.join(rel)).unwrap();
         assert_eq!(read("Invoke-AppDeployToolkit.ps1"), "company skeleton");
         assert_eq!(read(r"Config\config.psd1"), "company config");
@@ -1486,7 +1624,7 @@ mod tests {
             write(&kit.join(rel), "x");
         }
         let release = tmp.path().join("release");
-        copy_toolkit(&verified(&kit), &release).unwrap();
+        copy_toolkit(&verified(&kit), &Inside::new(tmp.path()), &release).unwrap();
         for rel in dropped {
             assert!(!release.join(rel).exists(), "{rel} was copied");
         }
@@ -1538,7 +1676,7 @@ mod tests {
             "x",
         );
         let toolkit = verified(&kit);
-        let copy = |n: &str| copy_toolkit(&toolkit, &tmp.path().join(n));
+        let copy = |n: &str| copy_toolkit(&toolkit, &Inside::new(tmp.path()), &tmp.path().join(n));
 
         // Left out: the ADMX template can go without anything missing.
         std::fs::remove_dir_all(kit.join(r"PSAppDeployToolkit\ADMX")).unwrap();
@@ -1569,9 +1707,15 @@ mod tests {
         ] {
             let (_tmp, toolkit, release, template) = setup();
             write(&template.join(rel), text);
-            let err = overlay_template("contoso", &template, &toolkit, &release)
-                .unwrap_err()
-                .to_string();
+            let err = overlay_template(
+                "contoso",
+                &template,
+                &toolkit,
+                &Inside::new(&release),
+                &release,
+            )
+            .unwrap_err()
+            .to_string();
             assert!(err.contains("verified PSAppDeployToolkit 4.1.8"), "{err}");
             // Nothing was copied, the release still holds the verified files.
             let read = |rel: &str| std::fs::read_to_string(release.join(rel)).unwrap();
@@ -1591,7 +1735,7 @@ mod tests {
     fn branded() -> (tempfile::TempDir, Company, Project, PathBuf) {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().join("company");
-        write(&root.join(r".adtwrap\branding\banner.png"), "banner");
+        write(&root.join(r".adtwrap\branding\banner.png"), "GIF8 banner");
         let mut company = Company {
             name: "Contoso".into(),
             root,
@@ -1607,7 +1751,7 @@ mod tests {
             .or_default()
             .insert("DialogStyle".into(), "Classic".into());
         let project_root = tmp.path().join("project");
-        write(&project_root.join(r"Assets\AppIcon.png"), "icon");
+        write(&project_root.join(r"Assets\AppIcon.png"), "GIF8 icon");
         let mut project = Project::new(adtwrap_types::App::new("V", "N", "1"));
         project.app.icon = Some("Assets/AppIcon.png".into());
         let config = project.config.entry("Toolkit".into()).or_default();
@@ -1619,6 +1763,49 @@ mod tests {
             .or_default()
             .insert("DialogStyle".into(), "Fluent".into());
         (tmp, company, project, project_root)
+    }
+
+    /// The icon goes into a package others install: a file that is no picture does not.
+    #[test]
+    fn an_icon_that_is_no_picture_is_refused() {
+        let (tmp, company, project, project_root) = branded();
+        let release = tmp.path().join("release");
+        write(&release.join(r"Config\config.psd1"), CONFIG);
+        write(&project_root.join(r"Assets\AppIcon.png"), "password=1");
+        let err = patch_config(
+            &company,
+            &project,
+            &project_root,
+            &Inside::new(&release),
+            &release,
+            &mut Vec::new(),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("is not a picture"), "{err}");
+        assert!(!release.join(r"Assets\AppIcon.png").exists());
+    }
+
+    /// `using module` makes the parser look for the module it names.
+    #[test]
+    fn scripts_that_make_the_parser_look_for_modules_are_not_parsed() {
+        for bad in [
+            r"using module \\host\share\m.psm1",
+            "USING\tModule x",
+            "using <# a #> <# b #> module x",
+            "using `\r\n module x",
+            "us`ing assembly x.dll",
+            "configuration c { Import-DscResource -ModuleName x }",
+        ] {
+            assert!(parser_looks_for_modules(bad), "{bad}");
+        }
+        for good in [
+            "using namespace System.IO",
+            "Write-Output 'done using the module'",
+            "Get-Process",
+        ] {
+            assert!(!parser_looks_for_modules(good), "{good}");
+        }
     }
 
     #[test]
@@ -1637,19 +1824,26 @@ mod tests {
         let (n, fields) = apply_config(&mut text, &values, &mut seen);
 
         let mut diags = Vec::new();
-        let written =
-            patch_config(&company, &project, &project_root, &release, &mut diags).unwrap();
+        let written = patch_config(
+            &company,
+            &project,
+            &project_root,
+            &Inside::new(&release),
+            &release,
+            &mut diags,
+        )
+        .unwrap();
         let built = std::fs::read_to_string(release.join(r"Config\config.psd1")).unwrap();
         assert_eq!(built, text);
         assert_eq!(written, n);
         assert_eq!(diags, seen);
         assert_eq!(
             std::fs::read_to_string(release.join(r"Assets\AppIcon.png")).unwrap(),
-            "icon"
+            "GIF8 icon"
         );
         assert_eq!(
             std::fs::read_to_string(release.join(r"Assets\banner.png")).unwrap(),
-            "banner"
+            "GIF8 banner"
         );
         assert_eq!(
             built,

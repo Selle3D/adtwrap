@@ -338,7 +338,15 @@ pub fn approve(
                     crate::resolved::checked(settings, company, package, project, manifest, tool)?;
                 }
             }
-            crate::review::compare(settings, company, pd, package, manifest, env)
+            crate::review::compare(
+                settings,
+                company,
+                pd,
+                package,
+                manifest,
+                env,
+                crate::review::For::Approval,
+            )
         },
         Signer::mine,
     )
@@ -650,8 +658,16 @@ mod tests {
         let compare = || {
             let pd = ProjectDir::open(&dir).unwrap();
             let m = BuiltManifest::read(&package).unwrap();
-            crate::review::compare(&settings, &company, &pd, &package, &m, &reviewer)
-                .map_err(|e| e.to_string())
+            crate::review::compare(
+                &settings,
+                &company,
+                &pd,
+                &package,
+                &m,
+                &reviewer,
+                crate::review::For::Approval,
+            )
+            .map_err(|e| e.to_string())
         };
         compare().unwrap();
 
@@ -678,6 +694,23 @@ mod tests {
         let err = compare().unwrap_err();
         assert!(
             err.contains("changed: Invoke-AppDeployToolkit.ps1"),
+            "{err}"
+        );
+        // Nor is it run on this computer: a test there stops before its steps (none here).
+        let opts = serde_json::from_value(serde_json::json!({ "place": "local", "steps": [] }));
+        let err = crate::test::test(
+            &settings,
+            &company,
+            &dir,
+            &opts.unwrap(),
+            &reviewer,
+            &std::sync::atomic::AtomicBool::new(false),
+            &mut |_| {},
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            err.contains("is not run on this computer") && err.contains("changed: Invoke-App"),
             "{err}"
         );
         // The whole approval says the same, and leaves nothing.
@@ -748,7 +781,17 @@ mod tests {
                 project: Some(&project),
             },
             &reviewer,
-            |pd, package, m| crate::review::compare(&settings, &company, pd, package, m, &reviewer),
+            |pd, package, m| {
+                crate::review::compare(
+                    &settings,
+                    &company,
+                    pd,
+                    package,
+                    m,
+                    &reviewer,
+                    crate::review::For::Approval,
+                )
+            },
             |_| Ok(Some(signer)),
         )
         .unwrap();

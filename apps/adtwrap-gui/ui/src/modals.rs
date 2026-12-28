@@ -28,21 +28,32 @@ pub fn Modals() -> impl IntoView {
             undoable,
             danger,
         } => confirm(title, text, ok, undoable, danger).into_any(),
-        Modal::SignIn { url, test } => sign_in(url, test).into_any(),
+        Modal::SignIn {
+            project_dir,
+            url,
+            test,
+        } => sign_in(project_dir, url, test).into_any(),
     }
 }
 
 /// The SignServer user name and password for one build. Nothing is kept after it.
-fn sign_in(url: String, test: bool) -> impl IntoView {
+fn sign_in(project_dir: String, url: String, test: bool) -> impl IntoView {
     let c = ctx();
     let user = RwSignal::new(String::new());
     let password = RwSignal::new(String::new());
+    let shown = StoredValue::new((project_dir, url.clone()));
     let go = move || {
         let u = user.get_untracked();
         if u.trim().is_empty() {
             return;
         }
-        c.sign_in.set_value(Some((u, password.get_untracked())));
+        let (project_dir, url) = shown.get_value();
+        c.sign_in.set_value(Some(crate::state::SignIn {
+            project_dir,
+            url,
+            user: u,
+            password: password.get_untracked(),
+        }));
         password.set(String::new());
         close();
         if test {

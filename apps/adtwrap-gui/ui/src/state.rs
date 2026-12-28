@@ -199,6 +199,16 @@ impl Step {
     }
 }
 
+/// A SignServer sign-in typed for one build of one package. It is never logged.
+#[derive(Clone)]
+pub struct SignIn {
+    pub project_dir: String,
+    /// The address the dialog showed.
+    pub url: String,
+    pub user: String,
+    pub password: String,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Modal {
     None,
@@ -231,6 +241,7 @@ pub enum Modal {
     },
     /// The SignServer user name and password, asked before a build; `test`: build and test.
     SignIn {
+        project_dir: String,
         url: String,
         test: bool,
     },
@@ -457,7 +468,7 @@ pub struct Ctx {
     history: StoredValue<History>,
     confirm_action: StoredValue<Option<Action>>,
     /// The SignServer sign-in for the next build only; taken when the build starts.
-    pub sign_in: StoredValue<Option<(String, String)>>,
+    pub sign_in: StoredValue<Option<SignIn>>,
     /// A file dropped on the step that takes it (a `.reg` on Actions or Per user).
     pub dropped: RwSignal<Option<String>>,
     /// Whether General shows its rarely changed fields; remembered in local storage.
@@ -2285,20 +2296,33 @@ impl Ctx {
         };
         // A package with errors stops before signing: build it at once, so the errors show
         // without asking for a password first.
-        if self.sign_in.with_value(Option::is_some) || self.counts().0 > 0 {
+        let waiting = |s: &Option<SignIn>| s.as_ref().is_some_and(|s| s.project_dir == dir);
+        if self.sign_in.with_value(waiting) || self.counts().0 > 0 {
             return false;
         }
+        self.sign_in.set_value(None);
         match api::call::<Option<String>>("sign_in_needed", json!({ "project_dir": dir })).await {
             Ok(Some(url)) => {
-                self.modal.set(Modal::SignIn { url, test });
+                self.modal.set(Modal::SignIn {
+                    project_dir: dir,
+                    url,
+                    test,
+                });
                 true
             }
-            _ => false,
+            Ok(None) => false,
+            Err(why) => {
+                self.build_result.set(Some(Err(why)));
+                self.note("Not built".to_string());
+                true
+            }
         }
     }
 
     /// Saves what is waiting, then builds; whether it built. It never changes the step.
     pub async fn build_now(self) -> bool {
+        // Taken first: a build that stops before it starts leaves no password behind.
+        let sign_in = self.sign_in.try_update_value(Option::take).flatten();
         let Some(dir) = self.project_dir() else {
             return false;
         };
@@ -2329,11 +2353,10 @@ impl Ctx {
         let snapshot = self.project.get_untracked();
         let note = self.build_note.get_untracked();
         let name = self.package_name();
-        let sign_in = self
-            .sign_in
-            .try_update_value(Option::take)
-            .flatten()
-            .map(|(user, password)| json!({ "user": user, "password": password }));
+        // Typed for this package and this address, and used for no other.
+        let sign_in = sign_in
+            .filter(|s| s.project_dir == dir)
+            .map(|s| json!({ "url": s.url, "user": s.user, "password": s.password }));
         let r = api::call::<BuildReport>(
             "build",
             json!({ "project_dir": dir.clone(), "note": note, "sign_in": sign_in }),

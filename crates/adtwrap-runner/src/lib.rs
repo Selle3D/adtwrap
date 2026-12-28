@@ -17,6 +17,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use serde::{Deserialize, Serialize};
 
+use adtwrap_core::Inside;
 use adtwrap_process::hidden;
 
 pub mod footprint;
@@ -527,7 +528,7 @@ pub fn prepare_sandbox(
         &serde_json::to_string_pretty(steps).expect("steps serialise"),
     )?;
     if let Some(d) = detection_script {
-        std::fs::copy(d, run.join("detect.ps1")).map_err(io(d))?;
+        copy_file(d, &run.join("detect.ps1"))?;
     }
     let previous_dir = match previous {
         Some((rel, detect)) => {
@@ -537,7 +538,7 @@ pub fn prepare_sandbox(
             let dir = work.join("previous");
             copy_tree(rel, &dir)?;
             if let Some(d) = detect {
-                std::fs::copy(d, run.join("detect-previous.ps1")).map_err(io(d))?;
+                copy_file(d, &run.join("detect-previous.ps1"))?;
             }
             Some(dir)
         }
@@ -1122,10 +1123,15 @@ impl SandboxSession {
         if !release.join(LAUNCHER).is_file() {
             return Err(Error::NotBuilt(release.join(LAUNCHER)));
         }
+        // What is in the folder is removed below: it must be the one the session made.
+        let work = Inside::new(self.work.parent().unwrap_or(&self.work));
+        for dir in [self.work.join("run"), self.work.join("package")] {
+            work.check(&dir).map_err(io(&dir))?;
+        }
         let detect = self.work.join("run").join("detect.ps1");
         match detection_script {
             Some(d) => {
-                std::fs::copy(d, &detect).map_err(io(d))?;
+                copy_file(d, &detect)?;
             }
             None if detect.exists() => std::fs::remove_file(&detect).map_err(io(&detect))?,
             None => {}
@@ -1201,15 +1207,64 @@ pub fn read_results(out: &Path) -> Result<Vec<StepResult>> {
     serde_json::from_str(text).map_err(|e| Error::Other(format!("{}: {e}", path.display())))
 }
 
+/// The most lines and bytes `log-dirs.txt` may hold: a package logs to a folder or two.
+const MAX_LOG_DIRS: usize = 32;
+const MAX_LOG_DIRS_SIZE: u64 = 64 << 10;
+
+/// The folders the toolkit logged to in the run or step with the output folder `out`, as
+/// `run.ps1` wrote them. The sandbox can write there too, so no link is followed, and a file
+/// larger than a list of folders is no list.
+pub fn log_dirs(out: &Path) -> Vec<String> {
+    let Some(file) = no_follow::open(out, "log-dirs.txt") else {
+        return Vec::new();
+    };
+    let mut buf = Vec::new();
+    if file
+        .take(MAX_LOG_DIRS_SIZE + 1)
+        .read_to_end(&mut buf)
+        .is_err()
+        || buf.len() as u64 > MAX_LOG_DIRS_SIZE
+    {
+        return Vec::new();
+    }
+    String::from_utf8_lossy(&buf)
+        .lines()
+        .map(|l| l.trim().trim_start_matches('\u{feff}').to_string())
+        .filter(|l| !l.is_empty())
+        .take(MAX_LOG_DIRS)
+        .collect()
+}
+
+/// Copies one file of a package into the sandbox's folders; see [`copy_tree`].
+fn copy_file(from: &Path, to: &Path) -> Result<()> {
+    let source = Inside::new(from.parent().unwrap_or(from));
+    let dest = Inside::new(to.parent().unwrap_or(to));
+    dest.copy_from(&source, from, to)
+        .map(drop)
+        .map_err(io(from))
+}
+
+/// Copies a package's folder into the sandbox's. Others can write in the package's, and what
+/// runs in the sandbox reads the copy: a link there would hand it whatever file of the
+/// packager's it points at.
 fn copy_tree(from: &Path, to: &Path) -> Result<()> {
+    let source = Inside::new(from.parent().unwrap_or(from));
+    source.check(from).map_err(io(from))?;
+    std::fs::create_dir_all(to).map_err(io(to))?;
+    let inside = Inside::new(to);
     for entry in walkdir::WalkDir::new(from) {
         let entry = entry.map_err(|e| Error::Other(e.to_string()))?;
         let rel = entry.path().strip_prefix(from).expect("inside the tree");
         let dest = to.join(rel);
         if entry.file_type().is_dir() {
-            std::fs::create_dir_all(&dest).map_err(io(&dest))?;
+            source.check(entry.path()).map_err(io(entry.path()))?;
+            if !rel.as_os_str().is_empty() {
+                inside.create_dir_all(&dest).map_err(io(&dest))?;
+            }
         } else {
-            std::fs::copy(entry.path(), &dest).map_err(io(&dest))?;
+            inside
+                .copy_from(&source, entry.path(), &dest)
+                .map_err(io(entry.path()))?;
         }
     }
     Ok(())
@@ -1218,6 +1273,48 @@ fn copy_tree(from: &Path, to: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A link in a package would hand the sandbox a file of the packager's.
+    #[cfg(windows)]
+    #[test]
+    fn a_link_in_a_package_does_not_reach_the_sandbox() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (package, own) = (tmp.path().join("PSADT"), tmp.path().join("own"));
+        for d in [&package, &own] {
+            std::fs::create_dir(d).unwrap();
+            std::fs::write(d.join("file.txt"), "x").unwrap();
+        }
+        copy_tree(&package, &tmp.path().join("copy")).unwrap();
+        assert!(tmp.path().join("copy").join("file.txt").is_file());
+        let link = package.join("Files");
+        let made = std::process::Command::new("cmd.exe")
+            .args(["/c", "mklink", "/J"])
+            .arg(&link)
+            .arg(&own)
+            .output()
+            .unwrap();
+        assert!(made.status.success());
+        let to = tmp.path().join("copy2");
+        assert!(copy_tree(&package, &to).is_err());
+        assert!(!to.join("Files").join("file.txt").exists());
+        // Nor does one in the package's place.
+        assert!(copy_tree(&link, &tmp.path().join("copy3")).is_err());
+    }
+
+    #[test]
+    fn a_list_of_log_folders_is_short() {
+        let tmp = tempfile::tempdir().unwrap();
+        let write = |text: String| std::fs::write(tmp.path().join("log-dirs.txt"), text).unwrap();
+        assert!(log_dirs(tmp.path()).is_empty());
+        write("\u{feff}C:\\Logs\r\n\r\n D:\\More \r\n".into());
+        if cfg!(windows) {
+            assert_eq!(log_dirs(tmp.path()), [r"C:\Logs", r"D:\More"]);
+        }
+        write("C:\\Logs\n".repeat(1000));
+        assert!(log_dirs(tmp.path()).len() <= MAX_LOG_DIRS);
+        write("x".repeat(MAX_LOG_DIRS_SIZE as usize + 1));
+        assert!(log_dirs(tmp.path()).is_empty());
+    }
 
     #[test]
     fn the_log_follower_shows_a_bounded_amount() {

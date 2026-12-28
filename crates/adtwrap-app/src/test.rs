@@ -13,7 +13,7 @@ use adtwrap_types::{DetectionRule, ParamValue, Project};
 use adtwrap_workspace::{Company, PackagePath, Settings};
 use serde::{Deserialize, Serialize};
 
-use crate::build::{REPORT_INFO, config_value, read_tests, write_text};
+use crate::build::{REPORT_INFO, config_value, read_tests, write_inside, write_text};
 use crate::{Env, Error, Log, Result, io};
 
 pub use adtwrap_workspace::package::TEST_RUNS;
@@ -422,39 +422,92 @@ pub(crate) fn to_run(r: StepResult, rec: &Recording<'_>, log: Log<'_>) -> TestRu
 /// Copies a screenshot from the sandbox output into `Documentation\screenshots`, named by
 /// the run's time and the step; the path returned is relative to `Documentation`. It is read
 /// from the file already opened: a path into the sandbox output could lead elsewhere by now.
-fn keep_screenshot(mut from: std::fs::File, rec: &Recording<'_>, number: u32) -> Option<String> {
+/// The sandbox may have put anything there: only a PNG no larger than a picture of a screen
+/// is kept.
+fn keep_screenshot(from: std::fs::File, rec: &Recording<'_>, number: u32) -> Option<String> {
+    use std::io::{Read as _, Write as _};
+    let mut png = Vec::new();
+    from.take(MAX_SCREENSHOT + 1).read_to_end(&mut png).ok()?;
+    if png.len() as u64 > MAX_SCREENSHOT || !png.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return None;
+    }
     let stamp: String = rec.when.chars().filter(char::is_ascii_digit).collect();
-    let name = format!("test-{stamp}-{number}.png");
-    let dir = rec.docs.join("screenshots");
-    std::fs::create_dir_all(&dir).ok()?;
-    let mut to = std::fs::File::create(dir.join(&name)).ok()?;
-    std::io::copy(&mut from, &mut to).ok()?;
-    Some(format!("screenshots/{name}"))
+    let (mut to, rel) = new_document(
+        rec.docs,
+        "screenshots",
+        &format!("test-{stamp}-{number}"),
+        "png",
+    )
+    .ok()?;
+    to.write_all(&png).ok()?;
+    Some(rel)
+}
+
+/// Most a screenshot may hold.
+const MAX_SCREENSHOT: u64 = 32 << 20;
+
+/// Makes the file `<folder>\<name>.<extension>` in `docs` (the package's `Documentation`),
+/// else `<name>-2`, `-3`, ...: what is there already is left alone. Returns it and its path
+/// relative to `docs`. Others can write in the folder, so no link in it is followed.
+fn new_document(
+    docs: &Path,
+    folder: &str,
+    name: &str,
+    extension: &str,
+) -> Result<(std::fs::File, String)> {
+    let inside = adtwrap_core::Inside::new(docs.parent().unwrap_or(docs));
+    let dir = docs.join(folder);
+    inside.create_dir_all(&dir).map_err(io(&dir))?;
+    for n in 1..1000 {
+        let file = if n == 1 {
+            format!("{name}.{extension}")
+        } else {
+            format!("{name}-{n}.{extension}")
+        };
+        match inside.create_new(&dir.join(&file)) {
+            Ok(f) => return Ok((f, format!("{folder}/{file}"))),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(io(dir.join(&file))(e)),
+        }
+    }
+    Err(Error::Other(format!(
+        "too many files named {name} in {}",
+        dir.display()
+    )))
 }
 
 /// The folder in `Documentation` that keeps each sandbox run's logs.
 pub const TEST_LOGS: &str = "test-logs";
 
-/// `test-logs/test-<stamp>.zip`, else `-2`, `-3`, ...: two runs in the same minute keep
-/// their own logs.
-fn free_log_name(docs: &Path, stamp: &str) -> String {
-    (1..)
-        .map(|n| {
-            if n == 1 {
-                format!("{TEST_LOGS}/test-{stamp}.zip")
-            } else {
-                format!("{TEST_LOGS}/test-{stamp}-{n}.zip")
-            }
-        })
-        .find(|rel| !docs.join(rel).exists())
-        .expect("unbounded")
+/// What goes into a run's log zip at most. The tested installer writes the logs, and the zip
+/// lies on the team's share.
+#[derive(Clone, Copy)]
+struct LogLimits {
+    /// Of one log, its end: that is where a failure is.
+    file: u64,
+    total: u64,
+    files: usize,
 }
 
+const LOG_LIMITS: LogLimits = LogLimits {
+    file: 100 << 20,
+    total: 500 << 20,
+    files: 500,
+};
+
 /// Zips what a sandbox run logged (the toolkit's and Windows Installer's logs, the
-/// transcript and the step results) from its `out` folder to `dest`. The snapshots stay
-/// out. Returns how many files went in; with none, nothing is written.
-pub fn collect_logs(out: &Path, dest: &Path) -> Result<usize> {
-    use std::io::Write;
+/// transcript and the step results) from its `out` folder to
+/// `docs\test-logs\test-<stamp>.zip`; two runs in the same minute keep their own. The
+/// snapshots stay out, and so does what is over `limits`, which `left-out.txt` in the zip
+/// then says. Returns the zip's path relative to `docs` and how many files went in; with
+/// none, nothing is written.
+fn collect_logs(
+    out: &Path,
+    docs: &Path,
+    stamp: &str,
+    limits: LogLimits,
+) -> Result<Option<(String, usize)>> {
+    use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
     let mut files: Vec<PathBuf> = ["transcript.log", "results.json", "log-dirs.txt"]
         .iter()
         .map(|f| out.join(f))
@@ -468,17 +521,18 @@ pub fn collect_logs(out: &Path, dest: &Path) -> Result<usize> {
             .map(walkdir::DirEntry::into_path),
     );
     if files.is_empty() {
-        return Ok(0);
+        return Ok(None);
     }
     files.sort();
-    let dir = dest.parent().expect("a file in a folder");
-    std::fs::create_dir_all(dir).map_err(io(dir))?;
-    let file = std::fs::File::create(dest).map_err(io(dest))?;
+    let source = adtwrap_core::Inside::new(out);
+    let (file, rel) = new_document(docs, TEST_LOGS, &format!("test-{stamp}"), "zip")?;
+    let dest = &docs.join(&rel);
     let mut z = zip::ZipWriter::new(std::io::BufWriter::new(file));
     let opts = zip::write::SimpleFileOptions::default()
         .compression_method(zip::CompressionMethod::Deflated)
         .large_file(true);
     let zip_err = |e: zip::result::ZipError| Error::Other(format!("{}: {e}", dest.display()));
+    let (mut taken, mut total, mut left_out) = (0, 0, Vec::new());
     for f in &files {
         let name = f
             .strip_prefix(out)
@@ -486,12 +540,59 @@ pub fn collect_logs(out: &Path, dest: &Path) -> Result<usize> {
             .to_string_lossy()
             .replace('\\', "/");
         // Streamed: a verbose MSI log can be hundreds of MB.
-        let mut from = std::fs::File::open(f).map_err(io(f))?;
+        let mut from = source.open(f).map_err(io(f))?;
+        let size = from.metadata().map_err(io(f))?.len();
+        let take = size.min(limits.file).min(limits.total - total);
+        if taken == limits.files || (take == 0 && size > 0) {
+            left_out.push(format!("{name}: left out ({size} bytes)"));
+            continue;
+        }
+        if take < size {
+            // On an even byte, so that UTF-16 text stays readable.
+            from.seek(SeekFrom::Start((size - take).next_multiple_of(2)))
+                .map_err(io(f))?;
+            left_out.push(format!("{name}: only the end of its {size} bytes"));
+        }
         z.start_file(name, opts).map_err(zip_err)?;
-        std::io::copy(&mut from, &mut z).map_err(io(f))?;
+        std::io::copy(&mut from.take(take), &mut z).map_err(io(f))?;
+        total += take;
+        taken += 1;
+    }
+    if !left_out.is_empty() {
+        let more = left_out.len().saturating_sub(1000);
+        left_out.truncate(1000);
+        if more > 0 {
+            left_out.push(format!("and {more} more"));
+        }
+        z.start_file("left-out.txt", opts).map_err(zip_err)?;
+        z.write_all(left_out.join("\r\n").as_bytes())
+            .map_err(io(dest))?;
     }
     z.finish().map_err(zip_err)?.flush().map_err(io(dest))?;
-    Ok(files.len())
+    Ok(Some((rel, taken)))
+}
+
+/// The folder a test on this computer follows the logs in. It comes from files on the share,
+/// and looking at a folder on a server signs in there, so only a folder on a drive of this
+/// computer is followed.
+fn followed_logs(configured: Option<String>, log: Log<'_>) -> PathBuf {
+    let default = PathBuf::from(r"C:\Windows\Logs\Software");
+    let Some(dir) = configured else {
+        return default;
+    };
+    let on_drive = {
+        let mut c = dir.chars();
+        c.next().is_some_and(|c| c.is_ascii_alphabetic())
+            && c.next() == Some(':')
+            && matches!(c.next(), Some('\\' | '/'))
+    };
+    if on_drive && adtwrap_types::relpath::relative_path_problem(&dir[3..]).is_none() {
+        return dir.into();
+    }
+    log(
+        "adtwrap: the log folder is not a folder on a drive of this computer, so its logs are not shown here",
+    );
+    default
 }
 
 /// Runs the steps against `Release\PSADT`, records them and refreshes the report.
@@ -518,14 +619,15 @@ pub fn test(
     let mut out_dir: Option<PathBuf> = None;
     let (results, place) = match opts.place {
         Place::Local => {
-            let log_dir = PathBuf::from(
-                config_value(company, &t.pd.project, "Toolkit", "LogPath")
-                    .unwrap_or_else(|| r"C:\Windows\Logs\Software".into()),
+            let log_dir = followed_logs(
+                config_value(company, &t.pd.project, "Toolkit", "LogPath"),
+                log,
             );
             // The share may be written by others: what runs elevated here is a private copy
-            // checked against the build's manifest, as a publish does.
+            // checked against the build's manifest, as a publish does. Whoever changes a file
+            // can change the manifest too, so the build is also made again and compared.
             let dir = crate::publish::private_dir("adtwrap-test-")?;
-            let (release, detect) = if t.detect.is_some() {
+            let (release, detect, manifest) = if t.detect.is_some() {
                 let c = crate::publish::checked_release(
                     company,
                     &t.pd.project,
@@ -533,17 +635,28 @@ pub fn test(
                     env,
                     dir.path(),
                 )?;
-                (c.content, Some(c.detection))
+                (c.content, Some(c.detection), c.manifest)
             } else {
                 let content = dir.path().join("PSADT");
+                let manifest = crate::publish::BuiltManifest::read(&t.package)?;
                 crate::publish::copy_checked(
                     &t.release,
-                    &crate::publish::BuiltManifest::read(&t.package)?,
+                    &manifest,
                     &content,
                     crate::sign::enabled(company),
                 )?;
-                (content, None)
+                (content, None, manifest)
             };
+            log("adtwrap: comparing the build with what the project gives");
+            crate::review::compare(
+                settings,
+                company,
+                &t.pd,
+                &t.package,
+                &manifest,
+                env,
+                crate::review::For::LocalTest,
+            )?;
             let r =
                 adtwrap_runner::run_local(&release, detect.as_deref(), &opts.steps, &log_dir, log)?;
             (r, "this machine")
@@ -634,10 +747,9 @@ pub fn test(
     // The logs go with the record: the sandbox folder is cleared out after a few runs.
     if let Some(out) = out_dir.as_deref() {
         let stamp: String = when.chars().filter(char::is_ascii_digit).collect();
-        let rel = free_log_name(&docs, &stamp);
-        match collect_logs(out, &docs.join(&rel)) {
-            Ok(0) => {}
-            Ok(n) => {
+        match collect_logs(out, &docs, &stamp, LOG_LIMITS) {
+            Ok(None) => {}
+            Ok(Some((rel, n))) => {
                 log(&format!(
                     "adtwrap: {n} log(s) zipped to Documentation\\{}",
                     rel.replace('/', "\\")
@@ -740,16 +852,9 @@ fn step_footprint(
 /// leave out and stays counted.
 fn with_log_dirs(out: &Path, ignore: &Ignore) -> Ignore {
     let mut ignore = ignore.clone();
-    if let Ok(text) = std::fs::read_to_string(out.join("log-dirs.txt")) {
-        for dir in text
-            .lines()
-            .map(|l| {
-                l.trim()
-                    .trim_start_matches('\u{feff}')
-                    .trim_end_matches('\\')
-            })
-            .filter(|d| d.split('\\').filter(|p| !p.is_empty()).count() >= 3)
-        {
+    for dir in adtwrap_runner::log_dirs(out) {
+        let dir = dir.trim_end_matches('\\');
+        if dir.split('\\').filter(|p| !p.is_empty()).count() >= 3 {
             ignore.add_pattern(&format!("file:{dir}\\*"));
         }
     }
@@ -1221,8 +1326,12 @@ fn record(package: &PackagePath, runs: &[TestRun]) -> Result<()> {
     let mut all = crate::build::read_tests_strict(package)?;
     all.extend(runs.iter().cloned());
     let path = package.documentation().join(TEST_RUNS);
-    std::fs::create_dir_all(package.documentation()).map_err(io(package.documentation()))?;
-    write_text(
+    let inside = package.inside();
+    inside
+        .create_dir_all(&package.documentation())
+        .map_err(io(package.documentation()))?;
+    write_inside(
+        &inside,
         &path,
         &serde_json::to_string_pretty(&all).expect("test runs serialise"),
     )
@@ -1240,7 +1349,8 @@ pub(crate) fn refresh_report(pd: &ProjectDir, package: &PackagePath) -> Result<(
     // Its settings say whose approvals count.
     let company = Company::open("", &package.root)?;
     info.approval = Some(crate::approval::report_line(&company, package));
-    write_text(
+    write_inside(
+        &package.inside(),
         &package.documentation().join("PACKAGING-REPORT.md"),
         &docs::packaging_report(&pd.project, &info)?,
     )
@@ -1531,13 +1641,12 @@ mod tests {
         std::fs::write(out.join("results.json"), "[]").unwrap();
         std::fs::write(out.join("logs").join("App_Install.log"), "msi log").unwrap();
         std::fs::write(out.join("snap").join("before.txt"), "big").unwrap();
-        let dest = tmp
-            .path()
-            .join("Documentation")
-            .join(TEST_LOGS)
-            .join("test-1.zip");
-        assert_eq!(collect_logs(&out, &dest).unwrap(), 3);
-        let mut z = zip::ZipArchive::new(std::fs::File::open(&dest).unwrap()).unwrap();
+        let docs = tmp.path().join("Documentation");
+        let collect = |stamp: &str| collect_logs(&out, &docs, stamp, LOG_LIMITS).unwrap();
+        assert_eq!(collect("1"), Some(("test-logs/test-1.zip".into(), 3)));
+        let open =
+            |rel: &str| zip::ZipArchive::new(std::fs::File::open(docs.join(rel)).unwrap()).unwrap();
+        let mut z = open("test-logs/test-1.zip");
         let mut names: Vec<String> = z.file_names().map(|n| n.unwrap().to_string()).collect();
         names.sort();
         assert_eq!(
@@ -1550,18 +1659,40 @@ mod tests {
         assert_eq!(text, "msi log");
 
         // A second run in the same minute does not overwrite the first one's logs.
-        let docs = tmp.path().join("Documentation");
-        assert_eq!(free_log_name(&docs, "1"), "test-logs/test-1-2.zip");
-        std::fs::write(docs.join("test-logs").join("test-1-2.zip"), "").unwrap();
-        assert_eq!(free_log_name(&docs, "1"), "test-logs/test-1-3.zip");
-        assert_eq!(free_log_name(&docs, "2"), "test-logs/test-2.zip");
+        assert_eq!(collect("1").unwrap().0, "test-logs/test-1-2.zip");
+        assert_eq!(collect("1").unwrap().0, "test-logs/test-1-3.zip");
+        assert_eq!(collect("2").unwrap().0, "test-logs/test-2.zip");
+
+        // An installer that fills its logs does not fill the share: the end of a long log is
+        // kept, and what went over is named.
+        std::fs::write(out.join("logs").join("App_Install.log"), "0123456789").unwrap();
+        std::fs::write(out.join("logs").join("Z.log"), "zz").unwrap();
+        let small = LogLimits {
+            file: 4,
+            total: 10,
+            files: 3,
+        };
+        let (rel, n) = collect_logs(&out, &docs, "3", small).unwrap().unwrap();
+        assert_eq!(n, 3);
+        let mut z = open(&rel);
+        let mut read = |name: &str| {
+            let mut text = String::new();
+            std::io::Read::read_to_string(&mut z.by_name(name).unwrap(), &mut text).unwrap();
+            text
+        };
+        assert_eq!(read("logs/App_Install.log"), "6789");
+        let left_out = read("left-out.txt");
+        assert!(
+            left_out.contains("App_Install.log: only the end"),
+            "{left_out}"
+        );
+        assert!(left_out.contains("transcript.log: left out"), "{left_out}");
 
         // Nothing logged: no zip.
         let empty = tmp.path().join("empty");
         std::fs::create_dir_all(&empty).unwrap();
-        let none = tmp.path().join("none.zip");
-        assert_eq!(collect_logs(&empty, &none).unwrap(), 0);
-        assert!(!none.exists());
+        assert_eq!(collect_logs(&empty, &docs, "4", LOG_LIMITS).unwrap(), None);
+        assert!(!docs.join("test-logs").join("test-4.zip").exists());
     }
 
     #[test]
@@ -1756,7 +1887,8 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let out = tmp.path().join("out");
         std::fs::create_dir(&out).unwrap();
-        std::fs::write(out.join("screenshot-2.png"), "shot").unwrap();
+        let shot = b"\x89PNG\r\n\x1a\nshot";
+        std::fs::write(out.join("screenshot-2.png"), shot).unwrap();
         let secret = tmp.path().join("secret.txt");
         std::fs::write(&secret, "secret").unwrap();
         let docs = tmp.path().join("Documentation");
@@ -1790,7 +1922,43 @@ mod tests {
         assert!(!docs.exists());
         let path = kept("screenshot-2.png").unwrap();
         assert_eq!(path, "screenshots/test-202610171000-2.png");
-        assert_eq!(std::fs::read_to_string(docs.join(path)).unwrap(), "shot");
+        assert_eq!(std::fs::read(docs.join(path)).unwrap(), shot);
+
+        // What is no picture stays out, and nothing is written through a link.
+        std::fs::write(out.join("screenshot-2.png"), "MZ").unwrap();
+        assert_eq!(kept("screenshot-2.png"), None);
+        std::fs::write(out.join("screenshot-2.png"), shot).unwrap();
+        let elsewhere = tmp.path().join("elsewhere");
+        std::fs::create_dir(&elsewhere).unwrap();
+        std::fs::remove_dir_all(docs.join("screenshots")).unwrap();
+        let made = std::process::Command::new("cmd.exe")
+            .args(["/c", "mklink", "/J"])
+            .arg(docs.join("screenshots"))
+            .arg(&elsewhere)
+            .output()
+            .unwrap();
+        assert!(made.status.success());
+        assert_eq!(kept("screenshot-2.png"), None);
+        assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn only_a_log_folder_on_this_computer_is_followed() {
+        let follow = |p: &str| followed_logs(Some(p.into()), &mut |_| {});
+        assert_eq!(follow(r"D:\Logs\App"), PathBuf::from(r"D:\Logs\App"));
+        let default = followed_logs(None, &mut |_| {});
+        for bad in [
+            r"\\host\x",
+            "//host/x",
+            r"\\?\UNC\host\x",
+            r"C:\..\..\x",
+            "$envTemp",
+            r"C:logs",
+            "å:",
+            "",
+        ] {
+            assert_eq!(follow(bad), default, "{bad}");
+        }
     }
 
     #[test]

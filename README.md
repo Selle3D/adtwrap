@@ -62,7 +62,7 @@ Project arguments default to the current folder.
 
 | Command | What it does |
 | --- | --- |
-| `company add <name> <folder>` / `list` / `use <name>` / `remove <name>` | Register, list, activate or forget a company. `add` takes a folder that is a company already, and sets up a new one with `--create`. `remove` leaves the folder alone. |
+| `company add <name> <folder>` / `list` / `use <name>` / `remove <name>` / `trust [name] [--accept]` | Register, list, activate or forget a company. `add` takes a folder that is a company already, and sets up a new one with `--create`. `remove` leaves the folder alone. `trust` lists the SignServer address, the signing certificate, the site server and the content share you have not confirmed, and confirms them with `--accept`; signing and Configuration Manager wait for it. |
 | `company find <folder> [--add]` | List the company folders in the folder a team keeps them in; `--add` registers them, each under the name in its own settings. |
 | `new [--from file] [--vendor --name --app-version --arch --lang --template]` | Create a package from an installer and/or typed values. |
 | `import <installer> [project]` | Read an installer into an existing project. Comments in `adtwrap.toml` are not kept. |
@@ -70,7 +70,7 @@ Project arguments default to the current folder.
 | `inspect <installer>` | Show what adtwrap reads from an installer. |
 | `validate [project] [--strict]` | Check a project; exits non-zero on errors (on warnings too with `--strict`). |
 | `build [project] [--psadt-version] [--source auto\|local-module\|download] [--note "text"]` | Build `Release\`. `--note` adds a line to the changelog. |
-| `test [project] [--place sandbox\|local] [--steps] [--previous] [--check] [--apply-findings] [--network] [--keep-open] [--no-footprint] [--prerequisites-missing]` | Run the built package. `local` installs on this machine. A sandbox run installs the package's prerequisites before the first step unless `--prerequisites-missing` is given. Exits non-zero when a step or check failed or the uninstall left something behind. |
+| `test [project] [--place sandbox\|local] [--steps] [--previous] [--check] [--apply-findings] [--network] [--keep-open] [--no-footprint] [--prerequisites-missing]` | Run the built package. `local` installs on this machine, once the build has been made again and is the same. A sandbox run installs the package's prerequisites before the first step unless `--prerequisites-missing` is given. Exits non-zero when a step or check failed or the uninstall left something behind. |
 | `new-version <project> <version> [--from file]` | Start a new version from the previous one. |
 | `sandbox start` / `step` / `changes` / `update` / `connect` / `status` / `end` | One sandbox that stays open between steps (see Sessions). |
 | `sandbox unpack [project]` / `sandbox record [project]` | Run the package's EXE setup in a sandbox of its own: unpack the MSI it carries into `Files\<setup>-unpacked`, or record an InstallShield `setup.iss` into Files while you go through the setup. |

@@ -1,13 +1,61 @@
 //! MSI: summary information, the Property table, the File table and the Icon table.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::path::Path;
 
-use msi::{Package, Select};
+use msi::{Package, Row, Rows, Select};
 
 use crate::{InstallerInfo, framework, icon};
 
+/// Most the rows read from an MSI's tables may hold together. A string is stored once however
+/// many rows name it, so a small file can hold rows without end; the tables of the largest
+/// suites are a tenth of this.
+const MAX_ROWS: u64 = 256 << 20;
+/// The longest name, key or command taken from a row; Windows Installer's own are shorter.
+const MAX_CELL: usize = 2000;
+/// Most shortcuts and file types that are listed.
+const MAX_LISTED: usize = 2000;
+
+/// What is left of [`MAX_ROWS`] for one MSI; `None` once a table held more.
+struct Budget(Cell<Option<u64>>);
+
+impl Budget {
+    fn new(max: u64) -> Self {
+        Self(Cell::new(Some(max)))
+    }
+
+    /// `rows` until the budget is used up.
+    fn rows<'a>(&'a self, rows: Rows<'a>) -> impl Iterator<Item = Row> + 'a {
+        rows.take_while(|r| {
+            let size: usize = (0..r.len())
+                .map(|i| 32 + r[i].as_str().map_or(0, str::len))
+                .sum();
+            self.0
+                .set(self.0.get().and_then(|left| left.checked_sub(size as u64)));
+            self.0.get().is_some()
+        })
+    }
+
+    fn check(&self) -> Result<(), String> {
+        self.0
+            .get()
+            .map(drop)
+            .ok_or_else(|| "its tables hold far more than those of an installer".into())
+    }
+}
+
+/// The text of a cell, no longer than [`MAX_CELL`].
+fn cell(v: &msi::Value) -> String {
+    let s = v.as_str().unwrap_or_default();
+    s.chars().take(MAX_CELL).collect()
+}
+
 pub fn read(path: &Path, info: &mut InstallerInfo) -> Result<(), String> {
+    read_within(path, info, &Budget::new(MAX_ROWS))
+}
+
+fn read_within(path: &Path, info: &mut InstallerInfo, budget: &Budget) -> Result<(), String> {
     let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
     let mut pkg = Package::open(file).map_err(|e| e.to_string())?;
 
@@ -28,7 +76,7 @@ pub fn read(path: &Path, info: &mut InstallerInfo) -> Result<(), String> {
     });
     info.framework = Some(&framework::WINDOWS_INSTALLER);
 
-    let props = properties(&mut pkg)?;
+    let props = properties(&mut pkg, budget)?;
     let get = |k: &str| props.get(k).filter(|v| !v.trim().is_empty()).cloned();
     info.product_name = get("ProductName");
     info.product_version = get("ProductVersion");
@@ -40,7 +88,8 @@ pub fn read(path: &Path, info: &mut InstallerInfo) -> Result<(), String> {
         let rows = pkg
             .select_rows(Select::table("File").columns(&["FileName"]))
             .map_err(|e| e.to_string())?;
-        let mut exes: Vec<String> = rows
+        let mut exes: Vec<String> = budget
+            .rows(rows)
             .filter_map(|row| row[0].as_str().map(long_name))
             .filter(|n| n.to_ascii_lowercase().ends_with(".exe"))
             .collect();
@@ -57,9 +106,10 @@ pub fn read(path: &Path, info: &mut InstallerInfo) -> Result<(), String> {
                 .into(),
         );
     }
-    info.shortcuts = shortcuts(&mut pkg, get("DISABLEADVTSHORTCUTS").is_some());
+    info.shortcuts = shortcuts(&mut pkg, get("DISABLEADVTSHORTCUTS").is_some(), budget);
     shortcut_notes(info);
-    info.file_types = file_types(&mut pkg);
+    info.file_types = file_types(&mut pkg, budget);
+    budget.check()?;
     file_type_notes(info);
 
     // The ARP icon names a row in the Icon table; its binary lives in stream `Icon.<name>`.
@@ -82,12 +132,12 @@ pub fn read(path: &Path, info: &mut InstallerInfo) -> Result<(), String> {
     // No Icon table entry (7-Zip, for one): take the icon of the program the MSI installs,
     // read out of its embedded cabinet.
     if info.icon_png.is_none()
-        && let Some((name, png)) = program_icon(&mut pkg, info.product_name.as_deref())
+        && let Some((name, png)) = program_icon(&mut pkg, info.product_name.as_deref(), budget)
     {
         info.icon_png = Some(png);
         info.icon_source = Some(format!("{name} in the MSI"));
     }
-    Ok(())
+    budget.check()
 }
 
 /// The installed program most likely to be "the app": one with a shortcut, then one whose
@@ -96,14 +146,22 @@ pub fn read(path: &Path, info: &mut InstallerInfo) -> Result<(), String> {
 fn program_icon<F: std::io::Read + std::io::Seek>(
     pkg: &mut Package<F>,
     product: Option<&str>,
+    budget: &Budget,
 ) -> Option<(String, Vec<u8>)> {
     if !pkg.has_table("File") {
         return None;
     }
     // (file key, long name, component, size)
-    let files: Vec<(String, String, String, i64)> = pkg
-        .select_rows(Select::table("File").columns(&["File", "FileName", "Component_", "FileSize"]))
-        .ok()?
+    let files: Vec<(String, String, String, i64)> = budget
+        .rows(
+            pkg.select_rows(Select::table("File").columns(&[
+                "File",
+                "FileName",
+                "Component_",
+                "FileSize",
+            ]))
+            .ok()?,
+        )
         .filter_map(|r| {
             let name = long_name(r[1].as_str()?);
             name.to_ascii_lowercase().ends_with(".exe").then(|| {
@@ -123,7 +181,9 @@ fn program_icon<F: std::io::Read + std::io::Seek>(
         pkg.select_rows(Select::table("Shortcut").columns(&["Component_"]))
             .ok()
             .map(|rows| {
-                rows.filter_map(|r| r[0].as_str().map(str::to_string))
+                budget
+                    .rows(rows)
+                    .filter_map(|r| r[0].as_str().map(str::to_string))
                     .collect()
             })
             .unwrap_or_default()
@@ -157,9 +217,11 @@ fn program_icon<F: std::io::Read + std::io::Seek>(
     });
 
     // Embedded cabinets are Media rows whose Cabinet starts with `#`.
-    let cabinets: Vec<String> = pkg
-        .select_rows(Select::table("Media").columns(&["Cabinet"]))
-        .ok()?
+    let cabinets: Vec<String> = budget
+        .rows(
+            pkg.select_rows(Select::table("Media").columns(&["Cabinet"]))
+                .ok()?,
+        )
         .filter_map(|r| {
             r[0].as_str()
                 .and_then(|c| c.strip_prefix('#'))
@@ -211,6 +273,7 @@ const KNOWN_FOLDERS: &[(&str, &str)] = &[
 fn shortcuts<F: std::io::Read + std::io::Seek>(
     pkg: &mut Package<F>,
     advertising_disabled: bool,
+    budget: &Budget,
 ) -> Vec<adtwrap_types::SourceShortcut> {
     if !pkg.has_table("Shortcut") {
         return Vec::new();
@@ -223,16 +286,19 @@ fn shortcuts<F: std::io::Read + std::io::Seek>(
     ])) else {
         return Vec::new();
     };
-    let rows: Vec<[String; 4]> = rows
-        .map(|r| std::array::from_fn(|i| r[i].as_str().unwrap_or_default().to_string()))
+    let rows: Vec<[String; 4]> = budget
+        .rows(rows)
+        .take(MAX_LISTED)
+        .map(|r| std::array::from_fn(|i| cell(&r[i])))
         .collect();
     let dirs = table_map(
         pkg,
         "Directory",
         &["Directory", "Directory_Parent", "DefaultDir"],
+        budget,
     );
-    let files = table_map(pkg, "File", &["File", "FileName"]);
-    let components = table_map(pkg, "Component", &["Component", "KeyPath"]);
+    let files = table_map(pkg, "File", &["File", "FileName"], budget);
+    let components = table_map(pkg, "Component", &["Component", "KeyPath"], budget);
     let file_name = |key: &str| files.get(key).map(|f| long_name(&f[0]));
 
     let mut out: Vec<adtwrap_types::SourceShortcut> = rows
@@ -263,10 +329,11 @@ fn shortcuts<F: std::io::Read + std::io::Seek>(
 /// of `.ext` keys under HKEY_CLASSES_ROOT or `Software\Classes` in the Registry table.
 fn file_types<F: std::io::Read + std::io::Seek>(
     pkg: &mut Package<F>,
+    budget: &Budget,
 ) -> Vec<adtwrap_types::SourceFileType> {
-    let files = table_map(pkg, "File", &["File", "FileName"]);
+    let files = table_map(pkg, "File", &["File", "FileName"], budget);
     let file_name = |key: &str| files.get(key).map(|f| long_name(&f[0]));
-    let components = table_map(pkg, "Component", &["Component", "KeyPath"]);
+    let components = table_map(pkg, "Component", &["Component", "KeyPath"], budget);
     let mut out: Vec<adtwrap_types::SourceFileType> = Vec::new();
 
     if pkg.has_table("Extension")
@@ -276,7 +343,7 @@ fn file_types<F: std::io::Read + std::io::Seek>(
             "ProgId_",
         ]))
     {
-        for r in rows {
+        for r in budget.rows(rows).take(MAX_LISTED) {
             let ext = r[0].as_str().unwrap_or_default();
             if ext.is_empty() {
                 continue;
@@ -299,7 +366,8 @@ fn file_types<F: std::io::Read + std::io::Seek>(
             pkg.select_rows(Select::table("Registry").columns(&["Root", "Key", "Name", "Value"]))
     {
         // (key below the classes root, value name, value)
-        let classes: Vec<(String, String, String)> = rows
+        let classes: Vec<(String, String, String)> = budget
+            .rows(rows)
             .filter_map(|r| {
                 let root = r[0].as_int()?;
                 let key = r[1].as_str()?.to_string();
@@ -314,12 +382,9 @@ fn file_types<F: std::io::Read + std::io::Seek>(
                     _ => None,
                 }?
                 .to_string();
-                Some((
-                    below,
-                    r[2].as_str().unwrap_or_default().to_string(),
-                    r[3].as_str().unwrap_or_default().to_string(),
-                ))
+                Some((below, cell(&r[2]), cell(&r[3])))
             })
+            .take(200_000)
             .collect();
         let default_of = |key: &str| {
             classes
@@ -328,6 +393,9 @@ fn file_types<F: std::io::Read + std::io::Seek>(
                 .map(|(_, _, v)| v.clone())
         };
         for (key, name, value) in &classes {
+            if out.len() >= MAX_LISTED {
+                break;
+            }
             if !key.starts_with('.') || key.contains('\\') || !(name.is_empty() || name == "@") {
                 continue;
             }
@@ -382,20 +450,21 @@ fn table_map<F: std::io::Read + std::io::Seek>(
     pkg: &mut Package<F>,
     table: &str,
     columns: &[&str],
+    budget: &Budget,
 ) -> HashMap<String, Vec<String>> {
     if !pkg.has_table(table) {
         return HashMap::new();
     }
     pkg.select_rows(Select::table(table).columns(columns))
         .map(|rows| {
-            rows.filter_map(|r| {
-                let key = r[0].as_str()?.to_string();
-                let rest = (1..columns.len())
-                    .map(|i| r[i].as_str().unwrap_or_default().to_string())
-                    .collect();
-                Some((key, rest))
-            })
-            .collect()
+            budget
+                .rows(rows)
+                .filter_map(|r| {
+                    let key = r[0].as_str()?.to_string();
+                    let rest = (1..columns.len()).map(|i| cell(&r[i])).collect();
+                    Some((key, rest))
+                })
+                .collect()
         })
         .unwrap_or_default()
 }
@@ -495,18 +564,21 @@ fn public_properties(
 
 fn properties<F: std::io::Read + std::io::Seek>(
     pkg: &mut Package<F>,
+    budget: &Budget,
 ) -> Result<HashMap<String, String>, String> {
     let rows = pkg
         .select_rows(Select::table("Property").columns(&["Property", "Value"]))
         .map_err(|e| e.to_string())?;
-    Ok(rows
+    let props = budget
+        .rows(rows)
         .filter_map(|row| {
             Some((
                 row[0].as_str()?.to_string(),
                 row[1].as_str().unwrap_or_default().to_string(),
             ))
         })
-        .collect())
+        .collect();
+    Ok(props)
 }
 
 fn first_icon<F: std::io::Read + std::io::Seek>(pkg: &mut Package<F>) -> Option<String> {
@@ -665,10 +737,14 @@ mod tests {
             ],
         );
         let mut pkg = Package::open(pkg.into_inner().unwrap()).unwrap();
-        let got: Vec<(String, String, String, bool)> = file_types(&mut pkg)
+        let got: Vec<(String, String, String, bool)> = file_types(&mut pkg, &Budget::new(MAX_ROWS))
             .into_iter()
             .map(|f| (f.extension, f.prog_id, f.opens_with, f.advertised))
             .collect();
+        // Tables that hold more than an installer's stop the reading, and that is said.
+        let small = Budget::new(200);
+        file_types(&mut pkg, &small);
+        assert!(small.check().unwrap_err().contains("far more"));
         let row = |e: &str, p: &str, o: &str, a: bool| (e.into(), p.into(), o.into(), a);
         assert_eq!(
             got,

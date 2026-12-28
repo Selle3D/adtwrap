@@ -115,12 +115,17 @@ The installers in `Files`, as they went into this build:
 | File | SHA256 | Signature | Signer |
 |---|---|---|---|
 {% for f in installers %}
-| `{{ f.file }}` | `{{ f.sha256 }}` | {{ f.signature }} | {{ f.signer or "" }} |
+| `{{ f.file }}` | `{{ f.sha256 }}` | {{ f.signature }} | {{ (f.signer or "")|plain }} |
 {% endfor %}
 {% if installers | selectattr("signature", "equalto", "not signed") | list %}
 
 An installer that is not signed carries nothing that vouches for who made it or that it is
 unchanged: compare its SHA-256 with the one the vendor publishes.
+{% endif %}
+{% if installers | selectattr("signature", "ne", "not signed") | list %}
+
+A signature is checked on the packager's computer without asking the certificate's issuer, so
+one made with a certificate that has since been revoked can still be listed as valid.
 {% endif %}
 {% else %}
 No installers in `Files` were read for this report; a build lists them.
@@ -128,7 +133,7 @@ No installers in `Files` were read for this report; a build lists them.
 
 {% if security %}
 Services, scheduled tasks and firewall rules the install added or changed, from the test
-in Windows Sandbox on {{ security.when }} ({{ security.mode }}):
+in Windows Sandbox on {{ security.when }} ({{ security.mode|plain }}):
 
 {% for l in security.lines -%}
 - {{ l }}
@@ -154,7 +159,7 @@ firewall rules it adds are not known yet.
 | When | Where | Type | Mode | Exit code | Detection | Footprint | Check |
 |---|---|---|---|---|---|---|---|
 {% for t in tests -%}
-| {{ t.when }} | {{ t.place }} | {{ t.kind }} | {{ t.mode }} | {{ t.exit_code }} | {{ t.detection }} | {% if t.footprint %}{% if t.footprint.verdict == "clean" %}clean ✓{% elif t.footprint.verdict == "left_behind" %}left behind ✗{% else %}{{ t.footprint.total }} changes{% endif %}{% endif %} | {% if t.check %}{% if t.check.passed %}✓{% else %}✗{% endif %} {{ t.check.name }}: {{ t.check.detail }}{% endif %} |
+| {{ t.when }} | {{ t.place }} | {{ t.kind|plain }} | {{ t.mode|plain }} | {{ t.exit_code }} | {{ t.detection|plain }} | {% if t.footprint %}{% if t.footprint.verdict == "clean" %}clean ✓{% elif t.footprint.verdict == "left_behind" %}left behind ✗{% else %}{{ t.footprint.total }} changes{% endif %}{% endif %} | {% if t.check %}{% if t.check.passed %}✓{% else %}✗{% endif %} {{ t.check.name|plain }}: {{ t.check.detail|plain }}{% endif %} |
 {% endfor %}
 {% if exit_notes %}
 
@@ -175,9 +180,9 @@ transcript) are zipped in `Documentation\test-logs`, one file per run.
 ### Screenshots
 {% endif %}
 
-**{{ t.when }}, {{ t.kind }}**{% if t.check %}: {{ t.check.detail }}{% endif %}
+**{{ t.when }}, {{ t.kind|plain }}**{% if t.check %}: {{ t.check.detail|plain }}{% endif %}
 
-![{{ t.kind }}]({{ t.screenshot }})
+![{{ t.kind|plain }}]({{ t.screenshot }})
 {% endfor %}
 {% set last = (tests|last).when %}
 {% for t in tests if t.when == last and t.footprint %}
@@ -190,10 +195,10 @@ step). A folder or key stands for everything new beneath it. Entries Windows cha
 own, and those in the ignore lists, are left out.
 {% endif %}
 
-**{{ t.kind }} ({{ t.mode }})**{% if t.footprint.verdict == "clean" %}: clean, nothing left behind.{% elif not t.footprint.lines %}: nothing changed.{% else %}{% if t.footprint.verdict == "left_behind" %}: left behind{% endif %}
+**{{ t.kind|plain }} ({{ t.mode|plain }})**{% if t.footprint.verdict == "clean" %}: clean, nothing left behind.{% elif not t.footprint.lines %}: nothing changed.{% else %}{% if t.footprint.verdict == "left_behind" %}: left behind{% endif %}
 
 {% for l in t.footprint.lines -%}
-- {% if l.change == "added" %}+{% elif l.change == "removed" %}−{% else %}~{% endif %} {{ l.category|replace("_", " ") }}: `{{ l.item }}`{% if l.children %} and {{ l.children }} more inside{% endif %}
+- {% if l.change == "added" %}+{% elif l.change == "removed" %}−{% else %}~{% endif %} {{ l.category|replace("_", " ") }}: `{{ l.item|code }}`{% if l.children %} and {{ l.children }} more inside{% endif %}
 
 {% endfor -%}
 {% if t.footprint.more %}- … and {{ t.footprint.more }} more

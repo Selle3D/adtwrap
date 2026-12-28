@@ -1929,10 +1929,7 @@ impl Variant {
             parts.push(format!("$envOSArchitecture -eq '{}'", a.os_architecture()));
         }
         if let Some(l) = self.language_code() {
-            parts.push(format!(
-                "$currentUILanguage -eq '{}'",
-                l.replace('\'', "''")
-            ));
+            parts.push(format!("$currentUILanguage -eq '{}'", quoted(&l)));
         }
         (!parts.is_empty()).then(|| parts.join(" -and "))
     }
@@ -1949,7 +1946,7 @@ impl Variant {
         if let Some(l) = self.language_code() {
             parts.push(format!(
                 "[System.Globalization.CultureInfo]::CurrentUICulture.TwoLetterISOLanguageName -eq '{}'",
-                l.replace('\'', "''")
+                quoted(&l)
             ));
         }
         (!parts.is_empty()).then(|| parts.join(" -and "))
@@ -2012,6 +2009,19 @@ impl Project {
             .iter()
             .find(|v| v.name.trim().eq_ignore_ascii_case(name.trim()))
     }
+}
+
+/// `s` for between single quotes in PowerShell, which ends such a string at a typographic
+/// quote as well.
+fn quoted(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        out.push(c);
+        if matches!(c, '\'' | '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}') {
+            out.push(c);
+        }
+    }
+    out
 }
 
 /// How a deployment tool decides the application is installed. Written to

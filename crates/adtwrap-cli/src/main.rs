@@ -434,6 +434,15 @@ enum CompanyCmd {
     Use {
         name: String,
     },
+    /// Show the servers and the signing certificate in the company's settings that you have
+    /// not confirmed; with --accept, confirm them. Signing and Configuration Manager wait
+    /// for it, since anyone who can write in the company folder can change them.
+    Trust {
+        /// The company; the active one when left out.
+        name: Option<String>,
+        #[arg(long)]
+        accept: bool,
+    },
     /// Forget a company. Its folder is left alone.
     Remove {
         name: String,
@@ -1050,12 +1059,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
 /// PowerShell's `Read-Host -AsSecureString`, so it is not echoed; nothing is stored.
 fn ask_sign_in(company: &Company) -> Result<adtwrap_app::sign::Login> {
     use std::io::Write as _;
-    let url = company
-        .config
-        .signing
-        .signserver_url
-        .as_deref()
-        .unwrap_or("SignServer");
+    // An address the packager has not confirmed gets no password.
+    adtwrap_app::sign::check(company)?;
+    let url = adtwrap_app::sign::signserver_url(company)?;
     eprint!("SignServer sign-in for {url}\n  user name: ");
     std::io::stderr().flush().ok();
     let mut user = String::new();
@@ -1079,6 +1085,7 @@ fn ask_sign_in(company: &Company) -> Result<adtwrap_app::sign::Login> {
         bail!("signing: the password was not read");
     }
     Ok(adtwrap_app::sign::Login {
+        url: url.to_string(),
         user,
         password: String::from_utf8_lossy(&out.stdout).into_owned(),
     })
@@ -1149,6 +1156,24 @@ fn company_cmd(cmd: CompanyCmd, settings: &mut Settings, dir: &Path) -> Result<(
                 .with_context(|| format!("no company `{name}`"))?;
             settings.active_company = Some(found);
             settings.save(dir)?;
+        }
+        CompanyCmd::Trust { name, accept } => {
+            use adtwrap_app::trust;
+            let company = pick_company(settings, name.as_deref(), None)?;
+            let pending = trust::pending(&company, &trust::Setting::ALL);
+            for p in &pending {
+                println!("{p}");
+            }
+            if pending.is_empty() {
+                println!("{}: nothing to confirm", company.name);
+            } else if accept {
+                trust::confirm(&company, &pending)?;
+                println!("{}: confirmed", company.name);
+            } else {
+                println!(
+                    "Check them with whoever looks after the company's settings, then run this again with --accept."
+                );
+            }
         }
         CompanyCmd::Remove { name } => {
             if !settings.remove_company(&name) {

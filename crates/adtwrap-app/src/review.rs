@@ -32,6 +32,14 @@ struct BuiltToolkit {
     version: String,
 }
 
+/// What a build is compared with the project for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum For {
+    Approval,
+    /// A test on this computer, where the package runs with administrator rights.
+    LocalTest,
+}
+
 /// Refuses a build whose files, as `manifest` lists them, are not those a build of the
 /// project gives now. A script the company signed is compared without its signature block.
 pub(crate) fn compare(
@@ -41,7 +49,12 @@ pub(crate) fn compare(
     package: &PackagePath,
     manifest: &BuiltManifest,
     env: &Env,
+    purpose: For,
 ) -> Result<()> {
+    let (before, cannot) = match purpose {
+        For::Approval => ("approving it", "cannot be approved"),
+        For::LocalTest => ("testing it on this computer", "is not run on this computer"),
+    };
     let built: Built = serde_json::from_str(&manifest.text).map_err(|e| {
         Error::Other(format!(
             "{} cannot be read ({e}). Build the package again first.",
@@ -52,7 +65,7 @@ pub(crate) fn compare(
     // when they can be nothing but what a build writes.
     if built.generator != env.generator {
         return Err(Error::Other(format!(
-            "the package was built with {}, and this is {}; build it again with the same version before approving it",
+            "the package was built with {}, and this is {}; build it again with the same version before {before}",
             one_line(&built.generator),
             env.generator
         )));
@@ -87,6 +100,7 @@ pub(crate) fn compare(
             date: &built.built,
             generator: &built.generator,
         },
+        &adtwrap_core::Inside::new(dir.path()),
         &release,
         &mut Vec::new(),
         &mut none,
@@ -152,7 +166,7 @@ pub(crate) fn compare(
         Ok(())
     } else {
         Err(Error::Other(format!(
-            "the build is not what the project gives, so it cannot be approved. {}. If the project or the company's templates changed since, build the package again; otherwise find out who changed the release.",
+            "the build is not what the project gives, so it {cannot}. {}. If the project or the company's templates changed since, build the package again; otherwise find out who changed the release.",
             said.join("; ")
         )))
     }

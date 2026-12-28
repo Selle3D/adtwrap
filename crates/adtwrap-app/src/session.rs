@@ -1,7 +1,8 @@
 //! A Windows Sandbox session: one sandbox kept running while the packager goes step by
 //! step (install an earlier version, install this one, try the app by hand, uninstall), with
-//! every step recorded like a test run. The session is kept in `<sandbox root>\session.json`
-//! so a window that was closed and opened again can carry on with it.
+//! every step recorded like a test run. The session is kept in the packager's own
+//! `%APPDATA%\adtwrap\session.json`, so a window that was closed and opened again can carry on
+//! with it, and not in the sandbox folder, which can be one that others may write to.
 
 use std::path::{Path, PathBuf};
 
@@ -10,7 +11,7 @@ use adtwrap_runner::{SandboxSession, Step};
 use adtwrap_workspace::{Company, Settings};
 use serde::{Deserialize, Serialize};
 
-use crate::test::{Recording, Target, default_sandbox_root, footprint_ignore, to_run, when};
+use crate::test::{Recording, Target, footprint_ignore, to_run, when};
 use crate::{Env, Error, Log, Result, io};
 
 pub const SESSION_FILE: &str = "session.json";
@@ -86,19 +87,21 @@ pub struct SessionStatus {
     pub alive: bool,
 }
 
-/// Where the session is kept: the sandbox folder (checked when a session starts).
-fn file(settings: &Settings) -> Result<PathBuf> {
-    let root = settings
-        .paths
-        .sandbox
-        .clone()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(default_sandbox_root);
-    Ok(root.join(SESSION_FILE))
+/// Where the session is kept. It names a folder that is emptied for the next build, so it
+/// lies where only the packager can write.
+#[cfg(not(test))]
+fn file(_: &Settings) -> PathBuf {
+    adtwrap_workspace::app_data().join(SESSION_FILE)
+}
+/// In a test, the test's own folder.
+#[cfg(test)]
+fn file(settings: &Settings) -> PathBuf {
+    let own = settings.paths.sandbox.clone();
+    own.expect("a folder of the test's own").join(SESSION_FILE)
 }
 
 fn save(settings: &Settings, s: &Session) -> Result<()> {
-    let path = file(settings)?;
+    let path = file(settings);
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(io(dir))?;
     }
@@ -110,7 +113,7 @@ fn save(settings: &Settings, s: &Session) -> Result<()> {
 }
 
 fn load(settings: &Settings) -> Option<Session> {
-    let text = std::fs::read_to_string(file(settings).ok()?).ok()?;
+    let text = std::fs::read_to_string(file(settings)).ok()?;
     serde_json::from_str(&text).ok()
 }
 
@@ -229,7 +232,7 @@ pub fn session_connect(settings: &Settings) -> Result<()> {
 /// window is still open.
 pub fn stop_sandboxes(settings: &Settings) -> Result<(usize, bool)> {
     let r = adtwrap_runner::stop_running_sandboxes()?;
-    let path = file(settings)?;
+    let path = file(settings);
     if path.exists() {
         std::fs::remove_file(&path).map_err(io(&path))?;
     }
@@ -241,7 +244,7 @@ pub fn session_end(settings: &Settings) -> Result<()> {
     if let Some(session) = load(settings) {
         session.sandbox.end()?;
     }
-    let path = file(settings)?;
+    let path = file(settings);
     if path.exists() {
         std::fs::remove_file(&path).map_err(io(&path))?;
     }

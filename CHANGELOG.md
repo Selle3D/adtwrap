@@ -25,8 +25,41 @@ until the list has a reviewer, and packages approved before are built and approv
 - Intune: the same for adding an app by hand, with "Make upload files" or `adtwrap publish
   intune-files`. The window no longer points to the `.intunewin` on the share.
 
+- Each packager confirms the SignServer address, the signing certificate, the Configuration
+  Manager site server and the content share in the company's settings, once and again when
+  they change. Anyone who can write in the company folder can change them, and they get the
+  packager's sign-in or have them sign. The window asks; on the command line it is `adtwrap
+  company trust --accept`, also for an account that builds unattended.
+
+### Changed
+
+- Unpacking a setup in Windows Sandbox runs without a network, as recording already did, and
+  what comes back has a limit in size and number of files.
+- A test on this computer first makes the build again and compares it with the release, as an
+  approval does. A release that is not what the project gives is not run.
+- The packaging report says that a signature is checked without asking whether its
+  certificate has been revoked.
+
 ### Fixed
 
+- Links in a package or company folder are not followed when adtwrap writes there, takes
+  files into a build, or copies a package to the sandbox. They could lead a write, or a file
+  of the packager's own, somewhere else.
+- The SignServer password goes only to the address the dialog showed, for the package it was
+  typed for. A build that stopped early left it waiting for the next one.
+- What a test brings back from the sandbox is limited: the size of the logs and screenshots,
+  only a real PNG as screenshot, and text that cannot change the packaging report's layout.
+- An MSI whose tables, or a toolkit archive whose files, are far larger than real ones is
+  refused instead of filling memory or the disk.
+- A vendor or application name with `\` or `..` stays one folder on the content share, a
+  package name does not end with a dot, and a package cannot be made in `.adtwrap`.
+- A variant's language with a typographic quote cannot become code in the scripts, and one
+  that cannot be a language stops the build.
+- Step paths and log folders on another server are not looked up, which signed in there. A
+  script with `using module` is not parsed by the build, since
+  PowerShell then goes looking for the module.
+- An icon or banner that is not a picture stops the build.
+- The running sandbox session is kept in `%APPDATA%\adtwrap`, not in the sandbox folder.
 - README-DEPLOY.md no longer says to run `Publish-SCCM.ps1` from the share, or to add the
   application to Configuration Manager by hand with files from there, which nothing checks. It
   points to the Publish step, which hands over a checked copy. The Configuration Manager tab

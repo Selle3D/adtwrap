@@ -22,6 +22,23 @@ pub fn busy_retry<T>(tries: u32, mut f: impl FnMut() -> std::io::Result<T>) -> s
 /// to a file of its own next to it, which then takes its place. Two writers at the same
 /// moment leave the whole file of one of them, never a mix. The folder must exist.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write as _;
+    write_atomic_with(path, |tmp| {
+        // Never a file, or a link, that is there already.
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(tmp)?
+            .write_all(bytes)
+    })
+}
+
+/// [`write_atomic`], with `write` making and filling the file next to `path`, which is a new
+/// one.
+pub(crate) fn write_atomic_with(
+    path: &Path,
+    write: impl FnOnce(&Path) -> std::io::Result<()>,
+) -> std::io::Result<()> {
     static NEXT: AtomicU32 = AtomicU32::new(0);
     let name = path
         .file_name()
@@ -33,13 +50,17 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         .chars()
         .filter(char::is_ascii_alphanumeric)
         .collect();
+    // The time as well, so that a file left by a run that was stopped is not met again.
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
     let tmp = path.with_file_name(format!(
-        ".{name}.{machine}-{}-{}.tmp",
+        ".{name}.{machine}-{}-{now:x}-{}.tmp",
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
     ));
-    let written = std::fs::write(&tmp, bytes).and_then(|()| replace(&tmp, path));
-    if written.is_err() {
+    let written = write(&tmp).and_then(|()| replace(&tmp, path));
+    if matches!(&written, Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists) {
         let _ = std::fs::remove_file(&tmp);
     }
     written

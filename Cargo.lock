@@ -161,6 +161,7 @@ dependencies = [
 name = "adtwrap-runner"
 version = "0.6.0"
 dependencies = [
+ "adtwrap-core",
  "adtwrap-process",
  "adtwrap-types",
  "serde",

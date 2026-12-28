@@ -1387,6 +1387,8 @@ pub fn quit(window: tauri::Window) -> R<()> {
 /// The SignServer sign-in typed into the Build dialog; it lives for one build.
 #[derive(serde::Deserialize)]
 pub struct SignInDto {
+    /// The address the dialog showed; the build sends the password to no other.
+    url: String,
     user: String,
     password: String,
 }
@@ -1395,18 +1397,86 @@ pub struct SignInDto {
 /// asks for the user name and password before it builds.
 #[tauri::command(rename_all = "snake_case")]
 pub async fn sign_in_needed(
+    app: AppHandle,
     state: tauri::State<'_, State>,
     project_dir: String,
 ) -> R<Option<String>> {
     let (company, _) = state.guard(&project_dir)?;
-    Ok(adtwrap_app::sign::needs_login(&company).then(|| {
-        company
-            .config
-            .signing
-            .signserver_url
-            .clone()
-            .unwrap_or_default()
-    }))
+    if !adtwrap_app::sign::needs_login(&company) {
+        return Ok(None);
+    }
+    let url = adtwrap_app::sign::signserver_url(&company)
+        .map_err(e)?
+        .to_string();
+    confirmed(&app, &company, &adtwrap_app::trust::Setting::SIGNING, true).await?;
+    Ok(Some(url))
+}
+
+/// Asks the packager to confirm the servers and the certificate among `settings` that the
+/// company's settings name and they have not confirmed (see [`adtwrap_app::trust`]). The
+/// question is Windows' own, so nothing in the page can answer it. After a No, only what
+/// someone starts by hand (`again`) asks about the same value again.
+async fn confirmed(
+    app: &AppHandle,
+    company: &Company,
+    settings: &'static [adtwrap_app::trust::Setting],
+    again: bool,
+) -> R<()> {
+    use adtwrap_app::trust;
+    use tauri_plugin_dialog::{MessageDialogButtons, MessageDialogKind};
+    // One question at a time: the lists of the Publish step are read side by side.
+    static ASKING: std::sync::Mutex<Vec<(PathBuf, Vec<trust::Pending>)>> =
+        std::sync::Mutex::new(Vec::new());
+    let (app, company) = (app.clone(), company.clone());
+    blocking(move || {
+        let mut refused = ASKING.lock().map_err(e)?;
+        let pending = trust::pending(&company, settings);
+        if pending.is_empty() {
+            return Ok(());
+        }
+        let not_confirmed = Err(
+            "Not confirmed: the servers or the certificate in the company's settings".to_string(),
+        );
+        let this = (company.root.clone(), pending);
+        if !again && refused.contains(&this) {
+            return not_confirmed;
+        }
+        let list: Vec<String> = this
+            .1
+            .iter()
+            .map(|p| {
+                let line = p.to_string();
+                let short: String = line.chars().take(400).collect();
+                format!("\u{2022} {short}")
+            })
+            .collect();
+        let d = app
+            .dialog()
+            .message(format!(
+                "The settings of {} name these, and you have not confirmed them:\n\n{}\n\nAnyone who can write in the company folder can change them, and they get your sign-in or have you sign. Go on only when you know they are right.",
+                company.name,
+                list.join("\n\n")
+            ))
+            .title("Confirm the company's settings")
+            .kind(MessageDialogKind::Warning)
+            .buttons(MessageDialogButtons::OkCancelCustom(
+                "They are right".into(),
+                "Cancel".into(),
+            ));
+        let d = match app.get_webview_window("main") {
+            Some(w) => d.parent(&w),
+            None => d,
+        };
+        if !d.blocking_show() {
+            if !refused.contains(&this) {
+                refused.push(this);
+            }
+            return not_confirmed;
+        }
+        refused.retain(|r| *r != this);
+        trust::confirm(&company, &this.1).map_err(e)
+    })
+    .await
 }
 
 fn writable(state: &State, project_dir: &str) -> R<(Company, PathBuf)> {
@@ -1458,11 +1528,15 @@ pub async fn build(
     sign_in: Option<SignInDto>,
 ) -> R<BuildReport> {
     let (company, dir) = writable(&state, &project_dir)?;
+    if adtwrap_app::sign::enabled(&company) {
+        confirmed(&app, &company, &adtwrap_app::trust::Setting::SIGNING, true).await?;
+    }
     let settings = state.settings();
     let mut log = |line: &str| emit_line(&app, "build-log", &project_dir, line);
     let opts = BuildOptions {
         change_note: note.filter(|n| !n.trim().is_empty()),
         sign_in: sign_in.map(|s| adtwrap_app::sign::Login {
+            url: s.url,
             user: s.user,
             password: s.password,
         }),
@@ -1747,8 +1821,12 @@ pub async fn set_icon(
             .ok_or("No icon could be read from that file")?,
     };
     let dest = dir.join(adtwrap_core::ASSETS_DIR).join("AppIcon.png");
-    std::fs::create_dir_all(dest.parent().expect("has a parent")).map_err(e)?;
-    std::fs::write(&dest, &png).map_err(e)?;
+    // Others can write in the folder: no link in it is followed.
+    let inside = adtwrap_core::Inside::new(dir.parent().unwrap_or(&dir));
+    inside
+        .create_dir_all(dest.parent().expect("has a parent"))
+        .and_then(|()| inside.write(&dest, &png))
+        .map_err(e)?;
     Ok(png_url(&png))
 }
 
@@ -1761,12 +1839,14 @@ pub async fn notes_save(
     let (company, dir) = writable(&state, &project_dir)?;
     let p = PackagePath::from_project_dir(&company.root, &dir)
         .ok_or("This is not a Project folder of a package")?;
-    std::fs::create_dir_all(p.documentation()).map_err(e)?;
-    std::fs::write(
-        p.documentation().join(adtwrap_workspace::package::NOTES),
-        text,
-    )
-    .map_err(e)
+    let inside = p.inside();
+    inside.create_dir_all(&p.documentation()).map_err(e)?;
+    inside
+        .write(
+            &p.documentation().join(adtwrap_workspace::package::NOTES),
+            text.as_bytes(),
+        )
+        .map_err(e)
 }
 
 // ---------------------------------------------------------------- catalog and tools
@@ -2521,11 +2601,13 @@ pub async fn built_files(
 /// The application folders of the company's site, read as the user adtwrap runs as.
 #[tauri::command(rename_all = "snake_case")]
 pub async fn sccm_folders(
+    app: AppHandle,
     state: tauri::State<'_, State>,
     project_dir: String,
     kind: Option<adtwrap_app::publish::FolderKind>,
 ) -> R<Vec<String>> {
     let (company, _) = state.guard(&project_dir)?;
+    confirmed(&app, &company, &adtwrap_app::trust::Setting::SITE, false).await?;
     let kind = kind.unwrap_or(adtwrap_app::publish::FolderKind::Applications);
     blocking(move || adtwrap_app::publish::sccm_folders_of(&company, kind).map_err(e)).await
 }
@@ -2533,8 +2615,13 @@ pub async fn sccm_folders(
 /// The Active Directory groups the company's site has discovered, read as the user adtwrap
 /// runs as.
 #[tauri::command(rename_all = "snake_case")]
-pub async fn sccm_ad_groups(state: tauri::State<'_, State>, project_dir: String) -> R<Vec<String>> {
+pub async fn sccm_ad_groups(
+    app: AppHandle,
+    state: tauri::State<'_, State>,
+    project_dir: String,
+) -> R<Vec<String>> {
     let (company, _) = state.guard(&project_dir)?;
+    confirmed(&app, &company, &adtwrap_app::trust::Setting::SITE, false).await?;
     blocking(move || adtwrap_app::publish::sccm_ad_groups(&company).map_err(e)).await
 }
 
@@ -2542,10 +2629,12 @@ pub async fn sccm_ad_groups(state: tauri::State<'_, State>, project_dir: String)
 /// runs as.
 #[tauri::command(rename_all = "snake_case")]
 pub async fn sccm_status(
+    app: AppHandle,
     state: tauri::State<'_, State>,
     project_dir: String,
 ) -> R<adtwrap_app::publish::SccmStatus> {
     let (company, dir) = state.guard(&project_dir)?;
+    confirmed(&app, &company, &adtwrap_app::trust::Setting::SITE, false).await?;
     let settings = state.effective();
     blocking(move || {
         let pd = ProjectDir::open(&dir).map_err(e)?;
@@ -2557,17 +2646,24 @@ pub async fn sccm_status(
 /// The collections of the company's site, read as the user adtwrap runs as.
 #[tauri::command(rename_all = "snake_case")]
 pub async fn sccm_collections(
+    app: AppHandle,
     state: tauri::State<'_, State>,
     project_dir: String,
 ) -> R<Vec<adtwrap_app::publish::SiteCollection>> {
     let (company, _) = state.guard(&project_dir)?;
+    confirmed(&app, &company, &adtwrap_app::trust::Setting::SITE, false).await?;
     blocking(move || adtwrap_app::publish::sccm_collections(&company).map_err(e)).await
 }
 
 /// The distribution point groups of the company's site, read as the user adtwrap runs as.
 #[tauri::command(rename_all = "snake_case")]
-pub async fn sccm_dp_groups(state: tauri::State<'_, State>, project_dir: String) -> R<Vec<String>> {
+pub async fn sccm_dp_groups(
+    app: AppHandle,
+    state: tauri::State<'_, State>,
+    project_dir: String,
+) -> R<Vec<String>> {
     let (company, _) = state.guard(&project_dir)?;
+    confirmed(&app, &company, &adtwrap_app::trust::Setting::SITE, false).await?;
     blocking(move || adtwrap_app::publish::sccm_dp_groups(&company).map_err(e)).await
 }
 
@@ -2575,10 +2671,12 @@ pub async fn sccm_dp_groups(state: tauri::State<'_, State>, project_dir: String)
 /// runs as.
 #[tauri::command(rename_all = "snake_case")]
 pub async fn sccm_applications(
+    app: AppHandle,
     state: tauri::State<'_, State>,
     project_dir: String,
 ) -> R<Vec<adtwrap_app::publish::SiteApplication>> {
     let (company, _) = state.guard(&project_dir)?;
+    confirmed(&app, &company, &adtwrap_app::trust::Setting::SITE, false).await?;
     blocking(move || adtwrap_app::publish::sccm_applications(&company).map_err(e)).await
 }
 
@@ -2666,6 +2764,7 @@ pub async fn publish_sccm(
     };
     let p = PackagePath::from_project_dir(&company.root, &dir)
         .ok_or("This is not a Project folder of a package")?;
+    confirmed(&app, &company, &adtwrap_app::trust::Setting::PUBLISH, true).await?;
     // Never the copy on the share: a checked one in a folder only this user can write.
     let run = adtwrap_app::publish::sccm_script_to_run(
         &state.settings(),

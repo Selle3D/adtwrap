@@ -5,6 +5,7 @@
 //! deployment type that runs the toolkit and uses the package's detection script, and
 //! distributes the content. `-WhatIf` shows what it would do.
 
+use adtwrap_types::relpath::folder_part;
 use adtwrap_types::{DeploymentKind, Project};
 
 use crate::ps::{BOM, comment, quote};
@@ -414,7 +415,10 @@ $source = $Content
 $detection = $Detection
 {lists}# A folder per application: another revision, architecture or language of the same version
 # is another application, and mirroring into its folder would change what it distributes.
-$content = Join-Path $ContentShare ({vendor} + '\' + {app} + '\' + $ApplicationName)
+if (-not $ApplicationName.Trim('. ') -or $ApplicationName -match '[\\/:*?"<>|]' -or $ApplicationName -match '[. ]$') {{
+    throw "$ApplicationName cannot be the name of a folder, and the content gets one of that name."
+}}
+$content = Join-Path $ContentShare ({vendor_folder} + '\' + {app_folder} + '\' + $ApplicationName)
 
 if (-not $env:SMS_ADMIN_UI_PATH) {{ throw 'The Configuration Manager console is not installed on this machine.' }}
 Write-Step "Connecting to site $SiteCode on $SiteServer..."
@@ -526,7 +530,8 @@ finally {{
         package_name = quote(info.package_name),
         detect_script = quote(info.detect_script),
         vendor = quote(&a.vendor),
-        app = quote(&a.name),
+        vendor_folder = quote(&folder_part(&a.vendor)),
+        app_folder = quote(&folder_part(&a.name)),
         version = quote(&a.version),
         description = quote(description),
         icon = match a.icon.as_deref() {
@@ -615,8 +620,8 @@ pub fn values(p: &Project, info: &SccmInfo<'_>) -> Vec<crate::docs::IntuneValue>
             info.content_share
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or("(the company's content share)"),
-            a.vendor,
-            a.name,
+            folder_part(&a.vendor),
+            folder_part(&a.name),
             info.package_name
         ),
     );

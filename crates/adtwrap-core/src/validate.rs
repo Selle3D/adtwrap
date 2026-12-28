@@ -1349,10 +1349,15 @@ fn validate_variants(project: &Project, out: &mut Vec<Diagnostic>) {
             .filter(|l| !l.is_empty())
             && !(l.len() == 2 && l.chars().all(|c| c.is_ascii_alphabetic()))
         {
-            out.push(Diagnostic::warning(
-                format!("{at}.language"),
-                format!("`{l}` is not a two-letter language like SV or EN"),
-            ));
+            let why = format!("`{l}` is not a two-letter language like SV or EN");
+            // It is compared with Windows' language in the scripts: anything but a language
+            // there is not one spelt another way.
+            let like_one = l.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+            out.push(if like_one {
+                Diagnostic::warning(format!("{at}.language"), why)
+            } else {
+                Diagnostic::error(format!("{at}.language"), why)
+            });
         }
         let cond = variant.deploy_condition();
         if cond.is_none() {
@@ -2424,6 +2429,15 @@ mod tests {
                 "variants[3].language",
             ]
         );
+        // What cannot be a language stops the build, and is no code in the script either.
+        p.variants[3].language = Some("sv\u{2019} -or $(calc) -or \u{2019}".into());
+        assert!(
+            run(&p, &["7z.msi"])
+                .iter()
+                .any(|d| d.is_error() && d.location == "variants[3].language")
+        );
+        let cond = p.variants[3].deploy_condition().unwrap();
+        assert!(cond.contains("SV\u{2019}\u{2019} -OR"), "{cond}");
         // A variant's own rules are checked like the package's.
         p.variants = vec![Variant {
             name: "x64".into(),

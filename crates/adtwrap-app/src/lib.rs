@@ -30,6 +30,7 @@ pub mod session;
 pub mod sign;
 pub mod test;
 pub mod tools;
+pub mod trust;
 pub mod upgrade_preview;
 pub mod winget;
 

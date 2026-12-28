@@ -703,7 +703,9 @@ fn record_source(made: &NewPackage, m: &Manifest) {
             text.push_str(&format!("- {label}: `{v}`\n"));
         }
     }
-    let _ = std::fs::write(&notes, text);
+    // Best effort, and through no link.
+    let version = dir.parent().unwrap_or(dir);
+    let _ = adtwrap_core::Inside::new(version).write(&notes, text.as_bytes());
 }
 
 #[cfg(test)]

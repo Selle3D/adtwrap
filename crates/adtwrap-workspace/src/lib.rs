@@ -121,8 +121,11 @@ pub fn folder_name(s: &str) -> Result<String> {
     Ok(cleaned)
 }
 
-/// `%APPDATA%\adtwrap`.
+/// `%APPDATA%\adtwrap`, unless `ADTWRAP_SETTINGS_DIR` names a scratch folder for a trial.
 pub fn app_data() -> PathBuf {
+    if let Some(dir) = std::env::var_os("ADTWRAP_SETTINGS_DIR").filter(|d| !d.is_empty()) {
+        return dir.into();
+    }
     std::env::var_os("APPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir)

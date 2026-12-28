@@ -49,7 +49,10 @@ pub fn package_name(pattern: &str, app: &adtwrap_types::App) -> String {
             out.push(c);
         }
     }
-    out.trim_matches('_').to_string()
+    // Windows drops a dot at the end of a folder's name: the package would have the folder
+    // of the one without it.
+    let out = out.trim_start_matches('_').trim_end_matches(['_', '.']);
+    if out.is_empty() { "package" } else { out }.to_string()
 }
 
 pub const DEFAULT_PACKAGE_PATTERN: &str = "{vendor}_{name}_{version}_{arch}_{lang}_{rev}";
@@ -58,6 +61,21 @@ pub const DEFAULT_PACKAGE_PATTERN: &str = "{vendor}_{name}_{version}_{arch}_{lan
 mod tests {
     use super::*;
     use adtwrap_types::App;
+
+    #[test]
+    fn a_package_name_is_never_another_folders() {
+        let mut app = App::new("Contoso", "App", "1.0");
+        app.revision = "01.".into();
+        assert_eq!(
+            package_name(DEFAULT_PACKAGE_PATTERN, &app),
+            "Contoso_App_1.0_x64_EN_01"
+        );
+        assert_eq!(package_name("{name}", &App::new("V", "..", "1")), "package");
+        assert_eq!(
+            package_name("{name}", &App::new("V", "???", "1")),
+            "package"
+        );
+    }
 
     #[test]
     fn package_names_are_folder_safe() {

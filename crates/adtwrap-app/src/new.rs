@@ -144,10 +144,11 @@ pub fn new_package(company: &Company, req: &NewRequest, env: &Env) -> Result<New
 
     if let (Some(src), Some(info)) = (&req.installer, &info) {
         let dest = pd.files_dir().join(&info.file_name);
-        std::fs::copy(src, &dest).map_err(io(&dest))?;
+        let inside = path.inside();
+        inside.copy_in(src, &dest).map_err(io(&dest))?;
         if let Some(png) = &info.icon_png {
             let icon = pd.assets_dir().join("AppIcon.png");
-            std::fs::write(&icon, png).map_err(io(&icon))?;
+            inside.write(&icon, png).map_err(io(&icon))?;
         }
     }
     update_index(company, &path);
@@ -163,6 +164,19 @@ pub fn new_package(company: &Company, req: &NewRequest, env: &Env) -> Result<New
     })
 }
 
+/// Whether the file a step names is one of the package's that is not in `files` (its `Files`
+/// folder). A path to anywhere else, such as a server's, says nothing about the package's
+/// files and is not looked at: Windows would sign in to that server.
+fn missing_in(files: &Path, name: &str) -> bool {
+    adtwrap_core::join_inside(files, name).is_some_and(|f| !f.is_file())
+}
+
+/// The folder of the project at `root` for writing, through no link: neither in it nor in
+/// its place.
+pub(crate) fn project_folder(root: &Path) -> adtwrap_core::Inside {
+    adtwrap_core::Inside::new(root.parent().unwrap_or(root))
+}
+
 /// Reads an installer into an existing project: copies it into `Files`, records it, and
 /// fills in what the project does not have yet. Steps and rules the packager wrote are
 /// kept; the project file is rewritten from the model, so comments in it are lost.
@@ -176,7 +190,8 @@ pub fn import_installer(project_dir: &Path, installer: &Path) -> Result<Vec<Stri
     let s = proposal.project;
 
     let dest = pd.root.join(adtwrap_core::FILES_DIR).join(&info.file_name);
-    std::fs::copy(installer, &dest).map_err(io(&dest))?;
+    let inside = project_folder(&pd.root);
+    inside.copy_in(installer, &dest).map_err(io(&dest))?;
     changes.push(format!("copied {} into Files", info.file_name));
     if let Some(note) = crate::attest::signer_change(
         p.source.as_ref().and_then(|x| x.signer.as_deref()),
@@ -215,8 +230,10 @@ pub fn import_installer(project_dir: &Path, installer: &Path) -> Result<Vec<Stri
         && let Some(png) = &info.icon_png
     {
         let icon = pd.root.join(adtwrap_core::ASSETS_DIR).join("AppIcon.png");
-        std::fs::create_dir_all(icon.parent().expect("has a parent")).map_err(io(&icon))?;
-        std::fs::write(&icon, png).map_err(io(&icon))?;
+        inside
+            .create_dir_all(icon.parent().expect("has a parent"))
+            .and_then(|()| inside.write(&icon, png))
+            .map_err(io(&icon))?;
         p.app.icon = Some("Assets/AppIcon.png".into());
         changes.push("saved the application icon".into());
     }
@@ -273,7 +290,8 @@ pub fn import_variant(project_dir: &Path, installer: &Path) -> Result<Vec<String
         )));
     }
     let dest = pd.root.join(adtwrap_core::FILES_DIR).join(&info.file_name);
-    std::fs::copy(installer, &dest).map_err(io(&dest))?;
+    let inside = project_folder(&pd.root);
+    inside.copy_in(installer, &dest).map_err(io(&dest))?;
     changes.push(format!("copied {} into Files", info.file_name));
     changes.extend(crate::attest::signer_change(
         p.source.as_ref().and_then(|x| x.signer.as_deref()),
@@ -340,7 +358,7 @@ pub fn import_variant(project_dir: &Path, installer: &Path) -> Result<Vec<String
                         && a.params
                             .get("FilePath")
                             .and_then(|f| f.as_str())
-                            .is_some_and(|f| !files.join(f).is_file())
+                            .is_some_and(|f| missing_in(&files, f))
                 })
             })
     });
@@ -439,7 +457,7 @@ pub fn new_version(
             .project()
             .join(adtwrap_core::FILES_DIR)
             .join(&info.file_name);
-        std::fs::copy(i, &dest).map_err(io(&dest))?;
+        next.inside().copy_in(i, &dest).map_err(io(&dest))?;
         let old = ProjectDir::open(project_dir)?.project.source;
         let mut pd = ProjectDir::open(&next.project())?;
         let proposal = adtwrap_inspect::suggest(&info).project;
@@ -490,7 +508,7 @@ pub fn new_version(
                         .is_some_and(|n| n.trim().eq_ignore_ascii_case(v.name.trim()))
                 })
                 .filter_map(|a| a.params.get("FilePath").and_then(|f| f.as_str()))
-                .filter(|f| !files.join(f).is_file())
+                .filter(|f| missing_in(&files, f))
                 .map(str::to_string)
                 .collect();
             if let Some(f) = missing.first() {
@@ -848,5 +866,27 @@ mod variant_tests {
                 |a| a.params.get("FilePath").and_then(|f| f.as_str()) == Some("7z2409-x64.msi")
             )
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A path to a server in a step is not looked at: Windows would sign in there.
+    #[test]
+    fn only_the_packages_own_files_are_looked_for() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("there.msi"), "").unwrap();
+        assert!(missing_in(tmp.path(), "gone.msi"));
+        for name in [
+            "there.msi",
+            r"\\host\share\x.msi",
+            "//host/share/x.msi",
+            r"..\x.msi",
+            r"C:\no\x.msi",
+        ] {
+            assert!(!missing_in(tmp.path(), name), "{name}");
+        }
     }
 }

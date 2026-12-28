@@ -144,11 +144,10 @@ pub fn record_published(p: &PackagePath, entry: Published) -> Result<()> {
         Err(e) => return Err(io(&file)(e)),
     };
     all.push(entry);
-    std::fs::create_dir_all(&dir).map_err(io(&dir))?;
-    crate::write_file(
-        &file,
-        &serde_json::to_string_pretty(&all).expect("publications serialise"),
-    )
+    let inside = p.inside();
+    inside.create_dir_all(&dir).map_err(io(&dir))?;
+    let text = serde_json::to_string_pretty(&all).expect("publications serialise");
+    inside.write(&file, text.as_bytes()).map_err(io(&file))
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

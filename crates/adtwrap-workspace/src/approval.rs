@@ -71,15 +71,16 @@ pub fn write(package: &PackagePath, a: &Approval) -> Result<()> {
 /// Writes the approval `bytes` and the `signature` over them.
 pub fn write_signed(package: &PackagePath, bytes: &[u8], signature: Option<&[u8]>) -> Result<()> {
     let dir = package.documentation();
-    std::fs::create_dir_all(&dir).map_err(io(&dir))?;
+    let inside = package.inside();
+    inside.create_dir_all(&dir).map_err(io(&dir))?;
     let sig = dir.join(SIGNATURE);
     match signature {
-        Some(s) => std::fs::write(&sig, s).map_err(io(&sig))?,
+        Some(s) => inside.write(&sig, s).map_err(io(&sig))?,
         None => match std::fs::remove_file(&sig) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(io(&sig)(e)),
             _ => {}
         },
     }
     let path = dir.join(FILE);
-    std::fs::write(&path, bytes).map_err(io(&path))
+    inside.write(&path, bytes).map_err(io(&path))
 }
