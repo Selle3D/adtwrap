@@ -5,9 +5,16 @@ All notable changes to adtwrap are listed here. The format follows
 
 ## [Unreleased]
 
-Where a company requires approvals, update every packager before adding the first reviewer: an
-older adtwrap refuses a `company.toml` with a list of reviewers. Nothing can be published there
-until the list has a reviewer, and packages approved before are built and approved again.
+## [0.7.0] - 2026-12-28
+
+A package built by an earlier adtwrap is built again before it can be published. Where a
+company requires approvals, update every packager before adding the first reviewer: an older
+adtwrap refuses a `company.toml` with a list of reviewers. Nothing can be published there until
+the list has a reviewer, and packages approved before are built and approved again.
+
+A company folder with links in it: a package whose `Project` or version folder is a link is no
+longer opened, and settings and templates in a linked `.adtwrap` are read-only. Replace such a
+link with the folder itself.
 
 ### Added
 
@@ -24,7 +31,6 @@ until the list has a reviewer, and packages approved before are built and approv
   share, which nothing checks.
 - Intune: the same for adding an app by hand, with "Make upload files" or `adtwrap publish
   intune-files`. The window no longer points to the `.intunewin` on the share.
-
 - Each packager confirms the SignServer address, the signing certificate, the Configuration
   Manager site server and the content share in the company's settings, once and again when
   they change. Anyone who can write in the company folder can change them, and they get the
@@ -44,7 +50,8 @@ until the list has a reviewer, and packages approved before are built and approv
 
 - Links in a package or company folder are not followed when adtwrap writes there, takes
   files into a build, or copies a package to the sandbox. They could lead a write, or a file
-  of the packager's own, somewhere else.
+  of the packager's own, somewhere else. The message names the link.
+- Two builds at the same time that both fetch the toolkit no longer write over each other.
 - The SignServer password goes only to the address the dialog showed, for the package it was
   typed for. A build that stopped early left it waiting for the next one.
 - What a test brings back from the sandbox is limited: the size of the logs and screenshots,
@@ -117,6 +124,23 @@ until the list has a reviewer, and packages approved before are built and approv
   respect an exact name match; `adtwrap cleanup` uses the company's toolkit version; COM5-9
   and LPT4-9 are refused as folder names; a one-number version is not cut out of an
   application's name.
+
+### Security
+
+- A publish to Intune or Configuration Manager, and a required approval, are refused when the
+  detection rules, requirement scripts, install account, dependencies or other delivery
+  settings have changed since the build. Where the company signs its builds, the detection
+  script needs a valid signature too.
+- The toolkit's module files must be signed by the toolkit's own publisher, and the bundled
+  .NET and Json.NET libraries by theirs; any valid signature was enough before. A file no
+  check covers, such as a `.config` that names code to load, is refused.
+- The toolkit's scripts beside the module are compared with the signed copies in full. Text
+  after a signature block marker or on the `AppScriptDate` line was left out.
+- A toolkit version in `company.toml` or a package must be the name of one folder. A path
+  could have a build load someone else's PowerShell module.
+- winget is started only from the user's own WindowsApps folder, not from beside adtwrap or
+  the PATH.
+- A small crafted MSIX manifest can no longer use up the memory.
 
 ## [0.6.0] - 2026-12-03
 

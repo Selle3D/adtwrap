@@ -3,7 +3,7 @@
 A Windows desktop app (and command line) that wraps MSI, MSIX and EXE installers in
 [PSAppDeployToolkit](https://psappdeploytoolkit.com/) v4 packages.
 
-Version 0.6.0. Download the MSI or the portable zip from
+Version 0.7.0. Download the MSI or the portable zip from
 [Releases](https://github.com/Selle3D/adtwrap/releases); see [CHANGELOG.md](CHANGELOG.md) for
 what changed.
 
