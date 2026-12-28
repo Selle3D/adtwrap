@@ -141,6 +141,8 @@ link with the folder itself.
 - winget is started only from the user's own WindowsApps folder, not from beside adtwrap or
   the PATH.
 - A small crafted MSIX manifest can no longer use up the memory.
+- The MSI is not installed over a newer adtwrap, which would take its fixes away. Uninstall the
+  newer one first to go back. The MSI of 0.6.0 and earlier still replaces a newer version.
 
 ## [0.6.0] - 2026-12-03
 
