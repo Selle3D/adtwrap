@@ -561,7 +561,9 @@ Windows 11 includes; the MSI does not download it. Neither file is code-signed y
 Windows may warn when you run them. See [CHANGELOG.md](CHANGELOG.md) for each release.
 
 The script needs the pinned tools `trunk` 0.21.14, `tauri-cli` 2.12.3 and `wasm-bindgen-cli`
-0.2.129 (`cargo install --locked`). It shortens the source paths in the programs and stops if
+0.2.129; `.\tools\Get-BuildTools.ps1 -OutputPath <folder>` fetches them ready-made and checks
+their checksums, and the folder then goes on `PATH`. The Rust version is pinned in
+`rust-toolchain.toml`. The script shortens the source paths in the programs and stops if
 one from the build computer is left. A version tag (`v0.7.0`) makes the same build on GitHub
 (`.github\workflows\release.yml`) and keeps the files with that run; publishing them is done by
 hand.

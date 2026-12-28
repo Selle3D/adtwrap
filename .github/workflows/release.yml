@@ -30,16 +30,16 @@ jobs:
           }
       - name: Toolchain
         run: rustup show active-toolchain
-      # The versions in the README; wasm-bindgen-cli must match the crate (ui\Trunk.toml).
+      # Finished programs with a checksum each, not compiled here (tools\Get-BuildTools.ps1).
       # Trunk and the packaging run offline, so the crates are fetched first.
       - name: Build tools
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
-          cargo install --locked trunk@0.21.14
-          cargo install --locked tauri-cli@2.12.3
-          cargo install --locked wasm-bindgen-cli@0.2.129
+          $tools = Join-Path $env:RUNNER_TEMP 'build-tools'
+          .\tools\Get-BuildTools.ps1 -OutputPath $tools
+          $tools >> $env:GITHUB_PATH
           cargo fetch --locked
           cargo fetch --locked --manifest-path apps\adtwrap-gui\Cargo.toml
       - name: MSI and zip
