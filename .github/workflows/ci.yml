@@ -12,7 +12,8 @@ jobs:
   check:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v5
+      # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - name: Toolchain
         run: rustup show active-toolchain
       - name: Format
@@ -30,7 +31,8 @@ jobs:
       run:
         working-directory: apps/adtwrap-gui
     steps:
-      - uses: actions/checkout@v5
+      # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - name: Front-end placeholder
         run: mkdir ui/dist
       - name: Format
@@ -45,11 +47,14 @@ jobs:
   deny:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - name: cargo-deny
-        uses: EmbarkStudios/cargo-deny-action@v2
+        # v2.1.5
+        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa
       - name: cargo-deny (window)
-        uses: EmbarkStudios/cargo-deny-action@v2
+        # v2.1.5
+        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa
         with:
           manifest-path: apps/adtwrap-gui/Cargo.toml
           arguments: --all-features --config deny.toml

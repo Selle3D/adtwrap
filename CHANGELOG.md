@@ -16,6 +16,11 @@ All notable changes to adtwrap are listed here. The format follows
 
 - The programs no longer contain the source paths of the computer that built them.
 
+### Fixed
+
+- `sha256sum -c SHA256SUMS.txt` works: the file had Windows line endings, which it takes as
+  part of the file names.
+
 ## [0.7.0] - 2026-12-28
 
 A package built by an earlier adtwrap is built again before it can be published. Where a
