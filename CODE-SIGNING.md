@@ -7,7 +7,7 @@ This page says how signing will be done; it will say so here when releases are s
 Until then, compare a download with `SHA256SUMS.txt` in the same release:
 
 ```powershell
-Get-FileHash .\adtwrap_0.7.0_x64_en-US.msi -Algorithm SHA256
+Get-FileHash .\adtwrap_0.7.1_x64_en-US.msi -Algorithm SHA256
 ```
 
 ## What will be signed

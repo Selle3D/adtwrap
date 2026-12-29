@@ -3,7 +3,7 @@
 A Windows desktop app (and command line) that wraps MSI, MSIX and EXE installers in
 [PSAppDeployToolkit](https://psappdeploytoolkit.com/) v4 packages.
 
-Version 0.7.0. Download the MSI or the portable zip from
+Version 0.7.1. Download the MSI or the portable zip from
 [Releases](https://github.com/Selle3D/adtwrap/releases); see [CHANGELOG.md](CHANGELOG.md) for
 what changed.
 
@@ -564,7 +564,7 @@ The script needs the pinned tools `trunk` 0.21.14, `tauri-cli` 2.12.3 and `wasm-
 0.2.129; `.\tools\Get-BuildTools.ps1 -OutputPath <folder>` fetches them ready-made and checks
 their checksums, and the folder then goes on `PATH`. The Rust version is pinned in
 `rust-toolchain.toml`. The script shortens the source paths in the programs and stops if
-one from the build computer is left. A version tag (`v0.7.0`) makes the same build on GitHub
+one from the build computer is left. A version tag (`v0.7.1`) makes the same build on GitHub
 (`.github\workflows\release.yml`) and keeps the files with that run; publishing them is done by
 hand.
 
