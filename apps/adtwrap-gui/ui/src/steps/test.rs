@@ -817,6 +817,9 @@ fn footprint_detail(
     read_only: bool,
 ) -> impl IntoView {
     let lede = match f.verdict {
+        Verdict::Clean if !f.shared.is_empty() => {
+            "Nothing of the package's own is left, compared with before the first step."
+        }
         Verdict::Clean => {
             "Nothing is left of the package: the machine is as it was before the first step."
         }
