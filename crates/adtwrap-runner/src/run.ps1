@@ -199,12 +199,14 @@ function Get-MsixFolder([string]$Exe) {
 }
 
 # What no one starts to use the app.
-$skip = 'unins|uninst|setup|install|update|help|readme|license|crash|report'
+$skip = 'msiexec|unins|uninst|setup|install|update|help|readme|license|crash|report'
 
-# The programs the shortcuts among the added files start.
+# The programs the shortcuts among the added files start. A shortcut that uninstalls the app
+# starts msiexec.exe or a program of any name, so its own name tells as well; the whole word,
+# as an app can be called "... Uninstaller".
 function Get-ShortcutTargets([string[]]$Added) {
     $shell = New-Object -ComObject WScript.Shell
-    foreach ($lnk in $Added | Where-Object { $_ -like '*.lnk' }) {
+    foreach ($lnk in $Added | Where-Object { $_ -like '*.lnk' -and (Split-Path -Leaf $_) -notmatch '\buninstall\b' }) {
         $target = $shell.CreateShortcut($lnk).TargetPath
         if ($target -like '*.exe' -and (Test-Path -LiteralPath $target) -and
             (Split-Path -Leaf $target) -notmatch $skip) { $target }

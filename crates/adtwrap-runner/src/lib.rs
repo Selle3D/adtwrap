@@ -1671,6 +1671,47 @@ mod tests {
     }
 
     #[test]
+    fn a_shortcut_that_uninstalls_is_not_the_app() {
+        let tmp = tempfile::tempdir().unwrap();
+        let from = RUN_PS1.find("$skip = '").unwrap();
+        let to = RUN_PS1
+            .find("# The files a difference from the start says")
+            .unwrap();
+        for exe in ["app.exe", "remover.exe", "RevoUnin.exe"] {
+            std::fs::write(tmp.path().join(exe), "").unwrap();
+        }
+        let file = tmp.path().join("t.ps1");
+        let calls = r#"
+$sh = New-Object -ComObject WScript.Shell
+function Add-Link($Name, $Target) {
+    $l = $sh.CreateShortcut("$PSScriptRoot\$Name.lnk"); $l.TargetPath = $Target; $l.Save()
+    "$PSScriptRoot\$Name.lnk"
+}
+$links = @(
+    (Add-Link 'App weg' "$env:SystemRoot\System32\msiexec.exe"),
+    (Add-Link 'Uninstall App' "$PSScriptRoot\remover.exe"),
+    (Add-Link 'App' "$PSScriptRoot\app.exe"),
+    (Add-Link 'Revo Uninstaller' "$PSScriptRoot\RevoUnin.exe"))
+Get-ShortcutTargets $links | ForEach-Object { Split-Path -Leaf $_ }"#;
+        std::fs::write(&file, format!("{}\n{calls}", &RUN_PS1[from..to])).unwrap();
+        let out = adtwrap_process::powershell_command()
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+            ])
+            .arg(&file)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        let lines: Vec<&str> = said.lines().collect();
+        // `RevoUnin.exe` has "unin" only: the app by its shortcut's name is kept.
+        assert_eq!(lines, ["app.exe", "RevoUnin.exe"]);
+    }
+
+    #[test]
     fn a_deferred_install_says_nothing_about_the_processes_to_close() {
         let tmp = tempfile::tempdir().unwrap();
         let from = RUN_PS1.find("$deferred = 1602").unwrap();

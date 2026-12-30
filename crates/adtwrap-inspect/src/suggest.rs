@@ -579,6 +579,7 @@ pub fn is_helper(name: &str) -> bool {
         "node",
         "java",
         "javaw",
+        "msiexec",
     ];
     GENERIC.contains(&n.as_str())
         || n.starts_with("unins")
@@ -616,7 +617,12 @@ mod tests {
         );
         assert_eq!(short_version("v1.18.4"), "1.18.4");
         assert_eq!(short_version("vlc"), "vlc");
-        assert!(is_helper("cli-64") && is_helper("Python") && !is_helper("blender"));
+        assert!(
+            is_helper("cli-64")
+                && is_helper("Python")
+                && is_helper("msiexec")
+                && !is_helper("blender")
+        );
     }
 
     #[test]

@@ -24,6 +24,9 @@ All notable changes to adtwrap are listed here. The format follows
 - The check `close-running` says so when the install was deferred or cancelled in its dialog,
   instead of advising to add the app to the processes to close, and its text no longer has a
   garbled arrow.
+- The checks no longer take the shortcut that uninstalls an app for the app itself: `launch`
+  passed with `msiexec.exe` started, and "Use what the test found" could have added it to the
+  processes to close.
 
 ### Changed
 
