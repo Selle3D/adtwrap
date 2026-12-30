@@ -237,13 +237,15 @@ Network access in the sandbox is off by default; Settings → Test and sandbox t
   turns it off in the sandbox only, as on most managed computers.
 - **Checks.** `--check` adds scenarios: `uninstall-missing`, `reinstall`, `repair` (removes
   the main program and expects the repair to restore it), `launch` (starts the app on the
-  sandbox desktop and saves a screenshot to `Documentation\screenshots`) and `close-running`
+  sandbox desktop and saves a screenshot to `Documentation\screenshots`; an MSIX is
+  registered for the signed-in user first, as at a logon) and `close-running`
   (installs while the app runs).
 - **Detection.** A first install suggests detection rules from what it added: the uninstall
   entry and the main program's file version. The Detection step offers them, and "Use what
   the test found" (or `adtwrap test --apply-findings`) puts the uninstall entry in place of
   the placeholder an EXE package starts with and gives `Uninstall-ADTApplication` the name
-  the entry really has.
+  the entry really has. A package that names no processes to close gets the programs the
+  install added.
 - **Cleanup.** When an uninstall leaves something behind, Test → "Clean up what the
   uninstall left" (or `adtwrap cleanup [--apply]`) offers Post-Uninstall steps for what is
   the package's own: folders and keys named after the vendor or app, values named so,

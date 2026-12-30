@@ -135,6 +135,10 @@ pub struct StepResult {
     /// A screenshot of the sandbox desktop in the output folder (`launch`).
     #[serde(default)]
     pub screenshot: Option<String>,
+    /// The programs an install added that people start: the file names of its shortcuts'
+    /// targets and of its main program (sandbox only).
+    #[serde(default)]
+    pub programs: Vec<String>,
 }
 
 /// Receives one line of progress or log at a time.
@@ -203,6 +207,7 @@ pub fn run_local(
             check_passed: None,
             check_detail: None,
             screenshot: None,
+            programs: Vec::new(),
         });
     }
     Ok(out)
@@ -1556,6 +1561,57 @@ mod tests {
             .output()
             .unwrap();
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "0");
+    }
+
+    /// The app of an MSIX is the one its manifest names, not the largest program in it.
+    #[test]
+    fn the_app_of_an_msix_is_read_from_its_manifest() {
+        let tmp = tempfile::tempdir().unwrap();
+        let folder = tmp.path().join("Contoso.Notes_1.0.0.0_x64__8wekyb3d8bbwe");
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(
+            folder.join("AppxManifest.xml"),
+            r#"<Package xmlns="urn:a" xmlns:uap="urn:b"><Applications>
+<Application Id="Host" Executable="Host.exe"><uap:VisualElements AppListEntry="none" /></Application>
+<Application Id="App" Executable="bin\Notes.exe"><uap:VisualElements DisplayName="Notes" /></Application>
+</Applications></Package>"#,
+        )
+        .unwrap();
+        let from = RUN_PS1.find("function Get-MsixApp").unwrap();
+        let to = RUN_PS1.find("# What no one starts").unwrap();
+        let script = format!(
+            "{}\n$a = Get-MsixApp '{}'; \"$($a.Family)|$($a.Id)|$($a.Exe)\"\n\
+             \"$(Get-MsixApp 'C:\\none')|$(Get-MsixFolder \"$env:ProgramFiles\\WindowsApps\\A_1\\b\\c.exe\")|$(Get-MsixFolder 'C:\\x\\c.exe')\"",
+            &RUN_PS1[from..to],
+            folder.display()
+        );
+        let file = tmp.path().join("t.ps1");
+        std::fs::write(&file, script).unwrap();
+        let out = adtwrap_process::powershell_command()
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+            ])
+            .arg(&file)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        let lines: Vec<&str> = said.lines().collect();
+        assert_eq!(
+            lines.len(),
+            2,
+            "{said} {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            lines[0].starts_with("Contoso.Notes_8wekyb3d8bbwe|App|")
+                && lines[0].ends_with(r"\bin\Notes.exe"),
+            "{said}"
+        );
+        assert!(lines[1].ends_with(r"\WindowsApps\A_1|"), "{said}");
     }
 
     /// A stand-in launcher: `whoami.exe` rejects the arguments, so the run must report its

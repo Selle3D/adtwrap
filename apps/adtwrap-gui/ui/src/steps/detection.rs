@@ -526,7 +526,7 @@ fn suggestions(c: Ctx) -> impl IntoView {
             .unwrap_or_default();
         c.confirm(
             "Use what the test found",
-            format!("Detection gets a rule for the uninstall entry the test found ({names}), in place of the placeholder rule or as the first rule, and the Uninstall-ADTApplication steps of the uninstall look for its name. Rules you wrote yourself stay."),
+            format!("Detection gets a rule for the uninstall entry the test found ({names}), in place of the placeholder rule or as the first rule, and the Uninstall-ADTApplication steps of the uninstall look for its name. When Behaviour closes no processes yet, it closes the programs the install added. Rules you wrote yourself stay."),
             "Add the rule",
             apply_findings,
         );

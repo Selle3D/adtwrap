@@ -169,6 +169,9 @@ pub struct TestRun {
     /// The entries a first install added to Add/Remove Programs.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub uninstall_entries: Vec<adtwrap_types::footprint::UninstallEntry>,
+    /// The programs a first install added that people start, by file name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub programs: Vec<String>,
     /// The run's logs zipped (Windows Sandbox only), relative to `Documentation`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub logs: Option<String>,
@@ -1622,6 +1625,7 @@ mod tests {
             screenshot: None,
             suggestions: vec![],
             uninstall_entries: vec![],
+            programs: vec![],
             logs: logs.map(str::to_string),
         };
         let mut i = info(false, false, false);
@@ -1690,6 +1694,7 @@ mod tests {
             screenshot: None,
             suggestions: vec![],
             uninstall_entries: vec![],
+            programs: vec![],
             logs: None,
         };
         i.tests = vec![
@@ -1785,6 +1790,7 @@ mod tests {
             screenshot: None,
             suggestions: vec![],
             uninstall_entries: vec![],
+            programs: vec![],
             logs: None,
         }];
         let r = packaging_report(&project(), &i).unwrap();

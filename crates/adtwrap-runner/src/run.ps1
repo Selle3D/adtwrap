@@ -153,24 +153,78 @@ if ($footprint) {
     }
 }
 
-# Checks (a step's `check`) need the app's main program: the target of a shortcut the
-# package added, else the largest program it added under Program Files. Both come from what
-# differs from the start, so they need the footprint.
+# The app in an MSIX package's folder under WindowsApps, read from its manifest: the first one
+# the Start menu shows that is a program. Frameworks and resource packages have none.
+function Get-MsixApp([string]$Folder) {
+    $file = Join-Path $Folder 'AppxManifest.xml'
+    if (-not (Test-Path -LiteralPath $file)) { return $null }
+    $xml = New-Object System.Xml.XmlDocument
+    $xml.XmlResolver = $null
+    $xml.Load($file)
+    foreach ($app in $xml.SelectNodes("//*[local-name()='Application']")) {
+        $exe = $app.GetAttribute('Executable')
+        $shown = $app.SelectSingleNode("*[local-name()='VisualElements']")
+        if (-not $exe -or ($shown -and $shown.GetAttribute('AppListEntry') -eq 'none')) { continue }
+        # The folder is named Name_Version_Architecture_Resource_Publisher.
+        $parts = (Split-Path -Leaf $Folder) -split '_'
+        return [pscustomobject]@{
+            Exe    = Join-Path $Folder $exe
+            Family = "$($parts[0])_$($parts[-1])"
+            Id     = $app.GetAttribute('Id')
+        }
+    }
+    return $null
+}
+
+# The MSIX package's folder a program is in; nothing for any other program.
+function Get-MsixFolder([string]$Exe) {
+    $root = "$env:ProgramFiles\WindowsApps\"
+    if ($Exe -like "$root*\*") { return $root + $Exe.Substring($root.Length).Split('\')[0] }
+}
+
+# What no one starts to use the app.
+$skip = 'unins|uninst|setup|install|update|help|readme|license|crash|report'
+
+# The programs the shortcuts among the added files start.
+function Get-ShortcutTargets([string[]]$Added) {
+    $shell = New-Object -ComObject WScript.Shell
+    foreach ($lnk in $Added | Where-Object { $_ -like '*.lnk' }) {
+        $target = $shell.CreateShortcut($lnk).TargetPath
+        if ($target -like '*.exe' -and (Test-Path -LiteralPath $target) -and
+            (Split-Path -Leaf $target) -notmatch $skip) { $target }
+    }
+}
+
+# The files a difference from the start says were added.
+function Get-AddedFiles([string]$Difference) {
+    @(Get-Content -LiteralPath $Difference | Where-Object { $_ -like "+`tF`t*" } |
+        ForEach-Object { ($_ -split "`t")[2] })
+}
+
+# Checks (a step's `check`) need the app's main program: the app of an MSIX the package
+# provisions, else the target of a shortcut the package added, else the largest program it
+# added under Program Files. All come from what differs from the start, so they need the
+# footprint.
 function Find-MainProgram {
     if (-not $footprint) { return $null }
     $last = (Get-Content -LiteralPath $lastFile -ErrorAction SilentlyContinue | Select-Object -First 1)
     if (-not $last -or $last -eq 'start') { return $null }
     $now = Join-Path $env:TEMP 'adtwrap-now.tsv'
     & $snapshot diff start $last -Out $now | Out-Null
-    $added = @(Get-Content -LiteralPath $now | Where-Object { $_ -like "+`tF`t*" } |
-        ForEach-Object { ($_ -split "`t")[2] })
-    $skip = 'unins|uninst|setup|install|update|help|readme|license|crash|report'
-    $shell = New-Object -ComObject WScript.Shell
-    foreach ($lnk in $added | Where-Object { $_ -like '*.lnk' }) {
-        $target = $shell.CreateShortcut($lnk).TargetPath
-        if ($target -like '*.exe' -and (Test-Path -LiteralPath $target) -and
-            (Split-Path -Leaf $target) -notmatch $skip) { return $target }
+    return Select-MainProgram (Get-AddedFiles $now)
+}
+
+function Select-MainProgram([string[]]$added) {
+    # Only when the package provisions one: Windows can update its own apps meanwhile.
+    if (Select-String -LiteralPath 'C:\adtwrap\package\Invoke-AppDeployToolkit.ps1' -Pattern 'Add-AppxProvisionedPackage' -SimpleMatch -Quiet) {
+        $folders = $added | Where-Object { $_ -like '*\AppxManifest.xml' } | ForEach-Object { Get-MsixFolder $_ } | Select-Object -Unique
+        foreach ($folder in $folders) {
+            $app = Get-MsixApp $folder
+            if ($app) { return $app.Exe }
+        }
     }
+    $target = Get-ShortcutTargets $added | Select-Object -First 1
+    if ($target) { return $target }
     $roots = @($env:ProgramFiles, ${env:ProgramFiles(x86)}) | Where-Object { $_ }
     $exe = $added | Where-Object {
         $path = $_
@@ -211,6 +265,13 @@ function Start-AsUser([string]$Exe, [string]$Arguments, [string]$WorkingDirector
     Register-ScheduledTask -TaskName $name -Action $action -Principal $principal -Force | Out-Null
     Start-ScheduledTask -TaskName $name
     return $name
+}
+
+# Runs a script as the signed-in user without a window. A console window of its own would open
+# in Windows Terminal where that is installed, and count as the app when it is the one tested.
+function Start-ScriptAsUser([string]$Script) {
+    $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($Script))
+    return Start-AsUser 'conhost.exe' "--headless powershell.exe -NoProfile -EncodedCommand $encoded"
 }
 
 # How long a deployment step may take before it is stopped: an uninstaller waiting for an
@@ -293,8 +354,43 @@ function Remove-UserTask([string]$Name) {
     Unregister-ScheduledTask -TaskName $Name -Confirm:$false -ErrorAction SilentlyContinue
 }
 
+# Starts the app's main program on the sandbox desktop. An MSIX app is registered for the user
+# first, as Windows does with a provisioned one at the next logon, and started as from the
+# Start menu: run by its path it would not be the app Windows installed.
+function Start-MainProgram([string]$Exe) {
+    $folder = Get-MsixFolder $Exe
+    $app = if ($folder) { Get-MsixApp $folder }
+    if (-not $app) { return Start-AsUser $Exe }
+    $said = "C:\Users\Public\adtwrap-$([guid]::NewGuid().ToString('N')).txt"
+    $script = @"
+try {
+    if (-not (Get-AppxPackage | Where-Object { `$_.PackageFamilyName -eq '$($app.Family)' })) {
+        Add-AppxPackage -RegisterByFamilyName -MainPackage '$($app.Family)' -ErrorAction Stop
+    }
+    `$said = 'ok'
+} catch { `$said = "`$_" }
+Set-Content -LiteralPath '$said' -Value `$said
+"@
+    $task = Start-ScriptAsUser $script
+    $why = $null
+    for ($i = 0; $i -lt 120 -and -not $why; $i++) {
+        Start-Sleep -Milliseconds 500
+        $why = Get-Content -LiteralPath $said -Raw -ErrorAction SilentlyContinue
+    }
+    Remove-UserTask $task
+    Remove-Item -LiteralPath $said -Force -ErrorAction SilentlyContinue
+    if (-not $why) { throw "Windows did not register $($app.Family) for the user within a minute" }
+    if ($why.Trim() -ne 'ok') { throw "Windows does not register $($app.Family) for the user: $($why.Trim())" }
+    return Start-AsUser 'explorer.exe' "shell:AppsFolder\$($app.Family)!$($app.Id)"
+}
+
+# The processes of a program; for an MSIX app, any of its package's: the program its manifest
+# names can be one that starts another and ends.
 function Get-Running([string]$Exe) {
-    @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $Exe })
+    $folder = Get-MsixFolder $Exe
+    @(Get-Process -ErrorAction SilentlyContinue | Where-Object {
+            $_.Path -eq $Exe -or ($folder -and $_.Path -like "$folder\*")
+        })
 }
 
 # Waits up to $Seconds for a started program to show up, then $Settle seconds more so one
@@ -318,8 +414,7 @@ Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 `$g.CopyFromScreen(`$b.Left, `$b.Top, 0, 0, `$bmp.Size)
 `$bmp.Save('$File', [System.Drawing.Imaging.ImageFormat]::Png)
 "@
-    $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($script))
-    $task = Start-AsUser 'powershell.exe' "-NoProfile -WindowStyle Hidden -EncodedCommand $encoded"
+    $task = Start-ScriptAsUser $script
     for ($i = 0; $i -lt 20 -and -not (Test-Path -LiteralPath $File); $i++) { Start-Sleep -Milliseconds 500 }
     Start-Sleep -Seconds 1
     Remove-UserTask $task
@@ -407,7 +502,7 @@ foreach ($step in $list) {
     }
     if ($program -and $check -eq 'close_running') {
         try {
-            $task = Start-AsUser $program
+            $task = Start-MainProgram $program
             $running = Wait-Running $program 15 2
             Remove-UserTask $task
             Write-Output "adtwrap: started $program before the step ($($running.Count) running)"
@@ -419,7 +514,7 @@ foreach ($step in $list) {
     if ($program -and $check -eq 'launch') {
         try {
             Write-Output "adtwrap: starting $program on the sandbox desktop"
-            $task = Start-AsUser $program
+            $task = Start-MainProgram $program
             # Long enough for the window to draw before the screenshot.
             $running = Wait-Running $program 20 3
             Remove-UserTask $task
@@ -549,6 +644,14 @@ foreach ($step in $list) {
         Set-Content -LiteralPath $lastFile -Value $name
     }
 
+    # The programs an install added that people start: the processes to close.
+    $programs = @()
+    if ($recorded -and $step.kind -eq 'Install' -and -not $previous) {
+        $added = Get-AddedFiles (Join-Path $snapDir "$number-start.tsv")
+        $programs = @(@(Select-MainProgram $added) + @(Get-ShortcutTargets $added | Where-Object { $_ -in $added }) |
+            Where-Object { $_ } | ForEach-Object { Split-Path -Leaf $_ } | Select-Object -Unique)
+    }
+
     $results += [pscustomobject]@{
         number             = $number
         kind               = [string]$step.kind
@@ -563,8 +666,9 @@ foreach ($step in $list) {
         check_passed       = $passed
         check_detail       = $detail
         screenshot         = $screenshot
+        programs           = $programs
     }
-    ConvertTo-Json -InputObject @($results) | Set-Content -LiteralPath (Join-Path $out 'results.json') -Encoding UTF8
+    ConvertTo-Json -InputObject @($results) -Depth 4 | Set-Content -LiteralPath (Join-Path $out 'results.json') -Encoding UTF8
     $number++
 }
 if ($results.Count -eq 0) {

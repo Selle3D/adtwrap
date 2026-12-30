@@ -45,7 +45,7 @@ mod suggest;
 mod transform;
 pub use framework::{Framework, FrameworkOption, by_name as framework_by_name, with_option};
 pub use icon::from_ico as ico_to_png;
-pub use suggest::{Provenance, suggest};
+pub use suggest::{Provenance, is_helper, suggest};
 pub use transform::read_transform;
 
 #[derive(Debug, thiserror::Error)]

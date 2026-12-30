@@ -12,6 +12,16 @@ All notable changes to adtwrap are listed here. The format follows
   error and the app then does not start. "Add prerequisite…" and `adtwrap prerequisite add`
   take the framework's `.appx` or `.msix` and add it to the step that installs the MSIX.
 
+### Fixed
+
+- Processes to close: an MSI's programs with a shortcut come first. LibreOffice's `soffice`
+  was left out, as only eight are proposed and they were taken in alphabetical order. An EXE
+  does not tell its programs, so "Use what the test found" and `adtwrap test
+  --apply-findings` fill an empty list with those the install added, such as `vlc`.
+- The checks `launch` and `close-running` start an MSIX app as the Start menu does, with the
+  program its manifest names. They started the largest program in the package before
+  (`OpenConsole.exe` for Windows Terminal), which said nothing about the app.
+
 ## [0.7.1] - 2026-12-29
 
 What adtwrap does is the same as in 0.7.0. A package built by an earlier adtwrap is built again

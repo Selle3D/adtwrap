@@ -193,10 +193,10 @@ pub fn suggest(info: &InstallerInfo) -> Proposal {
         );
     }
 
-    // Processes to close: the executables an MSI installs, minus the obvious helpers.
-    let procs: Vec<ProcessToClose> = info
-        .executables
-        .iter()
+    // Processes to close: the executables an MSI installs, minus the obvious helpers. Only
+    // some of a large suite's fit, so those people start come first.
+    let procs: Vec<ProcessToClose> = by_use(info)
+        .into_iter()
         .map(|e| {
             e.trim_end_matches(".exe")
                 .trim_end_matches(".EXE")
@@ -518,7 +518,40 @@ fn name_from_file(file_name: &str) -> Option<(String, Option<String>)> {
     (!name.is_empty()).then(|| (name.join(" "), version))
 }
 
-fn is_helper(name: &str) -> bool {
+/// The installer's executables, those with the most shortcuts first, then those named like
+/// the product, then the others in their order.
+fn by_use(info: &InstallerInfo) -> Vec<&String> {
+    let plain = |s: &str| -> String {
+        s.chars()
+            .filter(char::is_ascii_alphanumeric)
+            .collect::<String>()
+            .to_ascii_lowercase()
+    };
+    let product = plain(info.product_name.as_deref().unwrap_or_default());
+    let mut out: Vec<&String> = info.executables.iter().collect();
+    out.sort_by_cached_key(|e| {
+        let shortcuts = info
+            .shortcuts
+            .iter()
+            .filter(|s| {
+                // `[INSTALLDIR]app.exe`, `[INSTALLDIR]\\app.exe` or `app.exe`.
+                let target = s.target.trim_matches('"');
+                target
+                    .rsplit(['\\', '/', ']'])
+                    .next()
+                    .is_some_and(|t| t.eq_ignore_ascii_case(e))
+            })
+            .count();
+        let name = plain(e.rsplit_once('.').map_or(e.as_str(), |(n, _)| n));
+        let product = name.len() > 2 && product.contains(&name);
+        (std::cmp::Reverse(shortcuts), !product)
+    });
+    out
+}
+
+/// Whether a program without its extension is a helper (an uninstaller, an updater) or one
+/// that other apps run as well: not a process to close for this app.
+pub fn is_helper(name: &str) -> bool {
     let n = name.to_ascii_lowercase();
     // Python's launcher stubs and interpreters that apps carry: closing every `cli` or
     // `python` would close other programs.
@@ -602,6 +635,42 @@ mod tests {
     #[test]
     fn helpers_are_not_processes_to_close() {
         assert!(is_helper("Uninstall") && is_helper("unins000") && !is_helper("7zFM"));
+    }
+
+    /// LibreOffice: its main program comes after eight others in the alphabet.
+    #[test]
+    fn programs_people_start_are_closed_before_the_others() {
+        let mut info = InstallerInfo::new(
+            InstallerKind::Msi,
+            std::path::Path::new("office.msi"),
+            0,
+            String::new(),
+        );
+        info.product_name = Some("Contoso Writer 2".into());
+        info.executables = [
+            "a1", "a2", "a3", "a4", "a5", "a6", "a7", "a8", "scalc", "soffice", "Writer",
+        ]
+        .map(|n| format!("{n}.exe"))
+        .to_vec();
+        info.shortcuts = [
+            r"[LO_progr]\soffice.exe",
+            "[LO_progr]SOFFICE.EXE",
+            "scalc.exe",
+            r"[LO_progr]\a1.exe.txt",
+        ]
+        .map(|target| adtwrap_types::SourceShortcut {
+            name: "x".into(),
+            location: "Start menu".into(),
+            target: target.into(),
+            advertised: false,
+        })
+        .to_vec();
+        let procs = suggest(&info).project.behaviour.processes_to_close;
+        let names: Vec<&str> = procs.iter().map(ProcessToClose::name).collect();
+        assert_eq!(
+            names,
+            ["soffice", "scalc", "Writer", "a1", "a2", "a3", "a4", "a5"]
+        );
     }
 
     #[test]

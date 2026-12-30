@@ -9,7 +9,7 @@ use adtwrap_gen::docs::{self, CheckResult, DocsInfo, TestRun};
 use adtwrap_runner::footprint::{self, Ignore};
 use adtwrap_runner::{Step, StepResult};
 use adtwrap_types::footprint::{DetectionSuggestion, Footprint, UninstallEntry, Verdict};
-use adtwrap_types::{DetectionRule, ParamValue, Project};
+use adtwrap_types::{DetectionRule, ParamValue, ProcessToClose, Project};
 use adtwrap_workspace::{Company, PackagePath, Settings};
 use serde::{Deserialize, Serialize};
 
@@ -384,6 +384,12 @@ pub(crate) fn to_run(r: StepResult, rec: &Recording<'_>, log: Log<'_>) -> TestRu
         .and_then(|out| adtwrap_runner::open_screenshot(out, &r))
         .and_then(|from| keep_screenshot(from, rec, r.number));
     let earlier = rec.earlier.unwrap_or("earlier version");
+    // As for the suggestions: what a first install of this version added.
+    let programs = if first_install(&r) {
+        r.programs
+    } else {
+        Vec::new()
+    };
     let kind = if r.previous {
         format!("{} {earlier} (earlier version)", r.kind)
     } else {
@@ -415,6 +421,7 @@ pub(crate) fn to_run(r: StepResult, rec: &Recording<'_>, log: Log<'_>) -> TestRu
         screenshot,
         suggestions,
         uninstall_entries,
+        programs,
         logs: None,
     }
 }
@@ -834,8 +841,7 @@ fn step_footprint(
     let ignore = with_log_dirs(out, ignore);
     let mut fp = footprint::build(&entries, &ignore, judge);
     fp.file = path.display().to_string();
-    let first_install = r.kind.eq_ignore_ascii_case("Install") && !r.previous && r.check.is_none();
-    let (suggestions, uninstall) = if first_install {
+    let (suggestions, uninstall) = if first_install(r) {
         (
             footprint::suggest_detection(&entries),
             footprint::uninstall_entries(&entries),
@@ -844,6 +850,10 @@ fn step_footprint(
         (Vec::new(), Vec::new())
     };
     Some((fp, suggestions, uninstall))
+}
+
+fn first_install(r: &StepResult) -> bool {
+    r.kind.eq_ignore_ascii_case("Install") && !r.previous && r.check.is_none()
 }
 
 /// `ignore` and the folders the toolkit logs to in this run, which `run.ps1` reads from the
@@ -866,8 +876,9 @@ const PLACEHOLDER_KEY: &str = "<key written by the installer>";
 
 /// Uses what the last sandbox test found for the package: its uninstall entry as the
 /// detection rule (in place of the proposal's placeholder) and its display name for
-/// `Uninstall-ADTApplication` when the name from the installer would not find it. Saves the
-/// project when something changed; says what it did or why not.
+/// `Uninstall-ADTApplication` when the name from the installer would not find it, and the
+/// programs it added as the processes to close when the package names none. Saves the project
+/// when something changed; says what it did or why not.
 pub fn apply_test_findings(company: &Company, project_dir: &Path) -> Result<Vec<String>> {
     let pd = ProjectDir::open(project_dir)?;
     let _lock = crate::hold(&pd.root, &Env::current())?;
@@ -878,11 +889,56 @@ pub fn apply_test_findings(company: &Company, project_dir: &Path) -> Result<Vec<
         ]);
     };
     let mut project = pd.project.clone();
-    let notes = apply_findings(&mut project, &run.uninstall_entries, &run.when);
+    let mut notes = apply_findings(&mut project, &run.uninstall_entries, &run.when);
+    notes.extend(close_programs(&mut project, &run.programs));
     if project != pd.project {
         crate::project::save_project(&pd.root, &project)?;
     }
     Ok(notes)
+}
+
+/// Fills an empty list of processes to close with the programs a test install added: nothing
+/// in an EXE tells them beforehand. A list of the packager's own stays as it is.
+fn close_programs(project: &mut Project, programs: &[String]) -> Option<String> {
+    let mut found: Vec<&str> = Vec::new();
+    for p in programs {
+        // The sandbox wrote these: only what can be a program's name counts.
+        let name = match p.rsplit_once('.') {
+            Some((n, e)) if e.eq_ignore_ascii_case("exe") => n.trim(),
+            _ => continue,
+        };
+        if name.is_empty()
+            || name.chars().count() > 100
+            || name.contains(|c: char| c.is_control() || r#"\/:*?"<>|[]"#.contains(c))
+            || adtwrap_inspect::is_helper(name)
+            || found.iter().any(|f| f.eq_ignore_ascii_case(name))
+        {
+            continue;
+        }
+        found.push(name);
+    }
+    found.truncate(8);
+    let list = &mut project.behaviour.processes_to_close;
+    if list.is_empty() {
+        if found.is_empty() {
+            return None;
+        }
+        *list = found
+            .iter()
+            .map(|n| ProcessToClose::Name((*n).to_string()))
+            .collect();
+        return Some(format!(
+            "Behaviour now closes {} before the install and the uninstall",
+            found.join(", ")
+        ));
+    }
+    found.retain(|n| !list.iter().any(|p| p.name().eq_ignore_ascii_case(n)));
+    (!found.is_empty()).then(|| {
+        format!(
+            "The test also found {}, which Behaviour does not close; add what people have open",
+            found.join(", ")
+        )
+    })
 }
 
 fn apply_findings(project: &mut Project, entries: &[UninstallEntry], when: &str) -> Vec<String> {
@@ -1395,6 +1451,7 @@ mod tests {
             check_passed: None,
             check_detail: None,
             screenshot: None,
+            programs: Vec::new(),
         }
     }
 
@@ -1614,6 +1671,33 @@ mod tests {
         assert_eq!(p, again);
     }
 
+    #[test]
+    fn the_programs_a_test_found_fill_an_empty_close_list() {
+        let list = |p: &Project| -> Vec<String> {
+            let l = &p.behaviour.processes_to_close;
+            l.iter().map(|x| x.name().to_string()).collect()
+        };
+        let found = [
+            "vlc.exe",
+            "VLC.EXE",
+            "uninstall.exe",
+            "a*.exe",
+            "x.cmd",
+            ".exe",
+        ]
+        .map(String::from);
+        let mut p = exe_project("VLC");
+        assert_eq!(close_programs(&mut p, &[]), None);
+        let note = close_programs(&mut p, &found).unwrap();
+        assert!(note.contains("closes vlc before"), "{note}");
+        assert_eq!(list(&p), ["vlc"]);
+        // Again: nothing more to do, and a list of one's own is only told what it lacks.
+        assert_eq!(close_programs(&mut p, &found), None);
+        let note = close_programs(&mut p, &["Player.exe".into()]).unwrap();
+        assert!(note.contains("also found Player"), "{note}");
+        assert_eq!(list(&p), ["vlc"]);
+    }
+
     /// An installer that registers a quiet uninstall gets it run as it is.
     #[test]
     fn a_registered_quiet_uninstall_wins_over_guessed_switches() {
@@ -1831,6 +1915,7 @@ mod tests {
             screenshot: None,
             suggestions: Vec::new(),
             uninstall_entries: Vec::new(),
+            programs: Vec::new(),
             logs: None,
         };
         record(&p, std::slice::from_ref(&run)).unwrap();

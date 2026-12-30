@@ -175,7 +175,8 @@ enum Command {
         #[arg(long, value_enum, value_delimiter = ',')]
         check: Vec<CheckArg>,
         /// Sandbox only: use what the install showed: its uninstall entry as the detection
-        /// rule in place of the proposal's placeholder, and its name for the uninstall.
+        /// rule in place of the proposal's placeholder, its name for the uninstall, and the programs
+        /// it added as the processes to close when the package names none.
         #[arg(long)]
         apply_findings: bool,
         /// Sandbox only: leave the package's prerequisites to the package, to see it
