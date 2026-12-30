@@ -838,8 +838,17 @@ fn step_footprint(
     let since_start = judge || r.kind.eq_ignore_ascii_case("Snapshot");
     let (path, text) = adtwrap_runner::step_difference(out, r.number, since_start)?;
     let entries = footprint::parse(&text);
-    let ignore = with_log_dirs(out, ignore);
+    let mut ignore = with_log_dirs(out, ignore);
+    let mut shared = Vec::new();
+    if judge {
+        let names = adtwrap_runner::frameworks(out, r.number);
+        for (name, pattern) in footprint::added_frameworks(&entries, &names) {
+            ignore.add_pattern(&pattern);
+            shared.push(name);
+        }
+    }
     let mut fp = footprint::build(&entries, &ignore, judge);
+    fp.shared = shared;
     fp.file = path.display().to_string();
     let (suggestions, uninstall) = if first_install(r) {
         (
@@ -1257,9 +1266,14 @@ pub fn footprint_summary(kind: &str, fp: &Footprint) -> String {
         .map(|(c, n)| format!("{n} {}", c.label().to_lowercase()))
         .collect::<Vec<_>>()
         .join(", ");
+    let shared = if fp.shared.is_empty() {
+        String::new()
+    } else {
+        format!(" (shared frameworks stay: {})", fp.shared.join(", "))
+    };
     match fp.verdict {
-        Verdict::Clean => format!("adtwrap: {kind}: clean, nothing left behind"),
-        Verdict::LeftBehind => format!("adtwrap: {kind}: left behind: {counts}"),
+        Verdict::Clean => format!("adtwrap: {kind}: clean, nothing left behind{shared}"),
+        Verdict::LeftBehind => format!("adtwrap: {kind}: left behind: {counts}{shared}"),
         Verdict::Changes if counts.is_empty() => format!("adtwrap: {kind}: changed nothing"),
         Verdict::Changes => format!("adtwrap: {kind}: changed {counts}"),
     }
@@ -1770,6 +1784,43 @@ mod tests {
         let notes = apply_findings(&mut p, &entries, "now");
         assert_eq!(p, before);
         assert!(notes[0].contains("several uninstall entries"));
+    }
+
+    /// Windows Terminal: UI.Xaml may stay for other apps, its own files may not.
+    #[test]
+    fn a_framework_that_stays_is_named_and_not_judged() {
+        let tmp = tempfile::tempdir().unwrap();
+        let out = tmp.path();
+        std::fs::create_dir(out.join("snap")).unwrap();
+        let ui = "Contoso.Ui.2_2.8.0.0_x64__8wekyb3d8bbwe";
+        let app = "Contoso.App_1.0.0.0_x64__8wekyb3d8bbwe";
+        let folder = |name: &str| {
+            let d = format!(r"C:\Program Files\WindowsApps\{name}");
+            format!("+\tD\t{d}\t\n+\tF\t{d}\\AppxManifest.xml\t1|2\n")
+        };
+        // Names that are no package's folder, or that were not added, count for nothing.
+        std::fs::write(
+            out.join("frameworks-2.txt"),
+            format!(
+                "\u{feff}{}\r\n*_*_*_*_*\r\nOther_1_x64__a\r\n",
+                ui.to_lowercase()
+            ),
+        )
+        .unwrap();
+        let mut r = step("Uninstall", 2);
+        r.footprint = true;
+        let judge = |text: String| {
+            std::fs::write(out.join(r"snap").join("2-start.tsv"), text).unwrap();
+            step_footprint(out, &r, &Ignore::default()).unwrap().0
+        };
+        let fp = judge(folder(ui));
+        assert_eq!(fp.verdict, Verdict::Clean, "{:?}", fp.lines);
+        assert_eq!(fp.shared, [ui.to_lowercase()]);
+        assert!(footprint_summary("Uninstall", &fp).contains("shared frameworks stay"));
+        let fp = judge(folder(ui) + &folder(app));
+        assert_eq!(fp.verdict, Verdict::LeftBehind);
+        assert_eq!(fp.lines.len(), 1);
+        assert!(fp.lines[0].item.ends_with(app));
     }
 
     #[test]

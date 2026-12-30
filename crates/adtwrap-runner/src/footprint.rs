@@ -339,8 +339,33 @@ pub fn build(entries: &[Entry], ignore: &Ignore, judge: bool) -> Footprint {
         lines,
         more: u32::try_from(more).unwrap_or(u32::MAX),
         ignored: u32::try_from(ignored.len()).unwrap_or(u32::MAX),
+        shared: Vec::new(),
         file: String::new(),
     }
+}
+
+/// Which of `frameworks` (MSIX package folders the sandbox says hold a framework) the
+/// difference added under WindowsApps, each with the ignore pattern for its folder.
+pub fn added_frameworks(entries: &[Entry], frameworks: &[String]) -> Vec<(String, String)> {
+    const ROOT: &str = r"C:\Program Files\WindowsApps\";
+    let mut out: Vec<(String, String)> = Vec::new();
+    for name in frameworks {
+        // The sandbox wrote the names: only a package's folder goes into a pattern.
+        let plain = name.split('_').count() == 5
+            && name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '~'));
+        let folder = format!("{ROOT}{name}");
+        if plain
+            && !out.iter().any(|(n, _)| n.eq_ignore_ascii_case(name))
+            && entries.iter().any(|e| {
+                e.kind == 'D' && e.change == Change::Added && e.item.eq_ignore_ascii_case(&folder)
+            })
+        {
+            out.push((name.clone(), format!(r"file:{folder}\*")));
+        }
+    }
+    out
 }
 
 /// The entries an install's difference added to Add/Remove Programs, machine-wide or per

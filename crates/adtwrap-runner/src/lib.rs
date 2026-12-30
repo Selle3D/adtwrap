@@ -1212,23 +1212,31 @@ pub fn read_results(out: &Path) -> Result<Vec<StepResult>> {
     serde_json::from_str(text).map_err(|e| Error::Other(format!("{}: {e}", path.display())))
 }
 
-/// The most lines and bytes `log-dirs.txt` may hold: a package logs to a folder or two.
-const MAX_LOG_DIRS: usize = 32;
-const MAX_LOG_DIRS_SIZE: u64 = 64 << 10;
+/// The most lines and bytes a list the sandbox writes may hold: a package logs to a folder or
+/// two and brings a few frameworks.
+const MAX_LIST: usize = 32;
+const MAX_LIST_SIZE: u64 = 64 << 10;
 
 /// The folders the toolkit logged to in the run or step with the output folder `out`, as
-/// `run.ps1` wrote them. The sandbox can write there too, so no link is followed, and a file
-/// larger than a list of folders is no list.
+/// `run.ps1` wrote them.
 pub fn log_dirs(out: &Path) -> Vec<String> {
-    let Some(file) = no_follow::open(out, "log-dirs.txt") else {
+    read_list(out, "log-dirs.txt")
+}
+
+/// The folders under WindowsApps that hold an MSIX framework after step `number`.
+pub fn frameworks(out: &Path, number: u32) -> Vec<String> {
+    read_list(out, &format!("frameworks-{number}.txt"))
+}
+
+/// A short list `run.ps1` wrote in `out`. The sandbox can write there too, so no link is
+/// followed, and a file larger than a list of folders is no list.
+fn read_list(out: &Path, name: &str) -> Vec<String> {
+    let Some(file) = no_follow::open(out, name) else {
         return Vec::new();
     };
     let mut buf = Vec::new();
-    if file
-        .take(MAX_LOG_DIRS_SIZE + 1)
-        .read_to_end(&mut buf)
-        .is_err()
-        || buf.len() as u64 > MAX_LOG_DIRS_SIZE
+    if file.take(MAX_LIST_SIZE + 1).read_to_end(&mut buf).is_err()
+        || buf.len() as u64 > MAX_LIST_SIZE
     {
         return Vec::new();
     }
@@ -1236,7 +1244,7 @@ pub fn log_dirs(out: &Path) -> Vec<String> {
         .lines()
         .map(|l| l.trim().trim_start_matches('\u{feff}').to_string())
         .filter(|l| !l.is_empty())
-        .take(MAX_LOG_DIRS)
+        .take(MAX_LIST)
         .collect()
 }
 
@@ -1316,8 +1324,8 @@ mod tests {
             assert_eq!(log_dirs(tmp.path()), [r"C:\Logs", r"D:\More"]);
         }
         write("C:\\Logs\n".repeat(1000));
-        assert!(log_dirs(tmp.path()).len() <= MAX_LOG_DIRS);
-        write("x".repeat(MAX_LOG_DIRS_SIZE as usize + 1));
+        assert!(log_dirs(tmp.path()).len() <= MAX_LIST);
+        write("x".repeat(MAX_LIST_SIZE as usize + 1));
         assert!(log_dirs(tmp.path()).is_empty());
     }
 
@@ -1612,6 +1620,44 @@ mod tests {
             "{said}"
         );
         assert!(lines[1].ends_with(r"\WindowsApps\A_1|"), "{said}");
+    }
+
+    #[test]
+    fn only_a_framework_is_listed_as_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        for (folder, framework) in [("Ui", "true"), ("App", "false"), ("Bad", "</x>")] {
+            let dir = tmp.path().join(folder);
+            std::fs::create_dir(&dir).unwrap();
+            std::fs::write(
+                dir.join("AppxManifest.xml"),
+                format!(r#"<Package xmlns="urn:a"><Properties><Framework>{framework}</Framework></Properties></Package>"#),
+            )
+            .unwrap();
+        }
+        let from = RUN_PS1.find("function Get-MsixFrameworks").unwrap();
+        let to = RUN_PS1.find("# Footprint: with snapshot.ps1").unwrap();
+        let file = tmp.path().join("t.ps1");
+        std::fs::write(
+            &file,
+            format!(
+                "{}\nGet-MsixFrameworks '{}'",
+                &RUN_PS1[from..to],
+                tmp.path().display()
+            ),
+        )
+        .unwrap();
+        let out = adtwrap_process::powershell_command()
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+            ])
+            .arg(&file)
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "Ui");
     }
 
     /// A stand-in launcher: `whoami.exe` rejects the arguments, so the run must report its

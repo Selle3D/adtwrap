@@ -95,6 +95,10 @@ pub struct Footprint {
     /// Entries the ignore lists took out.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub ignored: u32,
+    /// MSIX frameworks the package brought that are still there after an uninstall. Other apps
+    /// use them too, as they do a Visual C++ runtime: named, not judged.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shared: Vec<String>,
     /// The full, unfiltered difference as written in the sandbox.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub file: String,

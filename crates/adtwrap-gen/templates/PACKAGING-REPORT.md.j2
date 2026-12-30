@@ -195,7 +195,7 @@ step). A folder or key stands for everything new beneath it. Entries Windows cha
 own, and those in the ignore lists, are left out.
 {% endif %}
 
-**{{ t.kind|plain }} ({{ t.mode|plain }})**{% if t.footprint.verdict == "clean" %}: clean, nothing left behind.{% elif not t.footprint.lines %}: nothing changed.{% else %}{% if t.footprint.verdict == "left_behind" %}: left behind{% endif %}
+**{{ t.kind|plain }} ({{ t.mode|plain }})**{% if t.footprint.shared %} (shared frameworks that stay for other apps: {% for n in t.footprint.shared %}{% if not loop.first %}, {% endif %}`{{ n|code }}`{% endfor %}){% endif %}{% if t.footprint.verdict == "clean" %}: clean, nothing left behind.{% elif not t.footprint.lines %}: nothing changed.{% else %}{% if t.footprint.verdict == "left_behind" %}: left behind{% endif %}
 
 {% for l in t.footprint.lines -%}
 - {% if l.change == "added" %}+{% elif l.change == "removed" %}−{% else %}~{% endif %} {{ l.category|replace("_", " ") }}: `{{ l.item|code }}`{% if l.children %} and {{ l.children }} more inside{% endif %}

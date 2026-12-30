@@ -22,6 +22,12 @@ All notable changes to adtwrap are listed here. The format follows
   program its manifest names. They started the largest program in the package before
   (`OpenConsole.exe` for Windows Terminal), which said nothing about the app.
 
+### Changed
+
+- An MSIX framework that is still there after the uninstall, such as `Microsoft.UI.Xaml.2.8`,
+  is named in the test and the report but no longer counts as left behind: other apps can use
+  it.
+
 ## [0.7.1] - 2026-12-29
 
 What adtwrap does is the same as in 0.7.0. A package built by an earlier adtwrap is built again

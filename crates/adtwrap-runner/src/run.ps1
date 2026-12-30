@@ -137,6 +137,21 @@ if ((Test-Path -LiteralPath $prerequisites) -and -not (Test-Path -LiteralPath $p
     Set-Content -LiteralPath $prerequisitesDone -Value 'done'
 }
 
+# The folders in $Root (WindowsApps) that hold an MSIX framework, as their manifests say.
+function Get-MsixFrameworks([string]$Root) {
+    foreach ($folder in Get-ChildItem -LiteralPath $Root -Directory -Force -ErrorAction SilentlyContinue) {
+        $file = Join-Path $folder.FullName 'AppxManifest.xml'
+        if (-not (Test-Path -LiteralPath $file)) { continue }
+        try {
+            $xml = New-Object System.Xml.XmlDocument
+            $xml.XmlResolver = $null
+            $xml.Load($file)
+        } catch { continue }
+        $is = $xml.SelectSingleNode("/*/*[local-name()='Properties']/*[local-name()='Framework']")
+        if ($is -and $is.InnerText.Trim() -eq 'true') { $folder.Name }
+    }
+}
+
 # Footprint: with snapshot.ps1 in run\, the machine is captured before the first step
 # ("start", once per sandbox) and after every step; out\snap\<n>-step.tsv is what step n
 # changed, out\snap\<n>-start.tsv what differs from the start.
@@ -149,6 +164,7 @@ if ($footprint) {
     if (-not (Test-Path -LiteralPath 'C:\adtwrap-snap\start.tsv')) {
         Write-Output 'adtwrap: recording the machine before the first step'
         & $snapshot capture start
+        Get-MsixFrameworks "$env:ProgramFiles\WindowsApps" | Set-Content -LiteralPath 'C:\adtwrap-snap\msix.txt' -Encoding UTF8
         Set-Content -LiteralPath $lastFile -Value 'start'
     }
 }
@@ -637,6 +653,12 @@ foreach ($step in $list) {
         $name = "s$number"
         $last = (Get-Content -LiteralPath $lastFile -ErrorAction SilentlyContinue | Select-Object -First 1)
         if (-not $last) { $last = 'start' }
+        if ($step.kind -eq 'Uninstall') {
+            # Frameworks this run added: other apps can use them, so they are not judged.
+            $before = @(Get-Content -LiteralPath 'C:\adtwrap-snap\msix.txt' -ErrorAction SilentlyContinue)
+            $names = @(Get-MsixFrameworks "$env:ProgramFiles\WindowsApps" | Where-Object { $_ -notin $before })
+            Set-Content -LiteralPath (Join-Path $out "frameworks-$number.txt") -Value $names -Encoding UTF8
+        }
         & $snapshot capture $name
         & $snapshot diff $last $name -Out (Join-Path $snapDir "$number-step.tsv")
         & $snapshot diff start $name -Out (Join-Path $snapDir "$number-start.tsv")

@@ -839,6 +839,9 @@ fn footprint_detail(
         ));
     }
     let counts = parts.join(" · ");
+    let shared = (!f.shared.is_empty()).then(|| {
+        view! { <p class="hint">{format!("Shared frameworks that stay for other apps, not counted: {}", f.shared.join(", "))}</p> }
+    });
     let more = (f.more > 0).then(|| {
         view! { <li class="hint">{format!("… and {} more in {}", f.more, f.file)}</li> }
     });
@@ -868,6 +871,7 @@ fn footprint_detail(
         <div class="fp">
             <p class="note">{lede}</p>
             <p class="hint">{counts}</p>
+            {shared}
             <ul class="fp-lines">{lines}{more}</ul>
         </div>
     }

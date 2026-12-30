@@ -1230,6 +1230,9 @@ fn print_footprint(fp: &Footprint) {
         Verdict::Changes if fp.lines.is_empty() => println!("  changed nothing"),
         Verdict::Changes => println!("  changed {} entries:", fp.total),
     }
+    for name in &fp.shared {
+        println!("  shared framework, stays for other apps: {name}");
+    }
     for l in fp.lines.iter().take(40) {
         let inside = if l.children > 0 {
             format!(" (+{} inside)", l.children)

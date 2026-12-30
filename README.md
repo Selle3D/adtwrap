@@ -226,6 +226,9 @@ Network access in the sandbox is off by default; Settings → Test and sandbox t
   built-in list. A company adds its own in `.adtwrap\footprint-ignore.txt` (a list you edit in
   Settings → Company), and a package adds its own under `[test] ignore` in `adtwrap.toml`. The
   window's "Ignore this" writes there. `--no-footprint` turns the recording off.
+  An MSIX framework the package brought, such as `Microsoft.UI.Xaml.2.8`, may stay: other apps
+  can use it, so the report names it and the test does not fail. What an app that has been
+  used leaves of its own still counts, also what Windows only removes at a restart.
 - **Noise.** `tools\Measure-SandboxNoise.ps1` (`-Network`, `-Window`) records what an empty
   sandbox changes by itself. `adtwrap footprint <file.tsv> --builtin` shows what the built-in
   list does not cover yet; those patterns go in `crates\adtwrap-runner\src\footprint-ignore.txt`,

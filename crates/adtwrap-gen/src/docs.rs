@@ -1688,6 +1688,7 @@ mod tests {
                 lines,
                 more: 0,
                 ignored: 0,
+                shared: vec!["Contoso.Ui.2_2.8.0.0_x64__abc".into()],
                 file: String::new(),
             }),
             check: None,
