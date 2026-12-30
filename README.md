@@ -7,6 +7,13 @@ Version 0.8.0. Download the MSI or the portable zip from
 [Releases](https://github.com/Selle3D/adtwrap/releases); see [CHANGELOG.md](CHANGELOG.md) for
 what changed.
 
+**New here?** The [guide](docs/README.md) goes from the first package to publishing, with pictures:
+[getting started](docs/getting-started.md), [testing](docs/testing.md),
+[publishing](docs/publishing.md), [new versions](docs/new-versions.md),
+[working as a team](docs/team.md) and [troubleshooting](docs/troubleshooting.md).
+
+![The General step of a package, with the script it makes to the right](docs/images/general.png)
+
 **Smart App Control:** adtwrap is not signed yet. On a computer where Smart App Control is on,
 the MSI installs, slowly and without an error, but Windows then blocks adtwrap from starting;
 the portable zip is blocked too. Check Windows Security → App & browser control → Smart App
