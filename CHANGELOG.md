@@ -3,7 +3,11 @@
 All notable changes to adtwrap are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [0.8.0] - 2026-12-30
+
+A package built by an earlier adtwrap is built again before it can be tested on this computer or
+published, and approved again where the company requires approvals. Packager and reviewer need
+the same version, so update both.
 
 ### Added
 

@@ -10,7 +10,7 @@ checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
 name = "adtwrap-app"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "adtwrap-catalog",
  "adtwrap-core",
@@ -36,7 +36,7 @@ dependencies = [
 
 [[package]]
 name = "adtwrap-catalog"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "adtwrap-types",
  "serde",
@@ -45,7 +45,7 @@ dependencies = [
 
 [[package]]
 name = "adtwrap-core"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "adtwrap-catalog",
  "adtwrap-types",
@@ -57,7 +57,7 @@ dependencies = [
 
 [[package]]
 name = "adtwrap-gen"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "adtwrap-catalog",
  "adtwrap-types",
@@ -70,7 +70,7 @@ dependencies = [
 
 [[package]]
 name = "adtwrap-gui"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "adtwrap-app",
  "adtwrap-catalog",
@@ -95,7 +95,7 @@ dependencies = [
 
 [[package]]
 name = "adtwrap-inspect"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "adtwrap-types",
  "cab",
@@ -112,7 +112,7 @@ dependencies = [
 
 [[package]]
 name = "adtwrap-intune"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "adtwrap-net",
  "adtwrap-types",
@@ -130,7 +130,7 @@ dependencies = [
 
 [[package]]
 name = "adtwrap-net"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "ureq",
  "windows",
@@ -138,14 +138,14 @@ dependencies = [
 
 [[package]]
 name = "adtwrap-process"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "windows",
 ]
 
 [[package]]
 name = "adtwrap-psadt"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "adtwrap-inspect",
  "adtwrap-net",
@@ -159,7 +159,7 @@ dependencies = [
 
 [[package]]
 name = "adtwrap-runner"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "adtwrap-core",
  "adtwrap-process",
@@ -172,7 +172,7 @@ dependencies = [
 
 [[package]]
 name = "adtwrap-types"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "indexmap 2.14.2",
  "serde",
@@ -180,7 +180,7 @@ dependencies = [
 
 [[package]]
 name = "adtwrap-ui"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "adtwrap-types",
  "console_error_panic_hook",
@@ -197,7 +197,7 @@ dependencies = [
 
 [[package]]
 name = "adtwrap-workspace"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "adtwrap-core",
  "adtwrap-types",
