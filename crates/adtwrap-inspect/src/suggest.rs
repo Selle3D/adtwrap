@@ -642,6 +642,7 @@ mod tests {
             publisher: "CN=Contoso".into(),
             family_name: "Contoso.Notes_abc".into(),
             architectures: vec!["x64".into()],
+            ..Default::default()
         });
         let p = suggest(&info).project;
         assert_eq!(p.app.name, "Contoso Notes");

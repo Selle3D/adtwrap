@@ -92,7 +92,11 @@ pub fn lane(c: Ctx, sel: RwSignal<Option<usize>>, step: RwSignal<Option<usize>>)
                         changes.join("; ")
                     ));
                     if c.project_dir().as_deref() == Some(dir.as_str()) {
-                        pick_new.set(Some(before));
+                        // What an MSIX needs goes into its install step, not into this list.
+                        let lower = path.to_ascii_lowercase();
+                        if !lower.ends_with(".appx") && !lower.ends_with(".msix") {
+                            pick_new.set(Some(before));
+                        }
                         c.reload();
                     }
                 }
@@ -139,7 +143,7 @@ pub fn lane(c: Ctx, sel: RwSignal<Option<usize>>, step: RwSignal<Option<usize>>)
                 <span class="hint">"Installed first, where missing; never removed"</span>
                 <span class="spacer"></span>
                 <button class="btn small" type="button"
-                    title="An offline installer (EXE or MSI) of a runtime the app needs, such as Visual C++, .NET or WebView2"
+                    title="An offline installer (EXE or MSI) of a runtime the app needs, such as Visual C++, .NET or WebView2, or the .appx or .msix of a framework an MSIX needs"
                     prop:disabled=move || c.read_only() || adding.get() on:click=add>
                     {move || if adding.get() { "Adding…" } else { "Add prerequisite…" }}</button>
             </header>

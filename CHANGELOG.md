@@ -3,6 +3,15 @@
 All notable changes to adtwrap are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Added
+
+- The frameworks an MSIX needs, such as `Microsoft.UI.Xaml.2.8` for Windows Terminal.
+  Validation warns when the package does not install one: Windows adds the MSIX without an
+  error and the app then does not start. "Add prerequisite…" and `adtwrap prerequisite add`
+  take the framework's `.appx` or `.msix` and add it to the step that installs the MSIX.
+
 ## [0.7.1] - 2026-12-29
 
 What adtwrap does is the same as in 0.7.0. A package built by an earlier adtwrap is built again

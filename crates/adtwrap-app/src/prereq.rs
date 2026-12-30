@@ -1,7 +1,7 @@
 //! Prerequisites: an installer added to the package as one, filled in from what adtwrap
 //! knows of common runtimes, and the checks that need the package's files.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use adtwrap_core::{FILES_DIR, ProjectDir};
 use adtwrap_gen::docs::InstallerFile;
@@ -226,7 +226,8 @@ fn proposed(info: &InstallerInfo) -> Prerequisite {
 
 /// Copies `installer` into `Files\Prereqs` and adds it to the package as a prerequisite,
 /// filled in from what adtwrap knows of it, optionally for one variant. Returns what it
-/// did and what is left to the packager.
+/// did and what is left to the packager. A package an MSIX needs (`.appx`, `.msix`) goes
+/// into the step that installs the MSIX instead: Windows takes them together.
 pub fn add_prerequisite(
     project_dir: &Path,
     installer: &Path,
@@ -235,9 +236,12 @@ pub fn add_prerequisite(
     let pd = ProjectDir::open(project_dir)?;
     let _lock = crate::hold(&pd.root, &Env::current())?;
     let info = adtwrap_inspect::inspect(installer)?;
+    if info.kind == InstallerKind::Msix {
+        return crate::msix_deps::add(&pd, &info, installer, variant);
+    }
     if !matches!(info.kind, InstallerKind::Exe | InstallerKind::Msi) {
         return Err(Error::Other(format!(
-            "{} is not an EXE or an MSI; a prerequisite is installed by one",
+            "{} is not an EXE, an MSI or a package an MSIX needs; a prerequisite is installed by one",
             info.file_name
         )));
     }
@@ -268,31 +272,10 @@ pub fn add_prerequisite(
     ed.push("prerequisites", &p)?;
     ed.finish()?;
     let mut changes = Vec::new();
-    let dir = pd.files_dir().join(PREREQUISITES_DIR);
-    let inside = adtwrap_core::project_inside(&pd.root);
-    inside.create_dir_all(&dir).map_err(io(&dir))?;
-    let dest = dir.join(&info.file_name);
-    inside.check(&dest).map_err(io(&dest))?;
-    let mut copied = false;
-    if dest.exists() {
-        let theirs = adtwrap_inspect::sha256_file(&dest).map_err(io(&dest))?;
-        if !theirs.eq_ignore_ascii_case(&info.sha256) {
-            return Err(Error::Other(format!(
-                "another file named {} is in Files\\{PREREQUISITES_DIR} already",
-                info.file_name
-            )));
-        }
-    } else {
-        inside.copy_in(installer, &dest).map_err(io(&dest))?;
-        copied = true;
-        changes.push(format!(
-            "copied {} into Files\\{PREREQUISITES_DIR}",
-            info.file_name
-        ));
-    }
+    let copied = copy_in(&pd, &info, installer, &mut changes)?;
     if let Err(e) = ed.save() {
-        if copied {
-            let _ = std::fs::remove_file(&dest);
+        if let Some(dest) = copied {
+            let _ = std::fs::remove_file(dest);
         }
         return Err(e.into());
     }
@@ -333,6 +316,37 @@ pub fn add_prerequisite(
         (false, Some(_)) => {}
     }
     Ok(changes)
+}
+
+/// Copies `installer` into `Files\Prereqs`. The copy's path, unless the same file was there
+/// already.
+pub(crate) fn copy_in(
+    pd: &ProjectDir,
+    info: &InstallerInfo,
+    installer: &Path,
+    changes: &mut Vec<String>,
+) -> Result<Option<PathBuf>> {
+    let dir = pd.files_dir().join(PREREQUISITES_DIR);
+    let inside = adtwrap_core::project_inside(&pd.root);
+    inside.create_dir_all(&dir).map_err(io(&dir))?;
+    let dest = dir.join(&info.file_name);
+    inside.check(&dest).map_err(io(&dest))?;
+    if dest.exists() {
+        let theirs = adtwrap_inspect::sha256_file(&dest).map_err(io(&dest))?;
+        if !theirs.eq_ignore_ascii_case(&info.sha256) {
+            return Err(Error::Other(format!(
+                "another file named {} is in Files\\{PREREQUISITES_DIR} already",
+                info.file_name
+            )));
+        }
+        return Ok(None);
+    }
+    inside.copy_in(installer, &dest).map_err(io(&dest))?;
+    changes.push(format!(
+        "copied {} into Files\\{PREREQUISITES_DIR}",
+        info.file_name
+    ));
+    Ok(Some(dest))
 }
 
 /// What only the package's files tell about its prerequisites: an EXE so small that it

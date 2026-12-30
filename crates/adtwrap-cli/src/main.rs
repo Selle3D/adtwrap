@@ -300,7 +300,8 @@ enum SupersedeArg {
 #[derive(Subcommand)]
 enum PrerequisiteCmd {
     /// Copy an offline installer (EXE or MSI) into Files and add it as a prerequisite,
-    /// with its silent arguments and detection rules where adtwrap knows them.
+    /// with its silent arguments and detection rules where adtwrap knows them. The .appx or
+    /// .msix of a framework an MSIX needs goes into the step that installs the MSIX.
     Add {
         installer: PathBuf,
         #[arg(default_value = ".")]

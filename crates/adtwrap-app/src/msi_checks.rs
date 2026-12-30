@@ -14,6 +14,7 @@ pub fn validate_all(
     let mut out = adtwrap_core::validate::validate(project, catalog, root, package_files);
     out.extend(transform_checks(project, root));
     out.extend(crate::prereq::checks(project, root));
+    out.extend(crate::msix_deps::checks(project, root, package_files));
     out
 }
 

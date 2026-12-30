@@ -26,6 +26,8 @@ pub struct Manifest {
     pub executables: Vec<String>,
     /// The logo the store and Start show, as a path in the package.
     pub logo: Option<String>,
+    pub framework: bool,
+    pub dependencies: Vec<crate::MsixDependency>,
 }
 
 /// The attributes of the first `<tag ...>` in `xml`, with prefixes such as `uap:` ignored
@@ -141,7 +143,30 @@ pub fn parse_manifest(xml: &str) -> Option<Manifest> {
             .filter_map(|a| get(a, "Executable"))
             .collect(),
         logo: element_text(xml, "Logo"),
+        framework: element_text(xml, "Framework").is_some_and(|t| t.eq_ignore_ascii_case("true")),
+        dependencies: dependencies(xml),
     })
+}
+
+/// The packages it does not start without. Those it can do without are left out, and so are
+/// the frameworks that are part of Windows itself (`Microsoft.UI.Xaml.CBS`).
+fn dependencies(xml: &str) -> Vec<crate::MsixDependency> {
+    all_attributes(xml, "PackageDependency")
+        .iter()
+        .filter(|a| {
+            !a.iter().any(|(k, v)| {
+                k.rsplit(':').next() == Some("Optional") && v.eq_ignore_ascii_case("true")
+            })
+        })
+        .filter_map(|a| {
+            Some(crate::MsixDependency {
+                name: get(a, "Name")
+                    .filter(|n| valid_name(n) && !n.to_ascii_lowercase().ends_with(".cbs"))?,
+                publisher: get(a, "Publisher").unwrap_or_default(),
+                min_version: get(a, "MinVersion").unwrap_or_default(),
+            })
+        })
+        .collect()
 }
 
 /// The package family name: the name and a hash of the publisher, as Windows makes it.
@@ -261,8 +286,22 @@ pub fn read(path: &Path, info: &mut InstallerInfo) -> Result<(), String> {
         name: manifest.name.clone(),
         publisher: manifest.publisher.clone(),
         family_name: family_name(&manifest.name, &manifest.publisher),
+        version: manifest.version.clone(),
         architectures: manifest.architectures.clone(),
+        framework: manifest.framework,
+        dependencies: manifest.dependencies.clone(),
     });
+    if !manifest.framework && !manifest.dependencies.is_empty() {
+        let needs: Vec<_> = manifest
+            .dependencies
+            .iter()
+            .map(|d| d.name.as_str())
+            .collect();
+        info.notes.push(format!(
+            "The MSIX needs {}: add the .appx or .msix of each as a prerequisite. Windows installs the MSIX without them and reports no error, but the app does not start where one is missing.",
+            needs.join(", ")
+        ));
+    }
     info.notes.push(
         "An MSIX installs only where its signer is trusted: a certificate the device does not trust already has to be deployed first.".into(),
     );
@@ -322,6 +361,7 @@ fn bundle<R: Read + Seek>(
         m.display_name = p.display_name;
         m.publisher_display_name = p.publisher_display_name;
         m.executables = p.executables;
+        m.dependencies = p.dependencies;
         icon = p.logo.as_deref().and_then(|l| logo_png(&mut inner, l));
     }
     Ok((m, icon))
@@ -455,6 +495,28 @@ mod tests {
         assert_eq!(info.product_name.as_deref(), Some("Contoso Notes & More"));
         assert_eq!(info.arch.as_deref(), Some("x64"));
         assert_eq!(info.msix.unwrap().architectures, ["x86", "x64"]);
+    }
+
+    #[test]
+    fn a_manifest_gives_the_packages_it_needs() {
+        let xml = MANIFEST.replace(
+            "<Applications>",
+            r#"<Dependencies>
+    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.19041.0" />
+    <PackageDependency Name="Microsoft.UI.Xaml.2.8" MinVersion="8.2305.5001.0" Publisher="CN=Microsoft" />
+    <PackageDependency Name="Contoso.Extra" MinVersion="1.0.0.0" Publisher="CN=Contoso" uap6:Optional="true" />
+    <PackageDependency Name="Microsoft.UI.Xaml.CBS" MinVersion="1.0.0.0" Publisher="CN=Microsoft" />
+  </Dependencies>
+  <Applications>"#,
+        );
+        let m = parse_manifest(&xml).unwrap();
+        assert!(!m.framework);
+        assert_eq!(m.dependencies.len(), 1, "{:?}", m.dependencies);
+        assert_eq!(m.dependencies[0].name, "Microsoft.UI.Xaml.2.8");
+        assert_eq!(m.dependencies[0].min_version, "8.2305.5001.0");
+        assert!(parse_manifest(MANIFEST).unwrap().dependencies.is_empty());
+        let xml = MANIFEST.replace("<Properties>", "<Properties><Framework>true</Framework>");
+        assert!(parse_manifest(&xml).unwrap().framework);
     }
 
     #[test]

@@ -19,6 +19,7 @@ mod cms;
 mod env;
 pub mod intune;
 pub mod msi_checks;
+mod msix_deps;
 mod new;
 pub mod prereq;
 pub mod project;

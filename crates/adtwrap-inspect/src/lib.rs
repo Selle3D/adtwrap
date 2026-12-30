@@ -80,7 +80,28 @@ pub struct MsixIdentity {
     pub publisher: String,
     /// `Name_PublisherId`, what Intune and `Get-AppxPackage` show.
     pub family_name: String,
+    pub version: String,
     pub architectures: Vec<String>,
+    /// A framework: installed for the packages that need it, never on its own.
+    pub framework: bool,
+    /// The packages it needs on the computer.
+    pub dependencies: Vec<MsixDependency>,
+}
+
+/// A package an MSIX does not start without, usually a framework such as
+/// `Microsoft.UI.Xaml.2.8` or `Microsoft.VCLibs.140.00`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct MsixDependency {
+    pub name: String,
+    pub publisher: String,
+    pub min_version: String,
+}
+
+/// Who the package or bundle at `path` is and what it needs, without its hash and signature.
+pub fn msix_identity(path: &Path) -> std::result::Result<MsixIdentity, String> {
+    let mut info = InstallerInfo::new(InstallerKind::Msix, path, 0, String::new());
+    msix::read(path, &mut info)?;
+    info.msix.ok_or_else(|| "it has no identity".into())
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]

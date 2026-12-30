@@ -71,7 +71,7 @@ Project arguments default to the current folder.
 | `company find <folder> [--add]` | List the company folders in the folder a team keeps them in; `--add` registers them, each under the name in its own settings. |
 | `new [--from file] [--vendor --name --app-version --arch --lang --template]` | Create a package from an installer and/or typed values. |
 | `import <installer> [project]` | Read an installer into an existing project. Comments in `adtwrap.toml` are not kept. |
-| `prerequisite add <installer> [project] [--variant]` | Copy an offline installer of a runtime the app needs into `Files\Prereqs` and add it as a prerequisite: the package installs it first wherever its detection rules do not find it, and never removes it. Visual C++, .NET and WebView2 get their arguments and rules filled in. |
+| `prerequisite add <installer> [project] [--variant]` | Copy an offline installer of a runtime the app needs into `Files\Prereqs` and add it as a prerequisite: the package installs it first wherever its detection rules do not find it, and never removes it. Visual C++, .NET and WebView2 get their arguments and rules filled in. The `.appx` or `.msix` of a framework an MSIX needs, such as `Microsoft.UI.Xaml.2.8`, goes into the step that installs the MSIX. |
 | `inspect <installer>` | Show what adtwrap reads from an installer. |
 | `validate [project] [--strict]` | Check a project; exits non-zero on errors (on warnings too with `--strict`). |
 | `build [project] [--psadt-version] [--source auto\|local-module\|download] [--note "text"]` | Build `Release\`. `--note` adds a line to the changelog. |

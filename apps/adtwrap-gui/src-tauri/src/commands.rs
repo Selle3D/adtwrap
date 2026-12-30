@@ -1603,7 +1603,7 @@ pub async fn pick_file(
         ),
         "icon" => d.add_filter("Icons", &["png", "ico", "exe", "msi"]),
         "reg" => d.add_filter("Registry files", &["reg"]),
-        "prerequisite" => d.add_filter("Offline installers", &["exe", "msi"]),
+        "prerequisite" => d.add_filter("Offline installers", &["exe", "msi", "appx", "msix"]),
         _ => d,
     };
     match d.blocking_pick_file() {
