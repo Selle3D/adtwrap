@@ -1660,6 +1660,45 @@ mod tests {
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "Ui");
     }
 
+    /// Windows PowerShell reads a script without a byte order mark in the computer's own code
+    /// page: any other letter would come out garbled in what the script says.
+    #[test]
+    fn the_sandbox_scripts_are_plain_ascii() {
+        for (name, script) in [("run.ps1", RUN_PS1), ("snapshot.ps1", SNAPSHOT_PS1)] {
+            let odd = script.lines().position(|l| !l.is_ascii());
+            assert_eq!(odd.map(|n| n + 1), None, "{name}, line");
+        }
+    }
+
+    #[test]
+    fn a_deferred_install_says_nothing_about_the_processes_to_close() {
+        let tmp = tempfile::tempdir().unwrap();
+        let from = RUN_PS1.find("$deferred = 1602").unwrap();
+        let to = RUN_PS1.find("# The processes of a program;").unwrap();
+        let file = tmp.path().join("t.ps1");
+        let calls = "Get-CloseDetail 'a.exe' 2 1 1602\nGet-CloseDetail 'a.exe' 2 1 0\n\
+                     Get-CloseDetail 'a.exe' 2 0 0\nGet-CloseDetail 'a.exe' 0 0 1602";
+        std::fs::write(&file, format!("{}\n{calls}", &RUN_PS1[from..to])).unwrap();
+        let out = adtwrap_process::powershell_command()
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+            ])
+            .arg(&file)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        let lines: Vec<&str> = said.lines().collect();
+        assert_eq!(lines.len(), 4, "{said}");
+        assert!(lines[0].contains("deferred") && !lines[0].contains("processes to close"));
+        assert!(lines[1].contains("add it to the processes to close"));
+        assert!(lines[2].contains("the step closed it"));
+        assert!(lines[3].contains("did not stay running"));
+    }
+
     /// A stand-in launcher: `whoami.exe` rejects the arguments, so the run must report its
     /// non-zero exit code rather than fail.
     #[test]

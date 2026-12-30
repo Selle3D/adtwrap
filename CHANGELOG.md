@@ -21,6 +21,9 @@ All notable changes to adtwrap are listed here. The format follows
 - The checks `launch` and `close-running` start an MSIX app as the Start menu does, with the
   program its manifest names. They started the largest program in the package before
   (`OpenConsole.exe` for Windows Terminal), which said nothing about the app.
+- The check `close-running` says so when the install was deferred or cancelled in its dialog,
+  instead of advising to add the app to the processes to close, and its text no longer has a
+  garbled arrow.
 
 ### Changed
 

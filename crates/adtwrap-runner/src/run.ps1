@@ -27,7 +27,7 @@ Start-Transcript -Path (Join-Path $out 'transcript.log') -Append | Out-Null
 # moment fails ("file in use", exit 60001); the host reads the copies while they grow.
 # Where the toolkit logs: what the package's own Config\config.psd1 says (a company template
 # often moves the logs), for the toolkit and Windows Installer, with administrator rights and
-# without, the toolkit's $env… names expanded as it expands them. The defaults stay in, and
+# without, the toolkit's `$env` names expanded as it expands them. The defaults stay in, and
 # out\log-dirs.txt tells adtwrap which folders the footprint should not count.
 function Expand-AdtPath([string]$Path) {
     [regex]::Replace($Path, '\$env(\w+)', {
@@ -400,6 +400,18 @@ Set-Content -LiteralPath '$said' -Value `$said
     return Start-AsUser 'explorer.exe' "shell:AppsFolder\$($app.Family)!$($app.Id)"
 }
 
+# The exit code of an install the user deferred or cancelled in the welcome dialog.
+$deferred = 1602
+
+# What the check `close_running` found: how many processes of the program ran before the step
+# and after it, and the step's exit code.
+function Get-CloseDetail([string]$Program, [int]$Before, [int]$After, [long]$Code) {
+    if ($Before -eq 0) { return "$Program did not stay running, so closing it was not tested" }
+    if ($Code -eq $deferred) { return "the install was deferred or cancelled in its dialog, so closing $Program was not tested" }
+    if ($After -eq 0) { return "$Program was running and the step closed it" }
+    return "$Program is still running after the step (add it to the processes to close in the Behaviour step)"
+}
+
 # The processes of a program; for an MSIX app, any of its package's: the program its manifest
 # names can be one that starts another and ends.
 function Get-Running([string]$Exe) {
@@ -631,10 +643,8 @@ foreach ($step in $list) {
     }
     if ($program -and $check -eq 'close_running' -and $null -eq $passed) {
         $still = Get-Running $program
-        $passed = $running.Count -gt 0 -and $still.Count -eq 0
-        $detail = if ($running.Count -eq 0) { "$program did not stay running, so closing it was not tested" }
-        elseif ($still.Count -eq 0) { "$program was running and the step closed it" }
-        else { "$program is still running after the step (add it to Behaviour → processes to close)" }
+        $detail = Get-CloseDetail $program $running.Count $still.Count $code
+        $passed = $running.Count -gt 0 -and $still.Count -eq 0 -and $code -ne $deferred
         $still | Stop-Process -Force -ErrorAction SilentlyContinue
         Write-Output "adtwrap: $detail"
     }
